@@ -4,6 +4,7 @@ import type {
   InlineCitation,
   RichSegment,
 } from '../types/paper';
+import { isLatinOrDigitWordChar } from './explanationContext';
 
 export interface TokenizedBlock {
   tokenizedText: string;
@@ -12,26 +13,623 @@ export interface TokenizedBlock {
   mathSpans: string[];
 }
 
+interface TextSpan {
+  start: number;
+  end: number;
+  token: string;
+}
+
+const WORD_EDGE_RE = /[A-Za-z0-9]/;
+
+const ROMAN_TO_ARABIC: Record<string, string> = {
+  I: '1',
+  II: '2',
+  III: '3',
+  IV: '4',
+  V: '5',
+  VI: '6',
+  VII: '7',
+  VIII: '8',
+  IX: '9',
+  X: '10',
+  XI: '11',
+  XII: '12',
+  XIII: '13',
+  XIV: '14',
+  XV: '15',
+  XVI: '16',
+  XVII: '17',
+  XVIII: '18',
+  XIX: '19',
+  XX: '20',
+};
+
+const ARABIC_TO_ROMAN: Record<string, string> = Object.fromEntries(
+  Object.entries(ROMAN_TO_ARABIC).map(([roman, arabic]) => [arabic, roman]),
+);
+
+/**
+ * Tier-1 fuzzy bracket token matcher.
+ * Accepts canonical `[[C0]]` as well as small-model mutations: `[C0]`, `【C0】`, `⟦C0⟧`, `(C0)`,
+ * `（C0）`, `《C0》`, spaced brackets `[[ C 0 ]]`, and mismatched double/single brackets `[[C0]`.
+ */
+const FUZZY_TOKEN_RE =
+  /(?:\[\s*\[|【\s*【|⟦|\[|【|《|\(|（)\s*([CGM])\s*(\d+)\s*(?:\]\s*\]|】\s*】|⟧|\]|】|》|\)|）)/g;
+
+/**
+ * High-precision inline math & symbol expression detector.
+ * Matches:
+ * 1. Delimited LaTeX `$...$` (excluding currency like `$100` or `$5.2M`) and `\(...\)`
+ * 2. Big-O / asymptotic complexity (`O(n^2)`, `O(k · n · d)`, `Θ(n log n)`)
+ * 3. Subscripted/superscripted symbols & equations (`d_{model}=512`, `d_k = 64`, `W_i^Q`, `10^{-4}`)
+ * 4. LaTeX command runs (`\alpha`, `\frac{1}{2}`, `\sqrt{d_k}`, `\sum_{i=1}^n`)
+ * 5. Greek / mathematical Unicode operator expressions (`β₁ = 0.9`, `√d_k`, `α ∈ [0, 1]`, `ℝ^{d×d}`)
+ * 6. Compact single-variable equations/inequalities (`h = 8`, `p < 0.001`, `N = 6`)
+ */
+const INLINE_MATH_PATTERNS: RegExp[] = [
+  // Delimited LaTeX: $...$ (must contain non-currency math chars) or \(...\)
+  /\$(?!\d+(?:[.,]\d+)?(?:\s*[kKmMbBtT%])?\$)[^$\n]{1,120}\$|\\\([^)\n]{1,120}\\\)/g,
+  // Asymptotic complexity O(...), Θ(...), Ω(...)
+  /(?<![A-Za-z0-9_])[OΘΩ]\([^()\n]{1,64}(?:\([^()\n]{1,32}\)[^()\n]{0,32})?\)/g,
+  // LaTeX commands with optional scripts/groups
+  /\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega|frac|sqrt|sum|prod|int|infty|partial|nabla|approx|leq|geq|neq|times|cdot|pm|to|rightarrow|leftarrow|in|subset|forall|exists|mathbb|mathcal|mathrm|mathbf|text|hat|bar|tilde|vec|norm)(?:\{[^}\n]{0,40}\}|[_^](?:\{[^}\n]{0,30}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·+\-*/])\s*[A-Za-z0-9\\α-ωΑ-Ω_{}^()./+-]+)*/g,
+  // Subscripted / superscripted variable or power expressions (with optional chained relations)
+  /(?<![A-Za-z0-9_])(?:[A-Za-zα-ωΑ-Ωℝℤℕℂ]|10)(?:_\{[^}\n]{1,32}\}|_[A-Za-z0-9]+|\^\{[^}\n]{1,32}\}|\^[A-Za-z0-9+-]+)+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·÷/+\-*])\s*(?:[A-Za-zα-ωΑ-Ω0-9]+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*|\([^()\n]{1,32}\)))*/g,
+  // Expressions containing Greek math letters or mathematical Unicode operators
+  // Only attach numeric or single-variable mathematical prefixes (never preceding English prose words like "where ")
+  /(?<![A-Za-z0-9_])(?:[0-9]+(?:\.[0-9]+)?(?:\s*[/·×*+-]\s*)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,16}\}|[A-Za-z0-9]+))?\s*(?=[∈∀∃≈≠≤≥±×÷·→←↔]))?[α-ωΑ-Ωℝℤℕℂ∈∀∃∑∏∫√∞≈≠≤≥±×÷·→←↔∂∇](?:[A-Za-z0-9α-ωΑ-Ωℝℤℕℂ₀-₉⁰-⁹¹²³⁺⁻_{}^()./×·÷±=<>≤≥≈≠∈∀∃∑∏∫√∞→←↔∂∇+-]|\s+(?=[=<>≤≥≈≠±×÷·∈→←↔+\-*/]|[0-9α-ωΑ-Ωℝℤℕℂ√])|\s*(?<=[=<>≤≥≈≠±×÷·∈→←↔+\-*/])\s*){0,48}/g,
+  // Compact single-letter mathematical assignment/comparison (e.g. "h = 8", "p < 0.001", "N = 6")
+  /(?<![A-Za-z0-9_])[A-Za-z]\s*(?:[=<>≤≥≈≠])\s*[-+]?(?:\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,24}\}|[A-Za-z0-9]+))?)(?:\s*[/·×*+-]\s*(?:\d+(?:\.\d+)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,24}\}|[A-Za-z0-9]+))?))*/g,
+];
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function overlapsAny(spans: TextSpan[], start: number, end: number): boolean {
+  for (const s of spans) {
+    if (start < s.end && end > s.start) return true;
+  }
+  return false;
+}
+
+function findCitationSpanInText(
+  text: string,
+  rawText: string,
+  claimed: TextSpan[],
+): { start: number; end: number } | null {
+  const clean = rawText.trim();
+  if (!clean) return null;
+
+  const startsWithWord = WORD_EDGE_RE.test(clean[0]);
+  const endsWithWord = WORD_EDGE_RE.test(clean[clean.length - 1]);
+
+  // Allow PDF line-wrap whitespace variations inside multi-word citations like "Fig. 2" or "(Vaswani et al., 2017)"
+  const flexiblePattern = escapeRegex(clean).replace(/\\\s+/g, '\\s+').replace(/\\ /g, '\\s+');
+  const regex = new RegExp(flexiblePattern, 'g');
+
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (overlapsAny(claimed, start, end)) continue;
+    if (startsWithWord && start > 0 && WORD_EDGE_RE.test(text[start - 1])) continue;
+    if (endsWithWord && end < text.length && WORD_EDGE_RE.test(text[end])) continue;
+    return { start, end };
+  }
+
+  // Fallback: normalize spaces around dots/brackets (e.g. "Fig.2" vs "Fig. 2")
+  const compactPattern = escapeRegex(clean)
+    .replace(/\\\.\\ /g, '\\.\\s*')
+    .replace(/\\\s+/g, '\\s*');
+  if (compactPattern !== flexiblePattern) {
+    const compactRe = new RegExp(compactPattern, 'g');
+    while ((match = compactRe.exec(text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (overlapsAny(claimed, start, end)) continue;
+      if (startsWithWord && start > 0 && WORD_EDGE_RE.test(text[start - 1])) continue;
+      if (endsWithWord && end < text.length && WORD_EDGE_RE.test(text[end])) continue;
+      return { start, end };
+    }
+  }
+
+  return null;
+}
+
+function findGlossarySpanInText(
+  text: string,
+  term: string,
+  claimed: TextSpan[],
+): { start: number; end: number } | null {
+  if (!term || !text.includes(term)) return null;
+  const isHan = /^\p{Script=Han}+$/u.test(term);
+
+  let pos = text.indexOf(term);
+  while (pos >= 0) {
+    const end = pos + term.length;
+    const before = pos > 0 ? text[pos - 1] : '';
+    const after = end < text.length ? text[end] : '';
+    const boundaryOk =
+      isHan || (!isLatinOrDigitWordChar(before) && !isLatinOrDigitWordChar(after));
+    if (boundaryOk && !overlapsAny(claimed, pos, end)) {
+      return { start: pos, end };
+    }
+    pos = text.indexOf(term, pos + 1);
+  }
+  return null;
+}
+
+function trimTrailingPunctuation(raw: string): string {
+  let out = raw.trimEnd();
+  // Trim trailing sentence punctuation that doesn't belong to the math expression
+  while (out.length > 0 && /[,;:.!?]$/.test(out)) {
+    out = out.slice(0, -1).trimEnd();
+  }
+  // Trim unbalanced trailing closing brackets
+  while (out.endsWith(')')) {
+    const opens = (out.match(/\(/g) || []).length;
+    const closes = (out.match(/\)/g) || []).length;
+    if (closes > opens) {
+      out = out.slice(0, -1).trimEnd();
+    } else {
+      break;
+    }
+  }
+  while (out.endsWith(']')) {
+    const opens = (out.match(/\[/g) || []).length;
+    const closes = (out.match(/\]/g) || []).length;
+    if (closes > opens) {
+      out = out.slice(0, -1).trimEnd();
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+function looksLikeValidMathSpan(candidate: string): boolean {
+  if (!candidate) return false;
+  // Preserve standalone Greek / math set symbols (e.g. α, λ, ℝ, ∞)
+  if (candidate.length === 1) {
+    return /^[α-ωΑ-Ωℝℤℕℂ∞∂∇]$/.test(candidate);
+  }
+  // Avoid matching standalone English/punctuation artifacts or pure numbers
+  if (/^\d+(?:[.,]\d+)?$/.test(candidate)) return false;
+  // Avoid matching plain hyphenated words with no math symbols
+  if (/^[A-Za-z]+(?:-[A-Za-z]+)+$/.test(candidate)) return false;
+  // Avoid capturing stray single math unicode char with nothing meaningful if it's just punctuation
+  if (/^[·×÷±−-]$/.test(candidate)) return false;
+  // Must contain at least one mathematical indicator
+  return /[=<>≤≥≈≠^_\\$α-ωΑ-Ωℝℤℕℂ∈∀∃∑∏∫√∞±×÷·→←↔∂∇₀-₉⁰-⁹¹²³]|[OΘΩ]\(/.test(candidate);
+}
+
+function collectMathSpans(text: string, claimed: TextSpan[]): Array<{ start: number; end: number; text: string }> {
+  const candidates: Array<{ start: number; end: number; text: string }> = [];
+
+  for (const pattern of INLINE_MATH_PATTERNS) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const raw = match[0];
+      const leadingSpaces = raw.length - raw.trimStart().length;
+      const start = match.index + leadingSpaces;
+      const trimmed = trimTrailingPunctuation(raw.trimStart());
+      if (!trimmed || !looksLikeValidMathSpan(trimmed)) continue;
+      const end = start + trimmed.length;
+      if (overlapsAny(claimed, start, end)) continue;
+      candidates.push({ start, end, text: trimmed });
+    }
+  }
+
+  // Prefer earlier start, then longer match; drop overlaps
+  candidates.sort((a, b) => a.start - b.start || b.end - a.end);
+  const accepted: Array<{ start: number; end: number; text: string }> = [];
+  for (const cand of candidates) {
+    if (accepted.some((prev) => cand.start < prev.end && cand.end > prev.start)) continue;
+    accepted.push(cand);
+  }
+  return accepted;
+}
+
+/**
+ * Outbound ASCII token anchor encoder.
+ * Replaces every inline citation (`[[C0]]..[[Ck]]`), boundary-safe glossary mention (`[[G0]]..[[Gk]]`),
+ * and inline math/symbol expression (`[[M0]]..[[Mk]]`) with unique per-occurrence ASCII anchors.
+ */
 export function tokenizeBlockText(
   text: string,
   citations: InlineCitation[] = [],
   glossaryMentions: GlossaryMention[] = [],
 ): TokenizedBlock {
+  if (!text) {
+    return {
+      tokenizedText: '',
+      citations: [...citations],
+      glossaryMentions: [],
+      mathSpans: [],
+    };
+  }
+
+  const claimed: TextSpan[] = [];
+  const keptCitations: InlineCitation[] = [...citations];
+
+  // 1. Match EVERY InlineCitation occurrence with its unique index (0 dedup drops!).
+  // Match longer rawText citations first only when resolving potential prefix collisions,
+  // while keeping original index `i` for token numbering [[Ci]].
+  const citationOrder = keptCitations
+    .map((cit, index) => ({ cit, index, len: (cit.rawText ?? '').trim().length }))
+    .sort((a, b) => b.len - a.len || a.index - b.index);
+
+  const citationSpansByIdx = new Map<number, { start: number; end: number }>();
+  for (const { cit, index } of citationOrder) {
+    const span = findCitationSpanInText(text, cit.rawText, claimed);
+    if (span) {
+      citationSpansByIdx.set(index, span);
+      claimed.push({ start: span.start, end: span.end, token: `[[C${index}]]` });
+    }
+  }
+
+  // Re-order citations of identical rawText left-to-right so [[C0]] precedes [[C1]] in text
+  const byRawText = new Map<string, number[]>();
+  keptCitations.forEach((cit, idx) => {
+    const key = cit.rawText.trim();
+    const list = byRawText.get(key) ?? [];
+    list.push(idx);
+    byRawText.set(key, list);
+  });
+  for (const indices of byRawText.values()) {
+    if (indices.length < 2) continue;
+    const matchedIndices = indices.filter((i) => citationSpansByIdx.has(i));
+    if (matchedIndices.length < 2) continue;
+    const sortedSpans = matchedIndices
+      .map((i) => citationSpansByIdx.get(i)!)
+      .sort((a, b) => a.start - b.start);
+    matchedIndices.sort((a, b) => a - b);
+    matchedIndices.forEach((idx, k) => {
+      const span = sortedSpans[k];
+      citationSpansByIdx.set(idx, span);
+      const entry = claimed.find((c) => c.start === span.start && c.end === span.end);
+      if (entry) entry.token = `[[C${idx}]]`;
+    });
+  }
+
+  // 2. Match GlossaryMentions using strict boundary-safe matching
+  const matchedGlossary: GlossaryMention[] = [];
+  for (const mention of glossaryMentions) {
+    const needle = (mention.rawText || mention.term || '').trim();
+    if (!needle) continue;
+    const span = findGlossarySpanInText(text, needle, claimed);
+    if (!span) continue;
+    const idx = matchedGlossary.length;
+    matchedGlossary.push(mention);
+    claimed.push({ start: span.start, end: span.end, token: `[[G${idx}]]` });
+  }
+
+  // 3. Detect inline math / symbol expressions on remaining unclaimed regions
+  const mathCandidates = collectMathSpans(text, claimed);
+  const mathSpans: string[] = [];
+  for (const cand of mathCandidates) {
+    const idx = mathSpans.length;
+    mathSpans.push(cand.text);
+    claimed.push({ start: cand.start, end: cand.end, token: `[[M${idx}]]` });
+  }
+
+  // 4. Splice tokens into text in reverse offset order (or forward scan)
+  claimed.sort((a, b) => a.start - b.start);
+  let tokenizedText = '';
+  let cursor = 0;
+  for (const span of claimed) {
+    if (span.start < cursor) continue;
+    tokenizedText += text.slice(cursor, span.start) + span.token;
+    cursor = span.end;
+  }
+  tokenizedText += text.slice(cursor);
+
   return {
-    tokenizedText: text,
-    citations,
-    glossaryMentions,
-    mathSpans: [],
+    tokenizedText,
+    citations: keptCitations,
+    glossaryMentions: matchedGlossary,
+    mathSpans,
   };
 }
 
+function buildLocalizedCitationRegexes(citation: InlineCitation): RegExp[] {
+  const raw = citation.rawText.trim();
+  if (!raw) return [];
+
+  const patterns: RegExp[] = [];
+  const startsWord = WORD_EDGE_RE.test(raw[0]);
+  const endsWord = WORD_EDGE_RE.test(raw[raw.length - 1]);
+  const prefix = startsWord ? '(?<![A-Za-z0-9])' : '';
+  const suffix = endsWord ? '(?![A-Za-z0-9])' : '';
+
+  // 1. Exact / whitespace-tolerant rawText
+  patterns.push(
+    new RegExp(`${prefix}${escapeRegex(raw).replace(/\\\s+/g, '\\s+').replace(/\\ /g, '\\s+')}${suffix}`),
+  );
+
+  // 2. Fullwidth bracket variant for numeric/author references: [14] -> 【14】, (Vaswani...) -> （Vaswani...）
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    const inner = escapeRegex(raw.slice(1, -1).trim()).replace(/\\\s+/g, '\\s*');
+    patterns.push(new RegExp(`(?:\\[|【)\\s*${inner}\\s*(?:\\]|】)`));
+  } else if (raw.startsWith('(') && raw.endsWith(')')) {
+    const inner = escapeRegex(raw.slice(1, -1).trim()).replace(/\\\s+/g, '\\s+');
+    patterns.push(new RegExp(`(?:\\(|（)\\s*${inner}\\s*(?:\\)|）)`));
+  }
+
+  // 3. Localized EN <-> ZH asset references (Fig. 2 <-> 图 2, Table I <-> 表 1 / 表 I, Eq. (3) <-> 式 (3))
+  const assetMatch = raw.match(
+    /^(?:(Fig(?:ure)?s?|图)|(Tab(?:le)?s?|表)|(Eq(?:uation)?s?|式|公式|方程)|(Alg(?:orithm)?s?|算法)|(Sec(?:tion)?s?|§|节)|(Theorem|Lemma|Proposition|定理|引理|命题))\.?\s*[（(]?\s*([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)?)\s*[）)]?/i,
+  );
+  if (assetMatch) {
+    const [, isFig, isTab, isEq, isAlg, isSec, isThm, numToken] = assetMatch;
+    const upperNum = numToken.toUpperCase();
+    const numAlts = new Set<string>([numToken]);
+    if (ROMAN_TO_ARABIC[upperNum]) numAlts.add(ROMAN_TO_ARABIC[upperNum]);
+    if (ARABIC_TO_ROMAN[upperNum]) numAlts.add(ARABIC_TO_ROMAN[upperNum]);
+    const numGroup = [...numAlts].map(escapeRegex).join('|');
+
+    if (isFig) {
+      patterns.push(new RegExp(`(?:图|Fig(?:ure)?\\.?)\\s*(?:${numGroup})(?![A-Za-z0-9])`, 'i'));
+    } else if (isTab) {
+      patterns.push(new RegExp(`(?:表|Tab(?:le)?\\.?)\\s*(?:${numGroup})(?![A-Za-z0-9])`, 'i'));
+    } else if (isEq) {
+      patterns.push(
+        new RegExp(
+          `(?:(?:公式|方程|式|Eq(?:uation)?\\.?)\\s*[（(]?\\s*(?:${numGroup})\\s*[）)]?)`,
+          'i',
+        ),
+      );
+    } else if (isAlg) {
+      patterns.push(new RegExp(`(?:算法|Alg(?:orithm)?\\.?)\\s*(?:${numGroup})(?![A-Za-z0-9])`, 'i'));
+    } else if (isSec) {
+      patterns.push(
+        new RegExp(
+          `(?:第\\s*(?:${numGroup})\\s*节|(?:节|Sec(?:tion)?\\.?|§)\\s*(?:${numGroup}))(?![A-Za-z0-9])`,
+          'i',
+        ),
+      );
+    } else if (isThm) {
+      patterns.push(
+        new RegExp(`(?:定理|引理|命题|Theorem|Lemma|Proposition)\\s*(?:${numGroup})(?![A-Za-z0-9])`, 'i'),
+      );
+    }
+  }
+
+  return patterns;
+}
+
+function spliceFirstMatchInTextSegments(
+  segments: RichSegment[],
+  finder: (text: string) => { start: number; end: number; matched: string } | null,
+  makeSegment: (matched: string) => RichSegment,
+): boolean {
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg.kind !== 'text' || !seg.text) continue;
+    const hit = finder(seg.text);
+    if (!hit) continue;
+
+    const replacement: RichSegment[] = [];
+    const before = seg.text.slice(0, hit.start);
+    const after = seg.text.slice(hit.end);
+    if (before) replacement.push({ kind: 'text', text: before });
+    replacement.push(makeSegment(hit.matched));
+    if (after) replacement.push({ kind: 'text', text: after });
+
+    segments.splice(i, 1, ...replacement);
+    return true;
+  }
+  return false;
+}
+
+function normalizeSegments(segments: RichSegment[]): RichSegment[] {
+  const merged: RichSegment[] = [];
+  for (const seg of segments) {
+    if (seg.kind === 'text') {
+      if (!seg.text) continue;
+      const prev = merged[merged.length - 1];
+      if (prev && prev.kind === 'text') {
+        prev.text += seg.text;
+      } else {
+        merged.push({ kind: 'text', text: seg.text });
+      }
+    } else {
+      merged.push(seg);
+    }
+  }
+  return merged;
+}
+
+export function segmentsToPlainText(segments: RichSegment[]): string {
+  return segments
+    .map((seg) => (seg.kind === 'text' || seg.kind === 'math' ? seg.text : seg.label))
+    .join('');
+}
+
+/**
+ * Inbound 3-Tier Fuzzy Parser:
+ * - Tier 1: Parse canonical `[[C0]]` and fuzzy bracket variants (`[C0]`, `【C0】`, `⟦C0⟧`, `(C0)`).
+ * - Tier 2: Localized span fallback in plain text segments for tokens stripped by small models.
+ * - Tier 3: Trailing chip guarantee for any still-missing InlineCitation occurrence (100% recall, 0 dedup drops).
+ */
 export function restoreTranslatedSegments(
   translatedText: string,
-  _tokenized: TokenizedBlock,
-  _glossaryMap?: Record<string, GlossaryEntry>,
+  tokenized: TokenizedBlock,
+  glossaryMap?: Record<string, GlossaryEntry>,
 ): { text: string; segments: RichSegment[] } {
+  const raw = translatedText ?? '';
+  if (!raw && tokenized.citations.length === 0) {
+    return { text: '', segments: [] };
+  }
+
+  const segments: RichSegment[] = [];
+  const usedCitations = new Set<number>();
+  const usedGlossary = new Set<number>();
+  const usedMath = new Set<number>();
+
+  // --- Tier 1: Canonical & fuzzy bracket restoration ---
+  FUZZY_TOKEN_RE.lastIndex = 0;
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = FUZZY_TOKEN_RE.exec(raw)) !== null) {
+    const kindCode = match[1];
+    const index = Number(match[2]);
+    let resolved: RichSegment | null = null;
+
+    if (kindCode === 'C' && index >= 0 && index < tokenized.citations.length) {
+      let targetIdx = index;
+      // If a small model mistakenly repeated [[C0]] instead of [[C1]] for duplicate rawText citations,
+      // bind the repeated token to the next unused identical-rawText occurrence.
+      if (usedCitations.has(targetIdx)) {
+        const expectedRaw = tokenized.citations[targetIdx].rawText.trim();
+        const nextUnused = tokenized.citations.findIndex(
+          (c, i) => !usedCitations.has(i) && c.rawText.trim() === expectedRaw,
+        );
+        if (nextUnused >= 0) targetIdx = nextUnused;
+      }
+      const citation = tokenized.citations[targetIdx];
+      resolved = { kind: 'citation', citation, label: citation.rawText };
+      usedCitations.add(targetIdx);
+    } else if (kindCode === 'G' && index >= 0 && index < tokenized.glossaryMentions.length) {
+      const mention = tokenized.glossaryMentions[index];
+      const entry = glossaryMap?.[mention.term];
+      resolved = {
+        kind: 'glossary',
+        term: mention.term,
+        label: mention.rawText || mention.term,
+        entry,
+        mention,
+      };
+      usedGlossary.add(index);
+    } else if (kindCode === 'M' && index >= 0 && index < tokenized.mathSpans.length) {
+      resolved = { kind: 'math', text: tokenized.mathSpans[index] };
+      usedMath.add(index);
+    }
+
+    if (!resolved) {
+      // Out-of-bounds token like "(M1)" in normal prose — leave untouched as literal text
+      continue;
+    }
+
+    if (match.index > cursor) {
+      segments.push({ kind: 'text', text: raw.slice(cursor, match.index) });
+    }
+    segments.push(resolved);
+    cursor = match.index + match[0].length;
+  }
+
+  if (cursor < raw.length) {
+    segments.push({ kind: 'text', text: raw.slice(cursor) });
+  }
+
+  // --- Tier 2: Localized span fallback for stripped tokens ---
+  // 2a. Missing citations
+  for (let i = 0; i < tokenized.citations.length; i += 1) {
+    if (usedCitations.has(i)) continue;
+    const citation = tokenized.citations[i];
+    const regexes = buildLocalizedCitationRegexes(citation);
+    const matched = spliceFirstMatchInTextSegments(
+      segments,
+      (text) => {
+        for (const re of regexes) {
+          const hit = re.exec(text);
+          if (hit) {
+            return { start: hit.index, end: hit.index + hit[0].length, matched: hit[0] };
+          }
+        }
+        return null;
+      },
+      (matchedLabel) => ({ kind: 'citation', citation, label: matchedLabel }),
+    );
+    if (matched) usedCitations.add(i);
+  }
+
+  // 2b. Missing glossary mentions (boundary-safe!)
+  for (let i = 0; i < tokenized.glossaryMentions.length; i += 1) {
+    if (usedGlossary.has(i)) continue;
+    const mention = tokenized.glossaryMentions[i];
+    const needles = [mention.rawText, mention.term].filter(
+      (v, idx, arr): v is string => Boolean(v && v.trim()) && arr.indexOf(v) === idx,
+    );
+    const entry = glossaryMap?.[mention.term];
+    const matched = spliceFirstMatchInTextSegments(
+      segments,
+      (text) => {
+        for (const needle of needles) {
+          const isHan = /^\p{Script=Han}+$/u.test(needle);
+          let pos = text.indexOf(needle);
+          while (pos >= 0) {
+            const end = pos + needle.length;
+            const before = pos > 0 ? text[pos - 1] : '';
+            const after = end < text.length ? text[end] : '';
+            if (isHan || (!isLatinOrDigitWordChar(before) && !isLatinOrDigitWordChar(after))) {
+              return { start: pos, end, matched: needle };
+            }
+            pos = text.indexOf(needle, pos + 1);
+          }
+        }
+        return null;
+      },
+      (matchedLabel) => ({
+        kind: 'glossary',
+        term: mention.term,
+        label: matchedLabel,
+        entry,
+        mention,
+      }),
+    );
+    if (matched) usedGlossary.add(i);
+  }
+
+  // 2c. Missing math spans
+  for (let i = 0; i < tokenized.mathSpans.length; i += 1) {
+    if (usedMath.has(i)) continue;
+    const mathText = tokenized.mathSpans[i];
+    const flexPattern = new RegExp(
+      escapeRegex(mathText)
+        .replace(/\\\s+/g, '\\s*')
+        .replace(/\\ /g, '\\s*')
+        .replace(/([=<>≤≥≈≠])/g, '\\s*$1\\s*'),
+    );
+    const matched = spliceFirstMatchInTextSegments(
+      segments,
+      (text) => {
+        const direct = text.indexOf(mathText);
+        if (direct >= 0) {
+          return { start: direct, end: direct + mathText.length, matched: mathText };
+        }
+        const hit = flexPattern.exec(text);
+        if (hit) {
+          return { start: hit.index, end: hit.index + hit[0].length, matched: hit[0] };
+        }
+        return null;
+      },
+      (matchedMath) => ({ kind: 'math', text: matchedMath }),
+    );
+    if (matched) usedMath.add(i);
+  }
+
+  // --- Tier 3: Trailing chip guarantee for 100.0% citation recall & 0 dedup drops ---
+  for (let i = 0; i < tokenized.citations.length; i += 1) {
+    if (usedCitations.has(i)) continue;
+    const citation = tokenized.citations[i];
+    const last = segments[segments.length - 1];
+    const needsSpace =
+      last !== undefined &&
+      !(last.kind === 'text' && /\s$/.test(last.text));
+    if (needsSpace) {
+      segments.push({ kind: 'text', text: ' ' });
+    }
+    segments.push({ kind: 'citation', citation, label: citation.rawText });
+    usedCitations.add(i);
+  }
+
+  const normalized = normalizeSegments(segments);
   return {
-    text: translatedText,
-    segments: translatedText ? [{ kind: 'text', text: translatedText }] : [],
+    text: segmentsToPlainText(normalized),
+    segments: normalized,
   };
 }

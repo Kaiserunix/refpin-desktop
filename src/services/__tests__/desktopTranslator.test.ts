@@ -1,11 +1,36 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { createElement, act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import * as pdfParagraphs from '../../engine/pdfParagraphs';
 import {
+  useDesktopTranslation,
+  type DesktopTranslationController,
+  type UseDesktopTranslationParams,
+} from '../useDesktopTranslation';
+import {
+  PROMPT_VER,
   buildCompletionsEndpoint,
   buildGlossaryAnchorLines,
   hashBlockText,
+  parseBatchResponse,
+  probeOllamaModels,
   providerCacheKey,
+  repairLatexJsonEscapes,
+  translateBatchViaLlm,
+  translateDeterministicEval,
 } from '../desktopTranslator';
-import { DEFAULT_TRANSLATE_PROFILE } from '../../domain/desktop';
+import { DEFAULT_TRANSLATE_PROFILE, type TranslateProfile } from '../../domain/desktop';
+import { desktopAdapter } from '../../platform/desktopAdapter';
+import { useTranslationStore } from '../../state/translationStore';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  useTranslationStore.getState().clearAllTranslations();
+});
 
 describe('desktopTranslator utilities', () => {
   it('produces deterministic 64-bit hex hashes invariant to PDF ligatures and whitespace', () => {
@@ -25,12 +50,20 @@ describe('desktopTranslator utilities', () => {
     expect(() => buildCompletionsEndpoint('file:///etc/passwd')).toThrow();
   });
 
-  it('extracts only relevant glossary entries appearing in the current translation batch', () => {
+  it('extracts only boundary-safe relevant glossary entries (IN never matches training)', () => {
     const glossary = {
       MHA: {
         term: 'MHA',
         expansion: 'Multi-Head Attention',
         contextSentence: 'We use Multi-Head Attention (MHA).',
+        definedPage: 1,
+        definedRect: { x: 0, y: 0, width: 0.1, height: 0.02 },
+        kind: 'acronym' as const,
+      },
+      IN: {
+        term: 'IN',
+        expansion: 'Instance Normalization',
+        contextSentence: 'Instance Normalization (IN).',
         definedPage: 1,
         definedRect: { x: 0, y: 0, width: 0.1, height: 0.02 },
         kind: 'acronym' as const,
@@ -44,17 +77,500 @@ describe('desktopTranslator utilities', () => {
         kind: 'acronym' as const,
       },
     };
-    const anchor = buildGlossaryAnchorLines(['Each layer applies MHA with residual connections.'], glossary);
+    const anchor = buildGlossaryAnchorLines(
+      ['During training on INPUT tensors, each layer applies MHA with residual connections.'],
+      glossary,
+    );
     expect(anchor).toContain('MHA: Multi-Head Attention');
+    expect(anchor).not.toContain('IN: Instance Normalization');
     expect(anchor).not.toContain('FFN');
+
+    const withStandaloneIn = buildGlossaryAnchorLines(
+      ['Applying IN after convolution improves stability.'],
+      glossary,
+    );
+    expect(withStandaloneIn).toContain('IN: Instance Normalization');
   });
 
-  it('derives stable provider cache keys without trailing slashes', () => {
+  it('bakes PROMPT_VER=v2 into providerCacheKey and distinguishes deterministic_eval stressFactor', () => {
+    expect(PROMPT_VER).toBe('v2');
     expect(
       providerCacheKey({
         ...DEFAULT_TRANSLATE_PROFILE,
         apiBaseUrl: 'https://api.deepseek.com/v1///',
       }),
-    ).toBe('https://api.deepseek.com/v1');
+    ).toBe('https://api.deepseek.com/v1#v2');
+
+    const eval108 = providerCacheKey({
+      ...DEFAULT_TRANSLATE_PROFILE,
+      providerKind: 'deterministic_eval',
+      stressFactor: 1.08,
+    });
+    const eval125 = providerCacheKey({
+      ...DEFAULT_TRANSLATE_PROFILE,
+      providerKind: 'deterministic_eval',
+      stressFactor: 1.25,
+    });
+    expect(eval108).toBe('deterministic_eval:1.08#v2');
+    expect(eval125).toBe('deterministic_eval:1.25#v2');
+    expect(eval108).not.toBe(eval125);
+  });
+});
+
+describe('LaTeX backslash JSON repair & keyed batch parsing', () => {
+  it('repairs unescaped LaTeX commands including subscripted collisions (\\beta_1, \\theta_i, \\nabla_x, \\frac, \\sqrt, \\sum, \\text)', () => {
+    const brokenJson =
+      '{"0": "其中 \\alpha + \\beta_1 + \\theta_i + \\nabla_x = \\frac{\\sqrt{d_k}}{\\sum_{i=1}^n \\text{ReLU}(x_i)} 且支持换行\\n与中文\\u4e2d", "1": "已经转义的 \\\\alpha 保持不变"}';
+    const repaired = repairLatexJsonEscapes(brokenJson);
+    const parsed = JSON.parse(repaired) as Record<string, string>;
+
+    expect(parsed['0']).toContain('\\alpha');
+    expect(parsed['0']).toContain('\\beta_1');
+    expect(parsed['0']).toContain('\\theta_i');
+    expect(parsed['0']).toContain('\\nabla_x');
+    expect(parsed['0']).toContain('\\frac{\\sqrt{d_k}}');
+    expect(parsed['0']).toContain('\\sum_{i=1}^n');
+    expect(parsed['0']).toContain('\\text{ReLU}');
+    expect(parsed['0']).toContain('\n与中文中');
+    expect(parsed['1']).toBe('已经转义的 \\alpha 保持不变');
+  });
+
+  it('parses keyed objects, backward-compat arrays, and markdown-fenced responses with partial holes', () => {
+    const keyed = parseBatchResponse('```json\n{"0": "第一段", "2": "第三段"}\n```', 3);
+    expect(keyed).toEqual(['第一段', null, '第三段']);
+
+    const arr = parseBatchResponse('["甲", "乙"]', 2);
+    expect(arr).toEqual(['甲', '乙']);
+  });
+});
+
+describe('deterministic_eval provider & Ollama probe', () => {
+  it('translates deterministically offline, preserves anchors verbatim, and scales with 1.08x vs 1.25x stressFactor', async () => {
+    const postSpy = vi.spyOn(desktopAdapter, 'postJson');
+    const source =
+      'We propose a simple network architecture based solely on attention mechanisms [[C0]], dispensing with recurrence and convolutions entirely using [[G0]] with complexity [[M0]].';
+
+    const profile108: TranslateProfile = {
+      ...DEFAULT_TRANSLATE_PROFILE,
+      providerKind: 'deterministic_eval',
+      stressFactor: 1.08,
+    };
+    const profile125: TranslateProfile = {
+      ...DEFAULT_TRANSLATE_PROFILE,
+      providerKind: 'deterministic_eval',
+      stressFactor: 1.25,
+    };
+
+    const [out108a] = await translateBatchViaLlm([source], profile108);
+    const [out108b] = await translateBatchViaLlm([source], profile108);
+    const [out125] = await translateBatchViaLlm([source], profile125);
+
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(out108a).toBe(out108b);
+
+    for (const output of [out108a, out125]) {
+      expect(output).toContain('[[C0]]');
+      expect(output).toContain('[[G0]]');
+      expect(output).toContain('[[M0]]');
+      expect(output.indexOf('[[C0]]')).toBeLessThan(output.indexOf('[[G0]]'));
+      expect(output.indexOf('[[G0]]')).toBeLessThan(output.indexOf('[[M0]]'));
+    }
+
+    expect(out125.length).toBeGreaterThan(out108a.length);
+    expect(translateDeterministicEval('Abstract', 'zh-CN', 1.08)).toBe('摘要');
+  });
+
+  it('probes local Ollama models via desktopAdapter.getJson and returns empty array on failure', async () => {
+    const getSpy = vi.spyOn(desktopAdapter, 'getJson').mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      body: '{}',
+      data: {
+        models: [
+          { name: 'qwen2.5:7b', size: 4_700_000_000, modified_at: '2026-01-01T00:00:00Z' },
+          { name: 'llama3.1:8b' },
+        ],
+      },
+    });
+
+    const models = await probeOllamaModels('http://127.0.0.1:11434/v1');
+    expect(getSpy).toHaveBeenCalledWith('http://127.0.0.1:11434/api/tags', 300);
+    expect(models).toEqual([
+      { name: 'qwen2.5:7b', size: 4_700_000_000, modifiedAt: '2026-01-01T00:00:00Z' },
+      { name: 'llama3.1:8b', size: undefined, modifiedAt: undefined },
+    ]);
+
+    getSpy.mockRejectedValueOnce(new Error('Connection refused'));
+    await expect(probeOllamaModels()).resolves.toEqual([]);
+  });
+});
+
+describe('resilient LLM batching (partial salvage, 429 backoff, AbortSignal cancel)', () => {
+  const apiProfile: TranslateProfile = {
+    ...DEFAULT_TRANSLATE_PROFILE,
+    providerKind: 'openai_compat',
+    apiBaseUrl: 'https://api.deepseek.com/v1',
+    apiKey: 'sk-test-secret',
+    model: 'deepseek-chat',
+  };
+
+  it('salvages partial keyed batch responses and retries only missing items', async () => {
+    const postSpy = vi
+      .spyOn(desktopAdapter, 'postJson')
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        body: JSON.stringify({
+          choices: [{ message: { content: '{"0": "第一段译文", "2": "第三段译文"}' } }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        body: JSON.stringify({
+          choices: [{ message: { content: '{"0": "第二段补全译文"}' } }],
+        }),
+      });
+
+    const results = await translateBatchViaLlm(['Para 1', 'Para 2', 'Para 3'], apiProfile);
+    expect(results).toEqual(['第一段译文', '第二段补全译文', '第三段译文']);
+    expect(postSpy).toHaveBeenCalledTimes(2);
+    // Verify the retry sent only the single missing item
+    const retryBody = postSpy.mock.calls[1][2] as { messages: Array<{ content: string }> };
+    expect(retryBody.messages[1].content).toBe(JSON.stringify({ '0': 'Para 2' }));
+  });
+
+  it('retries HTTP 429 using Retry-After backoff and succeeds on subsequent attempt', async () => {
+    const sleepCalls: number[] = [];
+    const postSpy = vi
+      .spyOn(desktopAdapter, 'postJson')
+      .mockResolvedValueOnce({
+        status: 429,
+        ok: false,
+        body: JSON.stringify({ error: { retry_after: 1.5, message: 'Rate limited' } }),
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        body: JSON.stringify({
+          choices: [{ message: { content: '{"0": "重试后成功 \\alpha"}' } }],
+        }),
+      });
+
+    const out = await translateBatchViaLlm(['Alpha formula'], apiProfile, {
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+    });
+
+    expect(out).toEqual(['重试后成功 \\alpha']);
+    expect(postSpy).toHaveBeenCalledTimes(2);
+    expect(sleepCalls).toHaveLength(1);
+    expect(sleepCalls[0]).toBeGreaterThanOrEqual(1500);
+  });
+
+  it('propagates AbortSignal to desktopAdapter.cancelRequest with the active requestId', async () => {
+    const controller = new AbortController();
+    const cancelSpy = vi.spyOn(desktopAdapter, 'cancelRequest').mockResolvedValue();
+    let capturedRequestId: string | undefined;
+
+    vi.spyOn(desktopAdapter, 'postJson').mockImplementation(async (_url, _headers, _body, opts) => {
+      if (typeof opts === 'object' && opts) {
+        capturedRequestId = opts.requestId;
+      }
+      controller.abort();
+      return {
+        status: 200,
+        ok: true,
+        body: JSON.stringify({ choices: [{ message: { content: '{"0": "late"}' } }] }),
+      };
+    });
+
+    await expect(
+      translateBatchViaLlm(['Cancel me'], apiProfile, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(capturedRequestId).toBeTruthy();
+    expect(cancelSpy).toHaveBeenCalledWith(capturedRequestId);
+  });
+});
+
+describe('tab-scoped translationStore isolation', () => {
+  it('isolates blocksByPage, donePages, activePage, and clearTabTranslation across tabs', () => {
+    const store = useTranslationStore.getState();
+
+    store.patchTabState('tab-a', { profileSig: 'sig-a', running: true });
+    store.setActivePage('tab-a', 3);
+    store.setPageBlocks('tab-a', 3, [
+      {
+        id: 'p3-all-1',
+        pageNumber: 3,
+        text: 'Hello',
+        translated: '你好',
+        rect: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+        lineCount: 1,
+        isHeading: false,
+        isCaption: false,
+      },
+    ]);
+    store.markPageDone('tab-a', 3);
+
+    store.patchTabState('tab-b', { profileSig: 'sig-b', running: false });
+    store.setActivePage('tab-b', 1);
+    store.setPageBlocks('tab-b', 1, [
+      {
+        id: 'p1-all-1',
+        pageNumber: 1,
+        text: 'World',
+        translated: '世界',
+        rect: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+        lineCount: 1,
+        isHeading: false,
+        isCaption: false,
+      },
+    ]);
+    store.markPageDone('tab-b', 1);
+
+    expect(useTranslationStore.getState().getTabState('tab-a').donePages).toBe(1);
+    expect(useTranslationStore.getState().getTabState('tab-a').activePage).toBe(3);
+    expect(useTranslationStore.getState().getTabState('tab-b').blocksByPage[1]?.[0].translated).toBe(
+      '世界',
+    );
+
+    // Clearing tab-a must NOT disturb tab-b
+    useTranslationStore.getState().clearTabTranslation('tab-a');
+    expect(useTranslationStore.getState().getTabState('tab-a').blocksByPage).toEqual({});
+    expect(useTranslationStore.getState().getTabState('tab-b').donePages).toBe(1);
+    expect(useTranslationStore.getState().getTabState('tab-b').blocksByPage[1]?.[0].translated).toBe(
+      '世界',
+    );
+
+    // resetTabCache clears blocks & donePages while preserving activePage
+    useTranslationStore.getState().resetTabCache('tab-b', 'sig-b2');
+    const resetState = useTranslationStore.getState().getTabState('tab-b');
+    expect(resetState.blocksByPage).toEqual({});
+    expect(resetState.donePages).toBe(0);
+    expect(resetState.profileSig).toBe('sig-b2');
+    expect(resetState.activePage).toBe(1);
+  });
+});
+
+async function flushMicrotasks(ticks = 6): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+describe('useDesktopTranslation tab preservation, parsePaper reconciliation & fault isolation', () => {
+  it('preserves translated blocks across tab unmount/remount and reconciles parsePaper citations with 0 wasted LLM calls', async () => {
+    const fakeDoc = { numPages: 1 } as unknown as PDFDocumentProxy;
+    const blockRect = { x: 0.1, y: 0.2, width: 0.8, height: 0.08 };
+    vi.spyOn(pdfParagraphs, 'extractPdfPageBlocks').mockResolvedValue([
+      {
+        id: 'p1-all-1',
+        pageNumber: 1,
+        text: 'As shown in Fig. 2, our attention model achieves strong results.',
+        rect: blockRect,
+        lineCount: 2,
+        isHeading: false,
+        isCaption: false,
+      },
+    ]);
+
+    const cacheStore = new Map<string, string>();
+    vi.spyOn(desktopAdapter, 'getTranslations').mockImplementation(async () =>
+      Object.fromEntries(cacheStore.entries()),
+    );
+    vi.spyOn(desktopAdapter, 'putTranslations').mockImplementation(
+      async (_h, _p, _m, _l, entries) => {
+        for (const e of entries) cacheStore.set(e.blockHash, e.translatedText);
+      },
+    );
+    const postSpy = vi.spyOn(desktopAdapter, 'postJson').mockResolvedValue({
+      status: 200,
+      ok: true,
+      body: JSON.stringify({
+        choices: [{ message: { content: '{"0": "如图 2 所示，我们的注意力模型取得了优异结果。"}' } }],
+      }),
+    });
+
+    const apiProfile: TranslateProfile = {
+      ...DEFAULT_TRANSLATE_PROFILE,
+      providerKind: 'openai_compat',
+      apiBaseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-hook-test',
+      model: 'deepseek-chat',
+    };
+
+    let latest!: DesktopTranslationController;
+    function Harness(props: UseDesktopTranslationParams) {
+      latest = useDesktopTranslation(props);
+      return null;
+    }
+
+    const baseProps: UseDesktopTranslationParams = {
+      tabId: 'tab-1',
+      pdfDoc: fakeDoc,
+      paperHash: 'paper-hash-1',
+      paperTitle: 'Attention',
+      numPages: 1,
+      currentPage: 1,
+      mode: 'overlay',
+      profile: apiProfile,
+      glossaryMap: {},
+    };
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(createElement(Harness, baseProps));
+    });
+    await flushMicrotasks();
+
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(latest.donePages).toBe(1);
+    expect(latest.blocksByPage[1]?.[0].translated).toContain('图 2');
+
+    // Simulate parsePaper finishing AFTER page 1 was already translated:
+    // citations arrive -> reconciliation should attach citation segments using cached text with 0 extra LLM calls!
+    await act(async () => {
+      root.render(
+        createElement(Harness, {
+          ...baseProps,
+          citationsByPage: {
+            1: [
+              {
+                id: 'cit-fig-2',
+                kind: 'figure',
+                rawText: 'Fig. 2',
+                targetKeys: ['fig-2'],
+                pageNumber: 1,
+                rect: { x: 0.2, y: 0.22, width: 0.06, height: 0.02 },
+                lineY: 0.22,
+              },
+            ],
+          },
+        }),
+      );
+    });
+    await flushMicrotasks();
+
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    const segments = latest.blocksByPage[1]?.[0].segments ?? [];
+    expect(segments.some((s) => s.kind === 'citation' && s.citation.id === 'cit-fig-2')).toBe(true);
+
+    // Simulate switching tabs (unmount) and switching back (remount):
+    // translated blocks must survive immediately with 0 extra LLM calls!
+    await act(async () => {
+      root.unmount();
+    });
+    const remountRoot = createRoot(container);
+    await act(async () => {
+      remountRoot.render(createElement(Harness, baseProps));
+    });
+    await flushMicrotasks();
+
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(latest.donePages).toBe(1);
+    expect(latest.blocksByPage[1]?.[0].translated).toContain('图 2');
+
+    await act(async () => {
+      remountRoot.unmount();
+    });
+  });
+
+  it('isolates a failed batch to block.error and continues translating remaining pages, supporting retryBlock and clearCacheAndRetranslate', async () => {
+    const fakeDoc = { numPages: 2 } as unknown as PDFDocumentProxy;
+    vi.spyOn(pdfParagraphs, 'extractPdfPageBlocks').mockImplementation(async (_doc, page) => [
+      {
+        id: `p${page}-all-1`,
+        pageNumber: page,
+        text: `Paragraph text on page ${page} describing model behavior.`,
+        rect: { x: 0.1, y: 0.2, width: 0.8, height: 0.08 },
+        lineCount: 2,
+        isHeading: false,
+        isCaption: false,
+      },
+    ]);
+    vi.spyOn(desktopAdapter, 'getTranslations').mockResolvedValue({});
+    vi.spyOn(desktopAdapter, 'putTranslations').mockResolvedValue();
+    const clearSpy = vi.spyOn(desktopAdapter, 'clearTranslations').mockResolvedValue();
+
+    let callCount = 0;
+    vi.spyOn(desktopAdapter, 'postJson').mockImplementation(async () => {
+      callCount += 1;
+      // Page 1 fails with HTTP 500; Page 2 succeeds; retryBlock on Page 1 succeeds!
+      if (callCount === 1) {
+        return { status: 500, ok: false, body: 'Server error' };
+      }
+      return {
+        status: 200,
+        ok: true,
+        body: JSON.stringify({
+          choices: [{ message: { content: `{"0": "第 ${callCount} 次成功译文"}` } }],
+        }),
+      };
+    });
+
+    const apiProfile: TranslateProfile = {
+      ...DEFAULT_TRANSLATE_PROFILE,
+      providerKind: 'openai_compat',
+      apiBaseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-fault-test',
+      model: 'deepseek-chat',
+    };
+
+    let latest!: DesktopTranslationController;
+    function Harness(props: UseDesktopTranslationParams) {
+      latest = useDesktopTranslation(props);
+      return null;
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        createElement(Harness, {
+          tabId: 'tab-fault',
+          pdfDoc: fakeDoc,
+          paperHash: 'paper-fault',
+          paperTitle: 'Fault Paper',
+          numPages: 2,
+          currentPage: 1,
+          mode: 'overlay',
+          profile: apiProfile,
+          glossaryMap: {},
+        }),
+      );
+    });
+    await flushMicrotasks(10);
+
+    // Page 1 recorded block.error, yet Page 2 STILL translated cleanly!
+    expect(latest.blocksByPage[1]?.[0].error).toContain('HTTP 500');
+    expect(latest.blocksByPage[2]?.[0].translated).toContain('成功译文');
+    expect(latest.donePages).toBe(1);
+
+    // Retry only the failed block on Page 1
+    await act(async () => {
+      await latest.retryBlock(1, 'p1-all-1');
+    });
+    expect(latest.blocksByPage[1]?.[0].error).toBeUndefined();
+    expect(latest.blocksByPage[1]?.[0].translated).toContain('成功译文');
+    expect(latest.donePages).toBe(2);
+
+    // clearCacheAndRetranslate clears SQLite cache and retriggers translation
+    await act(async () => {
+      await latest.clearCacheAndRetranslate();
+    });
+    await flushMicrotasks(10);
+    expect(clearSpy).toHaveBeenCalledWith('paper-fault');
+    expect(latest.donePages).toBe(2);
+
+    await act(async () => {
+      root.unmount();
+    });
   });
 });
