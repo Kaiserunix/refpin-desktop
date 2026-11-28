@@ -169,10 +169,20 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   const [localPeek, setLocalPeek] = useState(false);
 
   const slot = block.safeSlotRect ?? block.rect;
-  const slotLeft = Math.max(0, slot.x * pageWidth);
-  const slotTop = Math.max(0, slot.y * pageHeight);
-  const slotW = Math.max(12, Math.min(pageWidth - slotLeft, slot.width * pageWidth));
-  const slotH = Math.max(10, Math.min(pageHeight - slotTop, slot.height * pageHeight));
+  const padLeft = 2;
+  const padRight = 3;
+  const padTop = block.isCaption ? 0 : 1;
+  const padBottom = 1;
+  const slotLeft = Math.max(0, slot.x * pageWidth - padLeft);
+  const slotTop = Math.max(0, slot.y * pageHeight - padTop);
+  const slotW = Math.max(
+    12,
+    Math.min(pageWidth - slotLeft, slot.width * pageWidth + padLeft + padRight),
+  );
+  const slotH = Math.max(
+    10,
+    Math.min(pageHeight - slotTop, slot.height * pageHeight + padTop + padBottom),
+  );
 
   const hasTranslated = Boolean(block.translated);
   const hasErrorOnly = Boolean(block.error && !hasTranslated);

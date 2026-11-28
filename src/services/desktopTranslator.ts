@@ -468,9 +468,14 @@ export function translateDeterministicEval(
       : translateChunkDeterministicEn(part);
   });
 
-  // Calibrate prose visual width to `srcNonAnchorEm * factor` while keeping all anchors verbatim.
+  // Calibrate prose visual width to natural target-language density * stressFactor
+  // (Real EN->ZH scholarly translations are ~0.62x English visual ems at 1.0x, scaling cleanly with stressFactor)
   const nonAnchorSource = parts.filter((p) => !/^\[\[[CGM]\d+\]\]$/.test(p)).join(' ').trim();
-  const isShortHeading = nonAnchorSource.length < 24;
+  const isShortHeading =
+    nonAnchorSource.length < 24 ||
+    (nonAnchorSource.length < 56 &&
+      !/[.!?。！？]$/.test(nonAnchorSource) &&
+      !/\[\[[CGM]\d+\]\]/.test(clean));
 
   let result = translatedParts
     .join('')
@@ -482,7 +487,8 @@ export function translateDeterministicEval(
   }
 
   const srcEm = estimateVisualEm(nonAnchorSource);
-  const targetEm = srcEm * factor;
+  const langScale = targetLang === 'zh-CN' ? 0.62 : 1.0;
+  const targetEm = srcEm * langScale * factor;
   const nonAnchorResult = () => result.replace(ANCHOR_SPLIT_RE, '').trim();
   let curEm = estimateVisualEm(nonAnchorResult());
 

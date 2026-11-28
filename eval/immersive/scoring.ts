@@ -783,10 +783,24 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
     }
 
     // Route explicit forbidden label leaks to M1 (fig/chart/stamp) vs M2 (table/eq) without double-counting
+    // Skip captions and explicitly required prose guards so legitimate translated prose/captions mentioning a model/metric name aren't falsely flagged
     if (page.forbiddenLabelLeaks.length > 0) {
+      const proseGuardRects = page.excludedProseGuards
+        .filter((g) => g.mustBeTranslated !== false)
+        .map((g) => g.rect);
+      const leakCandidates = blocks.filter((b) => {
+        if (b.isCaption) return false;
+        if (proseGuardRects.length > 0) {
+          const bArea = Math.max(1e-6, rectArea(b.rect));
+          if (intersectionUnionArea([b.rect], proseGuardRects) / bArea >= 0.45) {
+            return false;
+          }
+        }
+        return true;
+      });
       for (const leakPattern of page.forbiddenLabelLeaks) {
         const needle = leakPattern.toLowerCase();
-        const hitBlock = blocks.find((b) => {
+        const hitBlock = leakCandidates.find((b) => {
           const textLower = b.text.toLowerCase();
           if (needle === 'method') {
             return b.text.trim().toLowerCase() === 'method';

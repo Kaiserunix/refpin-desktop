@@ -162,6 +162,8 @@ export function useDesktopTranslation(
   glossaryMentionsByPageRef.current = glossaryMentionsByPage;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const onMissingConfigRef = useRef(onMissingConfig);
+  onMissingConfigRef.current = onMissingConfig;
 
   const sqliteCacheRef = useRef<Map<string, string>>(new Map());
   const sqliteHydratedSigRef = useRef<string>('');
@@ -332,7 +334,7 @@ export function useDesktopTranslation(
         running: false,
         error: t('translate.missingConfigPrompt'),
       });
-      onMissingConfig?.();
+      onMissingConfigRef.current?.();
       return;
     }
 
@@ -499,7 +501,6 @@ export function useDesktopTranslation(
     paperTitle,
     numPages,
     profileSig,
-    onMissingConfig,
     ensureSqliteHydrated,
     prepareBlock,
   ]);
@@ -595,7 +596,7 @@ export function useDesktopTranslation(
       const cfg = profileRef.current;
       if (!isProfileReadyForTranslation(cfg)) {
         store.patchTabState(resolvedTabId, { error: t('translate.missingConfigPrompt') });
-        onMissingConfig?.();
+        onMissingConfigRef.current?.();
         return;
       }
 
@@ -651,7 +652,7 @@ export function useDesktopTranslation(
         useTranslationStore.getState().patchTabState(resolvedTabId, { error: errMsg });
       }
     },
-    [resolvedTabId, paperHash, paperTitle, onMissingConfig],
+    [resolvedTabId, paperHash, paperTitle],
   );
 
   const clearCacheAndRetranslate = useCallback(async () => {

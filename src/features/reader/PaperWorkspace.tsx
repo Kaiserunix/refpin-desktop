@@ -108,6 +108,11 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     return found ? { highlight: found, anchorEl: highlightTarget.anchorEl } : null;
   }, [highlightTarget, tab.highlights]);
 
+  const handleMissingConfig = useCallback(
+    () => setTranslateSettingsOpen(true),
+    [setTranslateSettingsOpen],
+  );
+
   const translationParams = {
     tabId: tab.id,
     pdfDoc: tab.pdfDoc,
@@ -124,7 +129,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     zonesByPage: tab.zonesByPage,
     citationsByPage: tab.citationsByPage,
     glossaryMentionsByPage: tab.glossaryMentionsByPage,
-    onMissingConfig: () => setTranslateSettingsOpen(true),
+    onMissingConfig: handleMissingConfig,
   };
   const translation = useDesktopTranslation(translationParams);
 

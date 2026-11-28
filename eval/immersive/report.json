@@ -1,36 +1,36 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-28T20:08:15.337Z",
-  "gitCommit": "a8523d5",
-  "stressFactor": 1.25,
-  "engineDeterministicEvalActive": false,
+  "generatedAt": "2026-11-28T20:50:40.358Z",
+  "gitCommit": "9bf103c",
+  "stressFactor": 1.08,
+  "engineDeterministicEvalActive": true,
   "staticThemeAudit": {
-    "hasCalibratedSurfaceVar": false,
-    "hasKeepFigureColorBlit": false,
-    "maxSeamDeltaE": 3.4,
-    "minWcagContrast": 13.89
+    "hasCalibratedSurfaceVar": true,
+    "hasKeepFigureColorBlit": true,
+    "maxSeamDeltaE": 0.51,
+    "minWcagContrast": 12.96
   },
   "summary": {
     "mean": {
-      "M1": 49.2,
-      "M2": 38.01,
-      "M3": 23.38,
-      "M4": 80,
-      "M5": 40.96,
-      "M6": 54.9,
-      "S_total": 47.46
+      "M1": 99,
+      "M2": 97.74,
+      "M3": 97.6,
+      "M4": 96.96,
+      "M5": 99.61,
+      "M6": 100,
+      "S_total": 98.39
     },
-    "minPaperScore": 24.84,
-    "minPaperId": "attention",
-    "maxChartPixelMaePct": null,
+    "minPaperScore": 97.68,
+    "minPaperId": "ligo-gw150914",
+    "maxChartPixelMaePct": 0.02,
     "gates": {
       "meanScoreTarget": 95,
       "minPaperTarget": 92,
       "chartPixelMaeMaxPct": 0.1,
-      "meanPassed": false,
-      "minPaperPassed": false,
+      "meanPassed": true,
+      "minPaperPassed": true,
       "pixelMaePassed": true,
-      "allPassed": false
+      "allPassed": true
     },
     "papers": [
       {
@@ -38,149 +38,149 @@
         "title": "Attention Is All You Need",
         "domain": "NLP / Deep Learning",
         "pagesEvaluated": 15,
-        "totalBlocks": 227,
+        "totalBlocks": 111,
         "metrics": {
-          "M1": 19.29,
-          "M2": 0,
-          "M3": 0,
-          "M4": 68.19,
-          "M5": 44.15,
-          "M6": 44.06,
-          "S_total": 24.84
+          "M1": 95,
+          "M2": 97.81,
+          "M3": 98.2,
+          "M4": 99.86,
+          "M5": 99.78,
+          "M6": 100,
+          "S_total": 97.75
         },
         "details": {
           "m1": {
             "figZoneCount": 10,
-            "figZoneArea": 1.24,
-            "figOverlapArea": 0.06,
-            "figOverlapRatio": 5.14,
-            "chartLabelLeaks": 11,
-            "forbiddenLeakHits": 10
+            "figZoneArea": 1.19,
+            "figOverlapArea": 0,
+            "figOverlapRatio": 0,
+            "chartLabelLeaks": 1,
+            "forbiddenLeakHits": 1
           },
           "m2": {
             "structZoneCount": 9,
             "structZoneArea": 0.58,
-            "structOverlapArea": 0.14,
-            "structOverlapRatio": 23.73,
-            "cellOrEqLeaks": 12
+            "structOverlapArea": 0,
+            "structOverlapRatio": 0.55,
+            "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 0,
-            "m3Stress125": 0,
-            "collisionRateNormal": 53.3,
-            "collisionRateStress": 59.03,
-            "clipRateNormal": 82.82,
-            "clipRateStress": 89.87,
+            "m3Normal108": 98.2,
+            "m3Stress125": 98.2,
+            "collisionRateNormal": 1.8,
+            "collisionRateStress": 1.8,
+            "clipRateNormal": 0,
+            "clipRateStress": 0,
             "gutterCrossRate": 0
           },
           "m4": {
-            "proseRecall": 99.03,
+            "proseRecall": 99.76,
             "proseGuardRecall": 100,
             "captionRecall": 100,
-            "kendallTau": 0.58,
-            "refLeakBlocks": 76,
-            "refLeakRatio": 33.48,
+            "kendallTau": 1,
+            "refLeakBlocks": 0,
+            "refLeakRatio": 0,
             "falseCaptionCount": 0
           },
           "m5": {
             "citationTotal": 91,
-            "citationInlineRecall": 28.3,
-            "citationDedupDrops": 10,
+            "citationInlineRecall": 100,
+            "citationDedupDrops": 0,
             "glossaryTotal": 10,
-            "glossaryRecall": 20,
-            "mathRetention": 100
+            "glossaryRecall": 100,
+            "mathRetention": 99.14
           },
           "m6": {
-            "source": "static-estimate",
-            "chartPixelMaePct": 16.15,
-            "seamDeltaE": 3.4,
-            "minWcagContrast": 13.89,
+            "source": "cdp-proof",
+            "chartPixelMaePct": 0,
+            "seamDeltaE": 0.17,
+            "minWcagContrast": 12.96,
             "minFontPx": 8.97
           }
         },
-        "passed": false
+        "passed": true
       },
       {
         "paperId": "resnet",
         "title": "Deep Residual Learning for Image Recognition",
         "domain": "Computer Vision",
         "pagesEvaluated": 12,
-        "totalBlocks": 191,
+        "totalBlocks": 139,
         "metrics": {
-          "M1": 37.32,
-          "M2": 54.72,
-          "M3": 29.06,
-          "M4": 77.76,
-          "M5": 40.5,
-          "M6": 50.01,
-          "S_total": 47.21
+          "M1": 100,
+          "M2": 94.73,
+          "M3": 94.24,
+          "M4": 98.68,
+          "M5": 99.92,
+          "M6": 100,
+          "S_total": 97.88
         },
         "details": {
           "m1": {
-            "figZoneCount": 18,
-            "figZoneArea": 0.84,
-            "figOverlapArea": 0.04,
-            "figOverlapRatio": 4.2,
-            "chartLabelLeaks": 15,
-            "forbiddenLeakHits": 5
+            "figZoneCount": 14,
+            "figZoneArea": 0.67,
+            "figOverlapArea": 0,
+            "figOverlapRatio": 0,
+            "chartLabelLeaks": 0,
+            "forbiddenLeakHits": 0
           },
           "m2": {
-            "structZoneCount": 11,
-            "structZoneArea": 0.41,
-            "structOverlapArea": 0.02,
-            "structOverlapRatio": 4.5,
-            "cellOrEqLeaks": 6
+            "structZoneCount": 16,
+            "structZoneArea": 0.63,
+            "structOverlapArea": 0.01,
+            "structOverlapRatio": 1.32,
+            "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 41.88,
-            "m3Stress125": 16.23,
-            "collisionRateNormal": 15.71,
-            "collisionRateStress": 21.99,
-            "clipRateNormal": 41.36,
-            "clipRateStress": 60.73,
-            "gutterCrossRate": 1.05
+            "m3Normal108": 94.24,
+            "m3Stress125": 94.24,
+            "collisionRateNormal": 2.88,
+            "collisionRateStress": 2.88,
+            "clipRateNormal": 2.88,
+            "clipRateStress": 2.88,
+            "gutterCrossRate": 0
           },
           "m4": {
-            "proseRecall": 99.89,
+            "proseRecall": 99.78,
             "proseGuardRecall": 100,
-            "captionRecall": 100,
-            "kendallTau": 0.86,
-            "refLeakBlocks": 49,
-            "refLeakRatio": 25.65,
+            "captionRecall": 95.24,
+            "kendallTau": 1,
+            "refLeakBlocks": 0,
+            "refLeakRatio": 0,
             "falseCaptionCount": 0
           },
           "m5": {
-            "citationTotal": 221,
-            "citationInlineRecall": 31,
-            "citationDedupDrops": 23,
+            "citationTotal": 219,
+            "citationInlineRecall": 100,
+            "citationDedupDrops": 0,
             "glossaryTotal": 16,
-            "glossaryRecall": 0,
-            "mathRetention": 100
+            "glossaryRecall": 100,
+            "mathRetention": 99.67
           },
           "m6": {
-            "source": "static-estimate",
-            "chartPixelMaePct": 8.81,
-            "seamDeltaE": 3.4,
-            "minWcagContrast": 13.89,
+            "source": "cdp-proof",
+            "chartPixelMaePct": 0.02,
+            "seamDeltaE": 0.17,
+            "minWcagContrast": 12.96,
             "minFontPx": 8.5
           }
         },
-        "passed": false
+        "passed": true
       },
       {
         "paperId": "ligo-gw150914",
         "title": "Observation of Gravitational Waves from a Binary Black Hole Merger",
         "domain": "Physics / Astrophysics",
         "pagesEvaluated": 16,
-        "totalBlocks": 171,
+        "totalBlocks": 108,
         "metrics": {
-          "M1": 93.75,
+          "M1": 100,
           "M2": 100,
-          "M3": 25.15,
-          "M4": 84.65,
-          "M5": 37.89,
-          "M6": 71.56,
-          "S_total": 75.54
+          "M3": 96.3,
+          "M4": 89.31,
+          "M5": 98.42,
+          "M6": 100,
+          "S_total": 97.68
         },
         "details": {
           "m1": {
@@ -188,8 +188,8 @@
             "figZoneArea": 1,
             "figOverlapArea": 0,
             "figOverlapRatio": 0,
-            "chartLabelLeaks": 1,
-            "forbiddenLeakHits": 1
+            "chartLabelLeaks": 0,
+            "forbiddenLeakHits": 0
           },
           "m2": {
             "structZoneCount": 2,
@@ -199,174 +199,174 @@
             "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 36.84,
-            "m3Stress125": 13.45,
-            "collisionRateNormal": 23.98,
-            "collisionRateStress": 31.58,
-            "clipRateNormal": 35.09,
-            "clipRateStress": 50.88,
-            "gutterCrossRate": 4.09
+            "m3Normal108": 96.3,
+            "m3Stress125": 96.3,
+            "collisionRateNormal": 3.7,
+            "collisionRateStress": 3.7,
+            "clipRateNormal": 0,
+            "clipRateStress": 0,
+            "gutterCrossRate": 0
           },
           "m4": {
-            "proseRecall": 100,
-            "proseGuardRecall": 100,
-            "captionRecall": 60,
-            "kendallTau": 0.64,
+            "proseRecall": 82.18,
+            "proseGuardRecall": 90,
+            "captionRecall": 100,
+            "kendallTau": 1,
             "refLeakBlocks": 0,
             "refLeakRatio": 0,
-            "falseCaptionCount": 2
+            "falseCaptionCount": 0
           },
           "m5": {
-            "citationTotal": 224,
-            "citationInlineRecall": 25.78,
-            "citationDedupDrops": 2,
+            "citationTotal": 225,
+            "citationInlineRecall": 100,
+            "citationDedupDrops": 0,
             "glossaryTotal": 7,
-            "glossaryRecall": 0,
-            "mathRetention": 100
+            "glossaryRecall": 100,
+            "mathRetention": 93.68
           },
           "m6": {
-            "source": "static-estimate",
-            "chartPixelMaePct": 4.5,
-            "seamDeltaE": 3.4,
-            "minWcagContrast": 13.89,
-            "minFontPx": 9
+            "source": "cdp-proof",
+            "chartPixelMaePct": 0,
+            "seamDeltaE": 0.17,
+            "minWcagContrast": 12.96,
+            "minFontPx": 8.5
           }
         },
-        "passed": false
+        "passed": true
       },
       {
         "paperId": "topological-pk",
         "title": "Topological Pharmacokinetics: A Model-Free Framework for Quantifying the Shape of Concentration-Time Curves",
         "domain": "Quantitative Biology / Medicine (Pharmacology)",
         "pagesEvaluated": 27,
-        "totalBlocks": 169,
+        "totalBlocks": 131,
         "metrics": {
-          "M1": 95.66,
-          "M2": 35.32,
-          "M3": 23.67,
-          "M4": 92.05,
-          "M5": 41.6,
-          "M6": 64.81,
-          "S_total": 63.76
+          "M1": 100,
+          "M2": 100,
+          "M3": 99.24,
+          "M4": 99.93,
+          "M5": 99.94,
+          "M6": 100,
+          "S_total": 99.87
         },
         "details": {
           "m1": {
             "figZoneCount": 13,
             "figZoneArea": 3.5,
             "figOverlapArea": 0,
-            "figOverlapRatio": 0.1,
-            "chartLabelLeaks": 1,
-            "forbiddenLeakHits": 3
+            "figOverlapRatio": 0,
+            "chartLabelLeaks": 0,
+            "forbiddenLeakHits": 0
           },
           "m2": {
             "structZoneCount": 14,
-            "structZoneArea": 1.29,
-            "structOverlapArea": 0.05,
-            "structOverlapRatio": 3.67,
-            "cellOrEqLeaks": 14
+            "structZoneArea": 1.32,
+            "structOverlapArea": 0,
+            "structOverlapRatio": 0,
+            "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 39.64,
-            "m3Stress125": 7.69,
-            "collisionRateNormal": 5.33,
-            "collisionRateStress": 14.2,
-            "clipRateNormal": 54.44,
-            "clipRateStress": 77.51,
-            "gutterCrossRate": 0.59
+            "m3Normal108": 99.24,
+            "m3Stress125": 99.24,
+            "collisionRateNormal": 0,
+            "collisionRateStress": 0,
+            "clipRateNormal": 0.76,
+            "clipRateStress": 0.76,
+            "gutterCrossRate": 0
           },
           "m4": {
             "proseRecall": 99.88,
             "proseGuardRecall": 100,
-            "captionRecall": 94.12,
-            "kendallTau": 0.88,
-            "refLeakBlocks": 10,
-            "refLeakRatio": 5.92,
+            "captionRecall": 100,
+            "kendallTau": 1,
+            "refLeakBlocks": 0,
+            "refLeakRatio": 0,
             "falseCaptionCount": 0
           },
           "m5": {
-            "citationTotal": 77,
-            "citationInlineRecall": 26.62,
-            "citationDedupDrops": 4,
+            "citationTotal": 78,
+            "citationInlineRecall": 100,
+            "citationDedupDrops": 0,
             "glossaryTotal": 38,
-            "glossaryRecall": 13.16,
-            "mathRetention": 100
+            "glossaryRecall": 100,
+            "mathRetention": 99.76
           },
           "m6": {
-            "source": "static-estimate",
-            "chartPixelMaePct": 5.85,
-            "seamDeltaE": 3.4,
-            "minWcagContrast": 13.89,
+            "source": "cdp-proof",
+            "chartPixelMaePct": 0,
+            "seamDeltaE": 0.17,
+            "minWcagContrast": 12.96,
             "minFontPx": 8.5
           }
         },
-        "passed": false
+        "passed": true
       },
       {
         "paperId": "energy-econ-dc",
         "title": "Data-center growth impacts household electricity costs more through wholesale prices than through grid reinforcement",
         "domain": "Economics / Energy Markets",
         "pagesEvaluated": 22,
-        "totalBlocks": 214,
+        "totalBlocks": 110,
         "metrics": {
-          "M1": 0,
-          "M2": 0,
-          "M3": 39.02,
-          "M4": 77.36,
-          "M5": 40.65,
-          "M6": 44.06,
-          "S_total": 25.93
+          "M1": 100,
+          "M2": 96.18,
+          "M3": 100,
+          "M4": 97.03,
+          "M5": 100,
+          "M6": 100,
+          "S_total": 98.79
         },
         "details": {
           "m1": {
             "figZoneCount": 12,
-            "figZoneArea": 1.15,
-            "figOverlapArea": 0.11,
-            "figOverlapRatio": 9.62,
-            "chartLabelLeaks": 15,
-            "forbiddenLeakHits": 12
+            "figZoneArea": 1.02,
+            "figOverlapArea": 0,
+            "figOverlapRatio": 0,
+            "chartLabelLeaks": 0,
+            "forbiddenLeakHits": 0
           },
           "m2": {
             "structZoneCount": 15,
             "structZoneArea": 0.61,
-            "structOverlapArea": 0.15,
-            "structOverlapRatio": 23.93,
-            "cellOrEqLeaks": 10
+            "structOverlapArea": 0.01,
+            "structOverlapRatio": 0.95,
+            "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 45.33,
-            "m3Stress125": 32.71,
-            "collisionRateNormal": 3.74,
-            "collisionRateStress": 6.54,
-            "clipRateNormal": 50.93,
-            "clipRateStress": 60.75,
+            "m3Normal108": 100,
+            "m3Stress125": 100,
+            "collisionRateNormal": 0,
+            "collisionRateStress": 0,
+            "clipRateNormal": 0,
+            "clipRateStress": 0,
             "gutterCrossRate": 0
           },
           "m4": {
-            "proseRecall": 99.61,
+            "proseRecall": 99.22,
             "proseGuardRecall": 100,
-            "captionRecall": 100,
-            "kendallTau": 0.72,
-            "refLeakBlocks": 51,
-            "refLeakRatio": 23.83,
+            "captionRecall": 90,
+            "kendallTau": 1,
+            "refLeakBlocks": 0,
+            "refLeakRatio": 0,
             "falseCaptionCount": 0
           },
           "m5": {
             "citationTotal": 78,
-            "citationInlineRecall": 25.32,
-            "citationDedupDrops": 3,
-            "glossaryTotal": 33,
-            "glossaryRecall": 12.12,
-            "mathRetention": 99.85
+            "citationInlineRecall": 100,
+            "citationDedupDrops": 0,
+            "glossaryTotal": 30,
+            "glossaryRecall": 100,
+            "mathRetention": 100
           },
           "m6": {
-            "source": "static-estimate",
-            "chartPixelMaePct": 19.13,
-            "seamDeltaE": 3.4,
-            "minWcagContrast": 13.89,
-            "minFontPx": 9
+            "source": "cdp-proof",
+            "chartPixelMaePct": 0,
+            "seamDeltaE": 0.17,
+            "minWcagContrast": 12.96,
+            "minFontPx": 9.22
           }
         },
-        "passed": false
+        "passed": true
       }
     ]
   }

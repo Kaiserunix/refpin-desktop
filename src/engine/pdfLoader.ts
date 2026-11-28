@@ -391,6 +391,19 @@ export async function extractPageLines(
         compatible = topDiff <= LINE_TOLERANCE && withinHostBase;
       }
 
+      if (compatible) {
+        // 禁止把垂直堆叠的上下两行（例如图底 x 轴标签 "layer index" 与下方图注 "Figure 7."）聚入同一视觉行
+        const verticallyStacked = group.boxes.some((existing) => {
+          const overlapX =
+            Math.min(existing.x + existing.width, box.x + box.width) -
+            Math.max(existing.x, box.x);
+          if (overlapX <= 0.006) return false;
+          const pairMaxH = Math.max(existing.height, box.height, 1e-6);
+          return Math.abs(existing.baseline - box.baseline) > pairMaxH * 0.42;
+        });
+        if (verticallyStacked) compatible = false;
+      }
+
       if (compatible && baseDiff < bestBaselineDiff) {
         bestBaselineDiff = baseDiff;
         bestIdx = i;

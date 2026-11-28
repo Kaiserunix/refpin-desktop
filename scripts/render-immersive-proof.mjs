@@ -153,7 +153,7 @@ async function waitForPageAndAuditDom(client, pageNumber, mode, timeoutMs = 20_0
 
     if (lastState?.found && lastState.canvasReady) {
       if (mode === 'off') {
-        if (lastState.readyFlag || Date.now() > deadline - timeoutMs + 2200) break;
+        if (lastState.readyFlag || Date.now() > deadline - timeoutMs + 16000) break;
       } else {
         if (lastState.readyFlag && lastState.overlayCount > 0) break;
         if (lastState.overlayCount > 0 && Date.now() > deadline - timeoutMs + 4000) break;

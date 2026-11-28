@@ -122,10 +122,23 @@ export const useTranslationStore = create<TranslationStoreState>((set, get) => (
 
   patchTabState: (tabId, patch) =>
     set((state) => {
+      const hasEntry = tabId in state.byTab;
       const prev = state.byTab[tabId] ?? EMPTY_TAB_TRANSLATION_STATE;
       const next: TabTranslationState = { ...prev, ...patch };
       if (patch.donePageNumbers && patch.donePages === undefined) {
         next.donePages = patch.donePageNumbers.length;
+      }
+      if (
+        hasEntry &&
+        prev.blocksByPage === next.blocksByPage &&
+        prev.donePages === next.donePages &&
+        prev.donePageNumbers === next.donePageNumbers &&
+        prev.running === next.running &&
+        prev.error === next.error &&
+        prev.profileSig === next.profileSig &&
+        prev.activePage === next.activePage
+      ) {
+        return state;
       }
       return {
         byTab: {

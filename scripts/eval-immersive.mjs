@@ -148,15 +148,27 @@ function isPageEdgeDecoration(r) {
   return false;
 }
 
+function intersectNormRect(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const x0 = Math.max(a.x, b.x);
+  const y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.width, b.x + b.width);
+  const y1 = Math.min(a.y + a.height, b.y + b.height);
+  if (x1 <= x0 || y1 <= y0) return null;
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
 /**
  * Independent PDF.js operator-list extractor with tile-first raster clustering
- * (w,h > 0.002 before threshold, gap <= 0.008) + segment-weighted vector clusters.
+ * (w,h > 0.002 before threshold, gap <= 0.008), OPS.clip intersection, + segment-weighted vector clusters.
  */
 async function extractIndependentPageGraphics(page) {
   const viewport = page.getViewport({ scale: 1 });
   const ops = await page.getOperatorList();
   const stack = [];
   let ctm = [1, 0, 0, 1, 0, 0];
+  let clipRect = null;
   let fillWhite = false;
   let strokeWhite = false;
   let pendingPathBbox = null;
@@ -171,20 +183,20 @@ async function extractIndependentPageGraphics(page) {
     const args = ops.argsArray[i];
 
     if (fn === OPS.save) {
-      stack.push([ctm.slice(), fillWhite, strokeWhite]);
+      stack.push([ctm.slice(), clipRect, fillWhite, strokeWhite]);
     } else if (fn === OPS.restore) {
       const prev = stack.pop();
-      if (prev) [ctm, fillWhite, strokeWhite] = prev;
+      if (prev) [ctm, clipRect, fillWhite, strokeWhite] = prev;
     } else if (fn === OPS.transform && Array.isArray(args) && args.length === 6) {
       ctm = pdfjs.Util.transform(ctm, args);
     } else if (fn === OPS.paintFormXObjectBegin) {
-      stack.push([ctm.slice(), fillWhite, strokeWhite]);
+      stack.push([ctm.slice(), clipRect, fillWhite, strokeWhite]);
       if (Array.isArray(args?.[0]) && args[0].length === 6) {
         ctm = pdfjs.Util.transform(ctm, args[0]);
       }
     } else if (fn === OPS.paintFormXObjectEnd) {
       const prev = stack.pop();
-      if (prev) [ctm, fillWhite, strokeWhite] = prev;
+      if (prev) [ctm, clipRect, fillWhite, strokeWhite] = prev;
     } else if (fn === OPS.setFillRGBColor || fn === OPS.setFillGray) {
       fillWhite = isNearWhiteColor(args);
     } else if (fn === OPS.setStrokeRGBColor || fn === OPS.setStrokeGray) {
@@ -196,6 +208,13 @@ async function extractIndependentPageGraphics(page) {
     } else if (fn === OPS.constructPath) {
       pendingPathBbox = bboxFromConstructPathArgs(args);
       pendingSegs = Math.max(1, Math.floor((args?.[1]?.length ?? 2) / 4));
+    } else if (fn === OPS.clip || fn === OPS.eoClip) {
+      if (pendingPathBbox) {
+        const nextClip = transformBboxToNorm(pendingPathBbox, ctm, viewport);
+        if (nextClip && nextClip.width > 0 && nextClip.height > 0) {
+          clipRect = intersectNormRect(clipRect, nextClip);
+        }
+      }
     } else if (fn === OPS.endPath) {
       pendingPathBbox = null;
       pendingSegs = 0;
@@ -214,7 +233,8 @@ async function extractIndependentPageGraphics(page) {
         const isFill = fn === OPS.fill || fn === OPS.eoFill;
         const visible = isStroke ? !strokeWhite : isFill ? !fillWhite : !fillWhite || !strokeWhite;
         if (visible) {
-          const rect = transformBboxToNorm(pendingPathBbox, ctm, viewport);
+          const rawRect = transformBboxToNorm(pendingPathBbox, ctm, viewport);
+          const rect = rawRect ? intersectNormRect(clipRect, rawRect) : null;
           if (rect && (rect.width > 0.001 || rect.height > 0.001) && !(rect.width > 0.9 && rect.height > 0.9)) {
             inkRects.push(rect);
             if (!isPageEdgeDecoration(rect)) {
@@ -231,7 +251,8 @@ async function extractIndependentPageGraphics(page) {
       fn === OPS.paintImageMaskXObject ||
       fn === OPS.paintImageXObjectRepeat
     ) {
-      const rect = transformBboxToNorm([0, 0, 1, 1], ctm, viewport);
+      const rawRect = transformBboxToNorm([0, 0, 1, 1], ctm, viewport);
+      const rect = rawRect ? intersectNormRect(clipRect, rawRect) : null;
       // Tile-first: accept strips w,h > 0.002 BEFORE size threshold (captures LIGO 65 spectrogram tiles!)
       if (rect && rect.width > 0.002 && rect.height > 0.002 && !(rect.width > 0.92 && rect.height > 0.92)) {
         rawRasters.push(rect);

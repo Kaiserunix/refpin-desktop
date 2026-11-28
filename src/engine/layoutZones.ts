@@ -220,17 +220,23 @@ export function collectPageCaptions(
     const parsed = parseCaptionLabel(line.text);
     if (!parsed) continue;
 
-    // 防止正文句末折行产生的 "Table 1. ERCOT itself keeps..." 被误认作 caption
-    const prev = ordered[i - 1];
-    if (prev && sameColumnLines(prev, line)) {
+    // 防止正文句末折行产生的 "Table 1. ERCOT itself keeps..." / "Table I. The spin..." 被误认作 caption
+    let prev: TextLine | undefined;
+    for (let k = i - 1; k >= 0; k -= 1) {
+      if (sameColumnLines(ordered[k], line)) {
+        prev = ordered[k];
+        break;
+      }
+    }
+    if (prev) {
       const prevGap = line.rect.y - (prev.rect.y + prev.rect.height);
       const prevText = prev.text.trim();
       const sameHeight =
         Math.abs(prev.rect.height - line.rect.height) <=
-        Math.min(prev.rect.height, line.rect.height) * 0.12;
+        Math.min(prev.rect.height, line.rect.height) * 0.2;
       if (
         prevGap >= -0.002 &&
-        prevGap <= Math.max(0.008, prev.rect.height * 0.55) &&
+        prevGap <= Math.max(0.01, prev.rect.height * 0.7) &&
         sameHeight &&
         prev.rect.width > 0.32 &&
         !/[.!?。！？:]$/.test(prevText) &&
@@ -239,6 +245,16 @@ export function collectPageCaptions(
         continue;
       }
     }
+
+    const medianLineFontHeight = (tl: TextLine): number => {
+      const heights = tl.chars
+        .map((c) => c.fontHeight)
+        .filter((h): h is number => typeof h === 'number' && h > 0);
+      if (heights.length < 4) return tl.rect.height;
+      heights.sort((a, b) => a - b);
+      return heights[Math.floor(heights.length / 2)];
+    };
+    const baseFontH = medianLineFontHeight(line);
 
     const group: TextLine[] = [line];
     let cursor = i + 1;
@@ -252,7 +268,9 @@ export function collectPageCaptions(
         cursor += 1;
         continue;
       }
-      const fontJumpedUp = next.rect.height > line.rect.height * 1.18;
+      const nextFontH = medianLineFontHeight(next);
+      const fontJumpedUp =
+        nextFontH > baseFontH * 1.18 && next.rect.height > line.rect.height * 1.18;
       const xOk = Math.abs(next.rect.x - line.rect.x) <= 0.028;
       const hasRowSibling = ordered.some(
         (other) =>
@@ -1361,11 +1379,13 @@ function detectEquationZones(
     // 检查是否真正包含数学内容（避免把孤立的列表项 "(1)" 误判为公式）
     const hasMathBody =
       hasTrailingNum ||
+      group.length >= 4 ||
       group.some(
         (g) =>
           g !== line &&
           (lineLooksLikeMathExpression(g) ||
             g.hasMathFontOrPua ||
+            /^[=+\-×÷∑∫∏≤≥≈≠]$/.test(g.text.trim()) ||
             mathBars.some((mb) => rectsOverlap(mb, g.rect, 0.015, 0.018))),
       );
     if (!hasMathBody) continue;

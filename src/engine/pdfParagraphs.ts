@@ -152,9 +152,9 @@ export function isCaptionText(text: string): boolean {
 }
 
 /** 识别超大型合作组作者名单（如 LIGO p11-13）与编号机构清单（p14-16）。 */
-const CONSORTIUM_AUTHOR_PAIR_RE = /\b[A-Z]\.\s+(?:[A-Z]\.\s+)?[A-Z][A-Za-z'’\-]+,\s*\d{1,3}\b/g;
+const CONSORTIUM_AUTHOR_PAIR_RE = /\b[A-Z]\.\s+(?:[A-Z]\.\s+)?[A-Z][\p{L}'’\-]+,\s*\d{1,3}\b/gu;
 const AFFILIATION_LINE_RE =
-  /^\d{1,3}\s+(?:[A-Z][A-Za-z'’\-]+(?:,\s*)?){1,8}.*(?:University|Institute|Observatory|Laboratory|Department|Center|Centre|College|School|Academy|National|Max Planck|INFN|CNRS|LIGO|NASA|CERN|Council|Hospital|Faculty|USA|Germany|Italy|France|United Kingdom|UK|Japan|Australia|Poland|Spain|Canada|India|China|Korea|Brazil|Russia|Netherlands|Belgium|Switzerland|Hungary|Sweden)\b/;
+  /^\d{1,3}\s*(?:[A-Z\u00C0-\u024F][\p{L}'’\-]+(?:,\s*)?){1,8}.*(?:University|Institute|Observatory|Laboratory|Department|Center|Centre|College|School|Academy|National|Max Planck|Max-Planck|INFN|CNRS|LIGO|NASA|CERN|Council|Hospital|Faculty|Laboratoire|Università|Nikhef|USA|Germany|Italy|France|United Kingdom|UK|Japan|Australia|Poland|Spain|Canada|India|China|Korea|Brazil|Russia|Netherlands|Belgium|Switzerland|Hungary|Sweden)\b/u;
 
 function isConsortiumAuthorOrAffiliationBlock(text: string, lines: ParagraphLine[], pageNumber: number): boolean {
   if (pageNumber <= 1) return false;
@@ -168,7 +168,12 @@ function isConsortiumAuthorOrAffiliationBlock(text: string, lines: ParagraphLine
 function isAffiliationRosterPage(lines: TextLine[], pageNumber: number): boolean {
   if (pageNumber <= 1 || lines.length < 4) return false;
   const affHits = lines.filter((l) => AFFILIATION_LINE_RE.test(l.text.trim())).length;
-  return affHits >= 4 && affHits / lines.length >= 0.35;
+  if (affHits >= 4 && affHits / lines.length >= 0.35) return true;
+  const authorLineHits = lines.filter((l) => {
+    const m = l.text.match(CONSORTIUM_AUTHOR_PAIR_RE);
+    return m !== null && m.length >= 1;
+  }).length;
+  return authorLineHits >= 12 && (authorLineHits + affHits) / lines.length >= 0.45;
 }
 
 interface OverlaySkipContext {
@@ -411,6 +416,13 @@ export function groupParagraphBlocks(
       !bucketIsCaption &&
       ((bucket.length >= SOFT_BODY_LINES && prevEndedSentence) || bucket.length >= MAX_BODY_LINES);
 
+    // 底部脚注行首（如 "4To illustrate..."）与上方正文切分
+    const startsFootnote =
+      !bucketIsCaption &&
+      line.rect.y > 0.72 &&
+      gap > avgHeight * 0.45 &&
+      /^\d{1,2}[A-Z]/.test(lineText);
+
     if (
       (forExplanation && line.rect.y + avgHeight * 0.5 < prev.rect.y) ||
       gap > avgHeight * 0.85 ||
@@ -422,7 +434,8 @@ export function groupParagraphBlocks(
       prevWasSpecial ||
       captionBoundary ||
       xDisjoint ||
-      hitSizeCap
+      hitSizeCap ||
+      startsFootnote
     ) {
       flush();
     }
@@ -446,33 +459,80 @@ export function attachSafeSlotRects(
 ): PdfParagraphBlock[] {
   const obstacleZones = protectedZones.filter((z) => isSkipProtectedZoneKind(z.kind));
 
+  // Estimate column right edges so 1-line headings get full horizontal room within their column
+  const colRight = { left: 0.485, right: 0.91, full: 0.85 };
+  for (const b of blocks) {
+    const r = b.rect.x + b.rect.width;
+    if (b.column === 'left' && r <= 0.51) colRight.left = Math.max(colRight.left, r);
+    else if (b.column === 'right' && r <= 0.96) colRight.right = Math.max(colRight.right, r);
+    else if (b.column === 'full' && r <= 0.96) colRight.full = Math.max(colRight.full, r);
+  }
+
   for (const block of blocks) {
     const bBottom = block.rect.y + block.rect.height;
-    let nextObstacleY = 0.975;
+    let slotWidth = block.rect.width;
+
+    // Give single-line headings clean horizontal room inside their own column when unobstructed
+    if (block.isHeading && block.lineCount === 1) {
+      const targetRight =
+        block.column === 'left'
+          ? Math.min(0.495, colRight.left)
+          : block.column === 'right'
+            ? Math.min(0.95, colRight.right)
+            : Math.min(0.92, colRight.full);
+      let maxRight = Math.max(block.rect.x + block.rect.width, targetRight);
+      const yOverlap = (r: NormalizedRect) =>
+        r.y < bBottom + 0.004 && r.y + r.height > block.rect.y - 0.004;
+      for (const other of blocks) {
+        if (other === block || !yOverlap(other.rect)) continue;
+        if (other.rect.x >= block.rect.x + block.rect.width - 0.005) {
+          maxRight = Math.min(maxRight, other.rect.x - SLOT_CLEARANCE);
+        }
+      }
+      for (const zone of obstacleZones) {
+        if (!yOverlap(zone.rect)) continue;
+        if (zone.rect.x >= block.rect.x + block.rect.width - 0.005) {
+          maxRight = Math.min(maxRight, zone.rect.x - SLOT_CLEARANCE);
+        }
+      }
+      slotWidth = Math.max(block.rect.width, Math.min(1 - block.rect.x, maxRight - block.rect.x));
+    }
+
+    const probeRect: NormalizedRect = {
+      x: block.rect.x,
+      y: block.rect.y,
+      width: slotWidth,
+      height: block.rect.height,
+    };
+
+    // Cap downward slack to a realistic inter-paragraph gap (~0.032) so blocks can use
+    // adjacent whitespace up to nextObstacleY - SLOT_CLEARANCE without stretching to y=0.972
+    const maxSlack = Math.min(0.032, Math.max(0.014, block.rect.height * 0.4));
+    let nextObstacleY = Math.min(0.975, bBottom + maxSlack + SLOT_CLEARANCE);
 
     for (const other of blocks) {
       if (other === block) continue;
-      if (other.rect.y < bBottom - 0.002) continue;
-      if (horizontalOverlap(block.rect, other.rect) <= 0.01) continue;
+      if (other.rect.y < bBottom - 0.004) continue;
+      if (horizontalOverlap(probeRect, other.rect) <= 0.008) continue;
       if (other.rect.y < nextObstacleY) nextObstacleY = other.rect.y;
     }
 
     for (const zone of obstacleZones) {
       if (zone.rect.y < bBottom - 0.004) continue;
-      if (horizontalOverlap(block.rect, zone.rect) <= 0.01) continue;
+      if (horizontalOverlap(probeRect, zone.rect) <= 0.008) continue;
       if (zone.rect.y < nextObstacleY) nextObstacleY = zone.rect.y;
     }
 
     const targetBottom = nextObstacleY - SLOT_CLEARANCE;
     const clampedBottom =
       targetBottom >= bBottom
-        ? targetBottom
+        ? Math.min(bBottom + maxSlack, targetBottom)
         : Math.max(block.rect.y + 0.01, Math.min(bBottom, nextObstacleY - 0.002));
 
     block.safeSlotRect = {
       x: block.rect.x,
       y: block.rect.y,
-      width: block.rect.width,
+      width: slotWidth,
       height: Math.max(0.01, Math.min(1 - block.rect.y, clampedBottom - block.rect.y)),
     };
   }
@@ -556,15 +616,25 @@ export async function extractPdfPageBlocks(
   signal?.throwIfAborted();
 
   const skipZones = layoutZones.zones.filter((z) => isSkipProtectedZoneKind(z.kind));
+  // Only reuse prior.captionsByPage when `lines` came from prior.linesByPage (object-identity safety!)
   const captions: PageCaptionSpan[] =
-    prior?.captionsByPage[pageNumber] ??
-    collectPageCaptions(lines, pageNumber, layoutZones.isTwoCol, effectiveRefRange);
+    !opts?.lines && prior?.captionsByPage[pageNumber]
+      ? prior.captionsByPage[pageNumber]
+      : collectPageCaptions(lines, pageNumber, layoutZones.isTwoCol, effectiveRefRange);
   const captionLineSet = new Set<ParagraphLine>(captions.flatMap((c) => c.lines));
 
-  // 过滤参考文献区间 + 图表/表格/公式/页眉页脚保护区（图注行强制保留）
+  // 过滤参考文献区间（含紧贴文献区上方的独立 References 标题）+ 图表/表格/公式/页眉页脚保护区（图注行强制保留）
   const activeLines = lines.filter((line) => {
     const cy = line.rect.y + line.rect.height / 2;
     if (isInsideRefRange(pageNumber, cy, effectiveRefRange ?? undefined)) return false;
+    if (
+      effectiveRefRange &&
+      pageNumber === effectiveRefRange.startPage &&
+      cy >= effectiveRefRange.startY - 0.04 &&
+      /^(?:\d+(?:\.\d+)*\.?\s+)?(?:references|bibliography|参考文献)\s*$/i.test(line.text.trim())
+    ) {
+      return false;
+    }
     if (captionLineSet.has(line)) return true;
     return !isLineInProtectedZone(line, skipZones);
   });
