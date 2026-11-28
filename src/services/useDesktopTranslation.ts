@@ -1,14 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { extractPdfPageBlocks, type TranslatedBlock } from '../engine/pdfParagraphs';
-import type { GlossaryEntry } from '../types/paper';
+import {
+  extractPdfPageBlocks,
+  type ExtractPageBlocksOptions,
+  type PdfParagraphBlock,
+  type TranslatedBlock,
+} from '../engine/pdfParagraphs';
+import type {
+  GlossaryEntry,
+  GlossaryMention,
+  InlineCitation,
+  NormalizedRect,
+  PageLayoutZones,
+  PaperAsset,
+  RefRange,
+} from '../types/paper';
 import type { TranslateProfile, TranslateViewMode } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
+import { t } from '../i18n/core';
+import {
+  EMPTY_TAB_TRANSLATION_STATE,
+  useTranslationStore,
+} from '../state/translationStore';
 import {
   hashBlockText,
+  isAbortError,
+  isProfileReadyForTranslation,
   providerCacheKey,
   translateBatchViaLlm,
 } from './desktopTranslator';
+import {
+  restoreTranslatedSegments,
+  tokenizeBlockText,
+  type TokenizedBlock,
+} from './translationTokens';
 
 export interface DesktopTranslationController {
   blocksByPage: Record<number, TranslatedBlock[]>;
@@ -16,13 +41,13 @@ export interface DesktopTranslationController {
   running: boolean;
   error: string | null;
   retryBlock: (pageNumber: number, blockId: string) => Promise<void>;
+  clearCacheAndRetranslate: () => Promise<void>;
   resume: () => void;
   stop: () => void;
 }
 
-const BATCH_SIZE = 4;
-
-export function useDesktopTranslation(params: {
+export interface UseDesktopTranslationParams {
+  tabId?: string;
   pdfDoc: PDFDocumentProxy | null;
   paperHash: string | null;
   paperTitle: string;
@@ -31,9 +56,71 @@ export function useDesktopTranslation(params: {
   mode: TranslateViewMode;
   profile: TranslateProfile;
   glossaryMap: Record<string, GlossaryEntry>;
+  assetsMap?: Record<string, PaperAsset>;
+  refRange?: RefRange | null;
+  docIsTwoCol?: boolean;
+  zonesByPage?: Record<number, PageLayoutZones>;
+  citationsByPage?: Record<number, InlineCitation[]>;
+  glossaryMentionsByPage?: Record<number, GlossaryMention[]>;
   onMissingConfig?: () => void;
-}): DesktopTranslationController {
+}
+
+const BATCH_SIZE = 4;
+const RECT_TOLERANCE = 0.008;
+
+function rectContainsOrOverlaps(blockRect: NormalizedRect, itemRect: NormalizedRect): boolean {
+  const cx = itemRect.x + itemRect.width / 2;
+  const cy = itemRect.y + itemRect.height / 2;
+  const left = blockRect.x - RECT_TOLERANCE;
+  const top = blockRect.y - RECT_TOLERANCE;
+  const right = blockRect.x + blockRect.width + RECT_TOLERANCE;
+  const bottom = blockRect.y + blockRect.height + RECT_TOLERANCE;
+  if (cx >= left && cx <= right && cy >= top && cy <= bottom) {
+    return true;
+  }
+  const interX = Math.min(blockRect.x + blockRect.width, itemRect.x + itemRect.width) -
+    Math.max(blockRect.x, itemRect.x);
+  const interY = Math.min(blockRect.y + blockRect.height, itemRect.y + itemRect.height) -
+    Math.max(blockRect.y, itemRect.y);
+  return interX > 0 && interY > 0;
+}
+
+function sortReadingOrder<T extends { rect: NormalizedRect }>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const dy = a.rect.y - b.rect.y;
+    if (Math.abs(dy) > 0.008) return dy;
+    return a.rect.x - b.rect.x;
+  });
+}
+
+function collectBlockCitations(
+  blockRect: NormalizedRect,
+  pageCitations: InlineCitation[] | undefined,
+): InlineCitation[] {
+  if (!pageCitations?.length) return [];
+  return sortReadingOrder(pageCitations.filter((c) => rectContainsOrOverlaps(blockRect, c.rect)));
+}
+
+function collectBlockGlossaryMentions(
+  blockRect: NormalizedRect,
+  pageMentions: GlossaryMention[] | undefined,
+): GlossaryMention[] {
+  if (!pageMentions?.length) return [];
+  return sortReadingOrder(pageMentions.filter((m) => rectContainsOrOverlaps(blockRect, m.rect)));
+}
+
+interface PreparedBlock {
+  block: TranslatedBlock;
+  tokenized: TokenizedBlock;
+  tokenHash: string;
+  plainHash: string;
+}
+
+export function useDesktopTranslation(
+  params: UseDesktopTranslationParams,
+): DesktopTranslationController {
   const {
+    tabId,
     pdfDoc,
     paperHash,
     paperTitle,
@@ -42,13 +129,20 @@ export function useDesktopTranslation(params: {
     mode,
     profile,
     glossaryMap,
+    assetsMap,
+    refRange,
+    docIsTwoCol,
+    zonesByPage,
+    citationsByPage,
+    glossaryMentionsByPage,
     onMissingConfig,
   } = params;
 
-  const [blocksByPage, setBlocksByPage] = useState<Record<number, TranslatedBlock[]>>({});
-  const [donePages, setDonePages] = useState(0);
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const resolvedTabId = tabId ?? paperHash ?? 'default';
+
+  const tabState = useTranslationStore(
+    (s) => s.byTab[resolvedTabId] ?? EMPTY_TAB_TRANSLATION_STATE,
+  );
 
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
@@ -56,58 +150,158 @@ export function useDesktopTranslation(params: {
   profileRef.current = profile;
   const glossaryRef = useRef(glossaryMap);
   glossaryRef.current = glossaryMap;
+  const refRangeRef = useRef(refRange);
+  refRangeRef.current = refRange;
+  const docIsTwoColRef = useRef(docIsTwoCol);
+  docIsTwoColRef.current = docIsTwoCol;
+  const zonesByPageRef = useRef(zonesByPage);
+  zonesByPageRef.current = zonesByPage;
+  const citationsByPageRef = useRef(citationsByPage);
+  citationsByPageRef.current = citationsByPage;
+  const glossaryMentionsByPageRef = useRef(glossaryMentionsByPage);
+  glossaryMentionsByPageRef.current = glossaryMentionsByPage;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
 
   const sqliteCacheRef = useRef<Map<string, string>>(new Map());
-  const blocksCacheRef = useRef<Map<number, TranslatedBlock[]>>(new Map());
+  const sqliteHydratedSigRef = useRef<string>('');
+  const tokenizedCacheRef = useRef<Map<string, TokenizedBlock>>(new Map());
   const doneSetRef = useRef<Set<number>>(new Set());
+  const visitedSetRef = useRef<Set<number>>(new Set());
   const runTokenRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const lastParseSigRef = useRef<string>('');
+
+  const profileSig = useMemo(
+    () =>
+      JSON.stringify([
+        paperHash ?? '',
+        providerCacheKey(profile),
+        profile.model,
+        profile.targetLang,
+      ]),
+    [paperHash, profile],
+  );
+
+  const parseSig = useMemo(() => {
+    const assetCount = assetsMap ? Object.keys(assetsMap).length : 0;
+    const citationPages = citationsByPage ? Object.keys(citationsByPage).length : 0;
+    const mentionPages = glossaryMentionsByPage ? Object.keys(glossaryMentionsByPage).length : 0;
+    const zonePages = zonesByPage ? Object.keys(zonesByPage).length : 0;
+    const refTag = refRange ? `${refRange.startPage}:${refRange.endPage}` : '';
+    return `${assetCount}|${citationPages}|${mentionPages}|${zonePages}|${docIsTwoCol ? 1 : 0}|${refTag}`;
+  }, [assetsMap, citationsByPage, glossaryMentionsByPage, zonesByPage, docIsTwoCol, refRange]);
 
   const stop = useCallback(() => {
     runTokenRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
-    setRunning(false);
-  }, []);
+    useTranslationStore.getState().patchTabState(resolvedTabId, { running: false });
+  }, [resolvedTabId]);
 
-  const profileSig = JSON.stringify([
-    providerCacheKey(profile),
-    profile.model,
-    profile.targetLang,
-  ]);
-
-  // Reset per-paper cache when switching paper or translation model/language
+  // Track active page per tab in store
   useEffect(() => {
-    stop();
-    sqliteCacheRef.current = new Map();
-    blocksCacheRef.current.clear();
-    doneSetRef.current = new Set();
-    setBlocksByPage({});
-    setDonePages(0);
-    setError(null);
-  }, [pdfDoc, paperHash, profileSig, stop]);
+    useTranslationStore.getState().setActivePage(resolvedTabId, currentPage);
+  }, [resolvedTabId, currentPage]);
 
-  const runLoop = useCallback(async () => {
-    if (!pdfDoc || !paperHash || numPages <= 0) return;
-    const cfg = profileRef.current;
-    const isLocal = /^http:\/\/(?:localhost|127\.0\.0\.1)\b/i.test(cfg.apiBaseUrl);
-    if (!cfg.apiBaseUrl.trim() || !cfg.model.trim() || (!isLocal && !cfg.apiKey.trim())) {
-      setError('请先配置翻译 API Key 或本地 Ollama 模型');
-      onMissingConfig?.();
+  // Abort active requests on unmount WITHOUT wiping tab-scoped Zustand state
+  useEffect(() => {
+    return () => {
+      runTokenRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      useTranslationStore.getState().patchTabState(resolvedTabId, { running: false });
+    };
+  }, [resolvedTabId]);
+
+  // Preserve tab translation state across tab switches; reset only when paper or profile changes
+  useEffect(() => {
+    const store = useTranslationStore.getState();
+    const existing = store.getTabState(resolvedTabId);
+
+    if (!pdfDoc || !paperHash) {
+      stop();
+      doneSetRef.current = new Set();
+      visitedSetRef.current = new Set();
       return;
     }
 
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const token = ++runTokenRef.current;
-    setRunning(true);
-    setError(null);
+    if (existing.profileSig && existing.profileSig !== profileSig) {
+      stop();
+      sqliteCacheRef.current = new Map();
+      sqliteHydratedSigRef.current = '';
+      tokenizedCacheRef.current = new Map();
+      doneSetRef.current = new Set();
+      visitedSetRef.current = new Set();
+      store.resetTabCache(resolvedTabId, profileSig);
+      return;
+    }
 
-    const pKey = providerCacheKey(cfg);
+    // Same tab + same paper/profile: hydrate local refs from persisted Zustand store
+    const restoredDone = new Set<number>(existing.donePageNumbers);
+    for (const [pageStr, pageBlocks] of Object.entries(existing.blocksByPage)) {
+      const p = Number(pageStr);
+      if (pageBlocks.length > 0 && pageBlocks.every((b) => Boolean(b.translated) && !b.error)) {
+        restoredDone.add(p);
+      }
+    }
+    doneSetRef.current = restoredDone;
+    visitedSetRef.current = new Set();
+    if (!existing.profileSig) {
+      store.patchTabState(resolvedTabId, { profileSig });
+    }
+  }, [resolvedTabId, pdfDoc, paperHash, profileSig, stop]);
 
-    // 1. Hydrate all cached translations for this paper from SQLite in a single query
-    if (sqliteCacheRef.current.size === 0) {
+  const prepareBlock = useCallback(
+    (rawBlock: PdfParagraphBlock, pageNumber: number): PreparedBlock => {
+      const blockCitations = collectBlockCitations(
+        rawBlock.rect,
+        citationsByPageRef.current?.[pageNumber],
+      );
+      const blockGlossary = collectBlockGlossaryMentions(
+        rawBlock.rect,
+        glossaryMentionsByPageRef.current?.[pageNumber],
+      );
+      const tokenized = tokenizeBlockText(rawBlock.text, blockCitations, blockGlossary);
+      tokenizedCacheRef.current.set(rawBlock.id, tokenized);
+
+      const tokenHash = hashBlockText(tokenized.tokenizedText);
+      const plainHash = hashBlockText(rawBlock.text);
+
+      // Prefer anchored v2 cache hit; gracefully fall back to plain-text cache hit (0 wasted LLM calls!)
+      const cachedRaw =
+        sqliteCacheRef.current.get(tokenHash) ?? sqliteCacheRef.current.get(plainHash);
+
+      if (cachedRaw) {
+        const restored = restoreTranslatedSegments(cachedRaw, tokenized, glossaryRef.current);
+        return {
+          block: {
+            ...rawBlock,
+            translated: restored.text,
+            segments: restored.segments,
+            error: undefined,
+          },
+          tokenized,
+          tokenHash,
+          plainHash,
+        };
+      }
+
+      return {
+        block: { ...rawBlock },
+        tokenized,
+        tokenHash,
+        plainHash,
+      };
+    },
+    [],
+  );
+
+  const ensureSqliteHydrated = useCallback(
+    async (cfg: TranslateProfile, pKey: string, token: number) => {
+      if (!paperHash) return;
+      const sig = `${paperHash}|${pKey}|${cfg.model}|${cfg.targetLang}`;
+      if (sqliteHydratedSigRef.current === sig) return;
       try {
         const cached = await desktopAdapter.getTranslations(
           paperHash,
@@ -116,85 +310,156 @@ export function useDesktopTranslation(params: {
           cfg.targetLang,
         );
         if (token !== runTokenRef.current) return;
+        const fresh = new Map<string, string>();
         for (const [k, v] of Object.entries(cached)) {
-          sqliteCacheRef.current.set(k, v);
+          fresh.set(k, v);
         }
+        sqliteCacheRef.current = fresh;
+        sqliteHydratedSigRef.current = sig;
       } catch {
-        // Continue without cache
+        // Continue without SQLite cache
       }
+    },
+    [paperHash],
+  );
+
+  const runLoop = useCallback(async () => {
+    if (!pdfDoc || !paperHash || numPages <= 0) return;
+    const cfg = profileRef.current;
+
+    if (!isProfileReadyForTranslation(cfg)) {
+      useTranslationStore.getState().patchTabState(resolvedTabId, {
+        running: false,
+        error: t('translate.missingConfigPrompt'),
+      });
+      onMissingConfig?.();
+      return;
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const token = ++runTokenRef.current;
+
+    const store = useTranslationStore.getState();
+    store.patchTabState(resolvedTabId, {
+      running: true,
+      error: null,
+      profileSig,
+    });
+
+    const pKey = providerCacheKey(cfg);
+    await ensureSqliteHydrated(cfg, pKey, token);
+    if (token !== runTokenRef.current || controller.signal.aborted) return;
 
     const pickNextPage = (): number | null => {
       const cur = currentPageRef.current;
-      // Prioritize current page, then adjacent pages, then sequential scan
       const priority = [cur, cur + 1, cur - 1, cur + 2].filter(
-        (p) => p >= 1 && p <= numPages && !doneSetRef.current.has(p),
+        (p) =>
+          p >= 1 &&
+          p <= numPages &&
+          !doneSetRef.current.has(p) &&
+          !visitedSetRef.current.has(p),
       );
       if (priority.length > 0) return priority[0];
-      for (let p = 1; p <= numPages; p++) {
-        if (!doneSetRef.current.has(p)) return p;
+      for (let p = 1; p <= numPages; p += 1) {
+        if (!doneSetRef.current.has(p) && !visitedSetRef.current.has(p)) return p;
       }
       return null;
     };
 
     const translatePage = async (pageNumber: number) => {
-      let blocks = blocksCacheRef.current.get(pageNumber);
-      if (!blocks) {
-        const extracted = await extractPdfPageBlocks(pdfDoc, pageNumber, controller.signal);
-        if (token !== runTokenRef.current) return;
-        blocks = extracted.map((b) => {
-          const cached = sqliteCacheRef.current.get(hashBlockText(b.text));
-          return cached ? { ...b, translated: cached } : { ...b };
-        });
-        blocksCacheRef.current.set(pageNumber, blocks);
-        if (blocks.some((b) => b.translated)) {
-          setBlocksByPage((prev) => ({ ...prev, [pageNumber]: [...blocks!] }));
-        }
-      }
+      visitedSetRef.current.add(pageNumber);
 
-      const pending = blocks.filter((b) => !b.translated);
+      const extractOpts: ExtractPageBlocksOptions = {
+        docIsTwoCol: docIsTwoColRef.current,
+        refRange: refRangeRef.current,
+        layoutZones: zonesByPageRef.current?.[pageNumber],
+        zonesByPage: zonesByPageRef.current,
+      };
+
+      const extracted = await extractPdfPageBlocks(
+        pdfDoc,
+        pageNumber,
+        controller.signal,
+        extractOpts,
+      );
+      if (token !== runTokenRef.current || controller.signal.aborted) return;
+
+      const prepared = extracted.map((rawBlock) => prepareBlock(rawBlock, pageNumber));
+      const blocks = prepared.map((p) => p.block);
+
+      useTranslationStore.getState().setPageBlocks(resolvedTabId, pageNumber, [...blocks]);
+
+      const pending = prepared.filter((p) => !p.block.translated);
       if (pending.length === 0) {
         doneSetRef.current.add(pageNumber);
-        setDonePages(doneSetRef.current.size);
+        useTranslationStore.getState().markPageDone(resolvedTabId, pageNumber);
         return;
       }
 
-      const batches: TranslatedBlock[][] = [];
+      const batches: PreparedBlock[][] = [];
       for (let i = 0; i < pending.length; i += BATCH_SIZE) {
         batches.push(pending.slice(i, i + BATCH_SIZE));
       }
 
       const concurrency = Math.max(1, Math.min(5, cfg.concurrency || 3));
       let cursor = 0;
+      let pageHadError = false;
 
       const worker = async () => {
         while (token === runTokenRef.current && !controller.signal.aborted) {
           const idx = cursor++;
           if (idx >= batches.length) return;
           const batch = batches[idx];
-          const results = await translateBatchViaLlm(
-            batch.map((b) => b.text),
-            cfg,
-            { paperTitle, glossaryMap: glossaryRef.current },
-          );
-          if (token !== runTokenRef.current || controller.signal.aborted) return;
+          try {
+            const results = await translateBatchViaLlm(
+              batch.map((item) => item.tokenized.tokenizedText),
+              cfg,
+              {
+                paperTitle,
+                glossaryMap: glossaryRef.current,
+                signal: controller.signal,
+              },
+            );
+            if (token !== runTokenRef.current || controller.signal.aborted) return;
 
-          const toPersist: Array<{ blockHash: string; translatedText: string }> = [];
-          batch.forEach((b, i) => {
-            const text = results[i] || b.text;
-            b.translated = text;
-            const h = hashBlockText(b.text);
-            sqliteCacheRef.current.set(h, text);
-            toPersist.push({ blockHash: h, translatedText: text });
-          });
+            const toPersist: Array<{ blockHash: string; translatedText: string }> = [];
+            batch.forEach((item, i) => {
+              const rawTranslated = results[i] || item.tokenized.tokenizedText;
+              const restored = restoreTranslatedSegments(
+                rawTranslated,
+                item.tokenized,
+                glossaryRef.current,
+              );
+              item.block.translated = restored.text;
+              item.block.segments = restored.segments;
+              item.block.error = undefined;
 
-          void desktopAdapter
-            .putTranslations(paperHash, pKey, cfg.model, cfg.targetLang, toPersist)
-            .catch(() => {});
+              sqliteCacheRef.current.set(item.tokenHash, rawTranslated);
+              toPersist.push({ blockHash: item.tokenHash, translatedText: rawTranslated });
+            });
 
-          const snapshot = blocks!.map((b) => ({ ...b }));
-          blocksCacheRef.current.set(pageNumber, snapshot);
-          setBlocksByPage((prev) => ({ ...prev, [pageNumber]: snapshot }));
+            void desktopAdapter
+              .putTranslations(paperHash, pKey, cfg.model, cfg.targetLang, toPersist)
+              .catch(() => {});
+
+            const snapshot = blocks.map((b) => ({ ...b }));
+            useTranslationStore.getState().setPageBlocks(resolvedTabId, pageNumber, snapshot);
+          } catch (batchErr) {
+            if (isAbortError(batchErr) || controller.signal.aborted || token !== runTokenRef.current) {
+              return;
+            }
+            pageHadError = true;
+            const errMsg = batchErr instanceof Error ? batchErr.message : String(batchErr);
+            // Isolate failure to the affected blocks so remaining batches & pages continue!
+            for (const item of batch) {
+              item.block.error = errMsg;
+            }
+            const snapshot = blocks.map((b) => ({ ...b }));
+            useTranslationStore.getState().setPageBlocks(resolvedTabId, pageNumber, snapshot);
+            useTranslationStore.getState().patchTabState(resolvedTabId, { error: errMsg });
+          }
         }
       };
 
@@ -202,9 +467,9 @@ export function useDesktopTranslation(params: {
         Array.from({ length: Math.min(concurrency, batches.length) }, () => worker()),
       );
 
-      if (token === runTokenRef.current && !controller.signal.aborted) {
+      if (token === runTokenRef.current && !controller.signal.aborted && !pageHadError) {
         doneSetRef.current.add(pageNumber);
-        setDonePages(doneSetRef.current.size);
+        useTranslationStore.getState().markPageDone(resolvedTabId, pageNumber);
       }
     };
 
@@ -212,19 +477,103 @@ export function useDesktopTranslation(params: {
       while (token === runTokenRef.current && !controller.signal.aborted) {
         const nextPage = pickNextPage();
         if (nextPage === null) break;
-        await translatePage(nextPage);
-      }
-    } catch (err) {
-      if (token === runTokenRef.current && !controller.signal.aborted) {
-        setError(err instanceof Error ? err.message : String(err));
+        try {
+          await translatePage(nextPage);
+        } catch (pageErr) {
+          if (isAbortError(pageErr) || controller.signal.aborted || token !== runTokenRef.current) {
+            break;
+          }
+          const errMsg = pageErr instanceof Error ? pageErr.message : String(pageErr);
+          useTranslationStore.getState().patchTabState(resolvedTabId, { error: errMsg });
+        }
       }
     } finally {
       if (token === runTokenRef.current) {
-        setRunning(false);
+        useTranslationStore.getState().patchTabState(resolvedTabId, { running: false });
       }
     }
-  }, [pdfDoc, paperHash, paperTitle, numPages, onMissingConfig]);
+  }, [
+    resolvedTabId,
+    pdfDoc,
+    paperHash,
+    paperTitle,
+    numPages,
+    profileSig,
+    onMissingConfig,
+    ensureSqliteHydrated,
+    prepareBlock,
+  ]);
 
+  // Reconcile cleanly when parsePaper finishes (zero startup race, reusing SQLite cache with 0 wasted LLM calls)
+  useEffect(() => {
+    if (!pdfDoc || !paperHash) return;
+    if (!lastParseSigRef.current) {
+      lastParseSigRef.current = parseSig;
+      return;
+    }
+    if (lastParseSigRef.current === parseSig) return;
+    lastParseSigRef.current = parseSig;
+
+    const existing = useTranslationStore.getState().getTabState(resolvedTabId);
+    const loadedPages = Object.keys(existing.blocksByPage)
+      .map(Number)
+      .filter((p) => Number.isFinite(p) && p >= 1);
+    if (loadedPages.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      const cfg = profileRef.current;
+      const pKey = providerCacheKey(cfg);
+      await ensureSqliteHydrated(cfg, pKey, runTokenRef.current);
+      if (cancelled) return;
+
+      let needsMoreWork = false;
+      for (const pageNumber of loadedPages) {
+        if (cancelled) return;
+        try {
+          const extractOpts: ExtractPageBlocksOptions = {
+            docIsTwoCol: docIsTwoColRef.current,
+            refRange: refRangeRef.current,
+            layoutZones: zonesByPageRef.current?.[pageNumber],
+            zonesByPage: zonesByPageRef.current,
+          };
+          const extracted = await extractPdfPageBlocks(pdfDoc, pageNumber, undefined, extractOpts);
+          if (cancelled) return;
+
+          const prepared = extracted.map((rawBlock) => prepareBlock(rawBlock, pageNumber));
+          const blocks = prepared.map((p) => p.block);
+          useTranslationStore.getState().setPageBlocks(resolvedTabId, pageNumber, blocks);
+
+          if (blocks.some((b) => !b.translated)) {
+            doneSetRef.current.delete(pageNumber);
+            visitedSetRef.current.delete(pageNumber);
+            needsMoreWork = true;
+          } else {
+            doneSetRef.current.add(pageNumber);
+          }
+        } catch {
+          // Ignore single-page reconciliation errors
+        }
+      }
+
+      if (!cancelled) {
+        const donePageNumbers = [...doneSetRef.current].sort((a, b) => a - b);
+        useTranslationStore.getState().patchTabState(resolvedTabId, {
+          donePageNumbers,
+          donePages: donePageNumbers.length,
+        });
+        if (needsMoreWork && modeRef.current !== 'off') {
+          void runLoop();
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedTabId, pdfDoc, paperHash, parseSig, ensureSqliteHydrated, prepareBlock, runLoop]);
+
+  // Trigger translation loop when mode turns on or pages remain
   useEffect(() => {
     if (mode === 'off') {
       stop();
@@ -238,42 +587,102 @@ export function useDesktopTranslation(params: {
   const retryBlock = useCallback(
     async (pageNumber: number, blockId: string) => {
       if (!paperHash) return;
-      const blocks = blocksCacheRef.current.get(pageNumber);
-      const target = blocks?.find((b) => b.id === blockId);
+      const store = useTranslationStore.getState();
+      const pageBlocks = store.getTabState(resolvedTabId).blocksByPage[pageNumber];
+      const target = pageBlocks?.find((b) => b.id === blockId);
       if (!target) return;
+
       const cfg = profileRef.current;
+      if (!isProfileReadyForTranslation(cfg)) {
+        store.patchTabState(resolvedTabId, { error: t('translate.missingConfigPrompt') });
+        onMissingConfig?.();
+        return;
+      }
+
+      // Clear previous error optimistically
+      store.updateBlock(resolvedTabId, pageNumber, blockId, (b) => ({ ...b, error: undefined }));
+
+      const tokenized =
+        tokenizedCacheRef.current.get(blockId) ??
+        tokenizeBlockText(
+          target.text,
+          collectBlockCitations(target.rect, citationsByPageRef.current?.[pageNumber]),
+          collectBlockGlossaryMentions(target.rect, glossaryMentionsByPageRef.current?.[pageNumber]),
+        );
+      tokenizedCacheRef.current.set(blockId, tokenized);
+
       try {
-        const [translated] = await translateBatchViaLlm([target.text], cfg, {
+        const [rawTranslated] = await translateBatchViaLlm([tokenized.tokenizedText], cfg, {
           paperTitle,
           glossaryMap: glossaryRef.current,
         });
-        target.translated = translated;
-        const h = hashBlockText(target.text);
-        sqliteCacheRef.current.set(h, translated);
+        const restored = restoreTranslatedSegments(rawTranslated, tokenized, glossaryRef.current);
+        const h = hashBlockText(tokenized.tokenizedText);
+        sqliteCacheRef.current.set(h, rawTranslated);
+
         await desktopAdapter.putTranslations(
           paperHash,
           providerCacheKey(cfg),
           cfg.model,
           cfg.targetLang,
-          [{ blockHash: h, translatedText: translated }],
+          [{ blockHash: h, translatedText: rawTranslated }],
         );
-        const snapshot = blocks!.map((b) => ({ ...b }));
-        blocksCacheRef.current.set(pageNumber, snapshot);
-        setBlocksByPage((prev) => ({ ...prev, [pageNumber]: snapshot }));
+
+        useTranslationStore
+          .getState()
+          .updateBlock(resolvedTabId, pageNumber, blockId, (b) => ({
+            ...b,
+            translated: restored.text,
+            segments: restored.segments,
+            error: undefined,
+          }));
+
+        const updatedBlocks =
+          useTranslationStore.getState().getTabState(resolvedTabId).blocksByPage[pageNumber] ?? [];
+        if (updatedBlocks.length > 0 && updatedBlocks.every((b) => Boolean(b.translated) && !b.error)) {
+          doneSetRef.current.add(pageNumber);
+          useTranslationStore.getState().markPageDone(resolvedTabId, pageNumber);
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const errMsg = err instanceof Error ? err.message : String(err);
+        useTranslationStore
+          .getState()
+          .updateBlock(resolvedTabId, pageNumber, blockId, (b) => ({ ...b, error: errMsg }));
+        useTranslationStore.getState().patchTabState(resolvedTabId, { error: errMsg });
       }
     },
-    [paperHash, paperTitle],
+    [resolvedTabId, paperHash, paperTitle, onMissingConfig],
   );
 
+  const clearCacheAndRetranslate = useCallback(async () => {
+    stop();
+    if (paperHash) {
+      await desktopAdapter.clearTranslations(paperHash).catch(() => {});
+    }
+    sqliteCacheRef.current = new Map();
+    sqliteHydratedSigRef.current = '';
+    tokenizedCacheRef.current = new Map();
+    doneSetRef.current = new Set();
+    visitedSetRef.current = new Set();
+    useTranslationStore.getState().resetTabCache(resolvedTabId, profileSig);
+    if (modeRef.current !== 'off') {
+      void runLoop();
+    }
+  }, [resolvedTabId, paperHash, profileSig, stop, runLoop]);
+
+  const resume = useCallback(() => {
+    visitedSetRef.current = new Set();
+    void runLoop();
+  }, [runLoop]);
+
   return {
-    blocksByPage,
-    donePages,
-    running,
-    error,
+    blocksByPage: tabState.blocksByPage,
+    donePages: tabState.donePages,
+    running: tabState.running,
+    error: tabState.error,
     retryBlock,
-    resume: () => void runLoop(),
+    clearCacheAndRetranslate,
+    resume,
     stop,
   };
 }
