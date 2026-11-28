@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-28T20:50:40.358Z",
-  "gitCommit": "9bf103c",
+  "generatedAt": "2026-11-28T21:15:13.968Z",
+  "gitCommit": "6247833",
   "stressFactor": 1.08,
   "engineDeterministicEvalActive": true,
   "staticThemeAudit": {
@@ -12,16 +12,16 @@
   },
   "summary": {
     "mean": {
-      "M1": 99,
+      "M1": 100,
       "M2": 97.74,
-      "M3": 97.6,
-      "M4": 96.96,
-      "M5": 99.61,
+      "M3": 97.47,
+      "M4": 97.41,
+      "M5": 99.63,
       "M6": 100,
-      "S_total": 98.39
+      "S_total": 98.74
     },
-    "minPaperScore": 97.68,
-    "minPaperId": "ligo-gw150914",
+    "minPaperScore": 97.77,
+    "minPaperId": "resnet",
     "maxChartPixelMaePct": 0.02,
     "gates": {
       "meanScoreTarget": 95,
@@ -40,13 +40,13 @@
         "pagesEvaluated": 15,
         "totalBlocks": 111,
         "metrics": {
-          "M1": 95,
+          "M1": 100,
           "M2": 97.81,
           "M3": 98.2,
           "M4": 99.86,
           "M5": 99.78,
           "M6": 100,
-          "S_total": 97.75
+          "S_total": 99.25
         },
         "details": {
           "m1": {
@@ -54,8 +54,8 @@
             "figZoneArea": 1.19,
             "figOverlapArea": 0,
             "figOverlapRatio": 0,
-            "chartLabelLeaks": 1,
-            "forbiddenLeakHits": 1
+            "chartLabelLeaks": 0,
+            "forbiddenLeakHits": 0
           },
           "m2": {
             "structZoneCount": 9,
@@ -109,11 +109,11 @@
         "metrics": {
           "M1": 100,
           "M2": 94.73,
-          "M3": 94.24,
+          "M3": 93.53,
           "M4": 98.68,
           "M5": 99.92,
           "M6": 100,
-          "S_total": 97.88
+          "S_total": 97.77
         },
         "details": {
           "m1": {
@@ -132,12 +132,12 @@
             "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 94.24,
-            "m3Stress125": 94.24,
+            "m3Normal108": 93.53,
+            "m3Stress125": 93.53,
             "collisionRateNormal": 2.88,
             "collisionRateStress": 2.88,
-            "clipRateNormal": 2.88,
-            "clipRateStress": 2.88,
+            "clipRateNormal": 3.6,
+            "clipRateStress": 3.6,
             "gutterCrossRate": 0
           },
           "m4": {
@@ -172,15 +172,15 @@
         "title": "Observation of Gravitational Waves from a Binary Black Hole Merger",
         "domain": "Physics / Astrophysics",
         "pagesEvaluated": 16,
-        "totalBlocks": 108,
+        "totalBlocks": 110,
         "metrics": {
           "M1": 100,
           "M2": 100,
-          "M3": 96.3,
-          "M4": 89.31,
-          "M5": 98.42,
+          "M3": 96.36,
+          "M4": 91.53,
+          "M5": 98.5,
           "M6": 100,
-          "S_total": 97.68
+          "S_total": 98.03
         },
         "details": {
           "m1": {
@@ -199,17 +199,17 @@
             "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 96.3,
-            "m3Stress125": 96.3,
-            "collisionRateNormal": 3.7,
-            "collisionRateStress": 3.7,
+            "m3Normal108": 96.36,
+            "m3Stress125": 96.36,
+            "collisionRateNormal": 3.64,
+            "collisionRateStress": 3.64,
             "clipRateNormal": 0,
             "clipRateStress": 0,
             "gutterCrossRate": 0
           },
           "m4": {
-            "proseRecall": 82.18,
-            "proseGuardRecall": 90,
+            "proseRecall": 85.88,
+            "proseGuardRecall": 100,
             "captionRecall": 100,
             "kendallTau": 1,
             "refLeakBlocks": 0,
@@ -222,7 +222,7 @@
             "citationDedupDrops": 0,
             "glossaryTotal": 7,
             "glossaryRecall": 100,
-            "mathRetention": 93.68
+            "mathRetention": 94
           },
           "m6": {
             "source": "cdp-proof",
