@@ -1,6 +1,12 @@
 import { buildBacklinksMap } from './backlinks';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import type { InlineCitation, OutlineItem, PaperAsset, ReferenceEntry } from '../types/paper';
+import type {
+  InlineCitation,
+  OutlineItem,
+  PageLayoutZones,
+  PaperAsset,
+  ReferenceEntry,
+} from '../types/paper';
 import { extractPageLines } from './pdfLoader';
 import { detectCitations, type DetectCitationsOptions } from './citationDetector';
 import { extractAssets, resetAssetCache } from './assetExtractor';
@@ -17,6 +23,9 @@ export interface ParsePaperResult extends GlossaryResult {
   referencesMap: Record<string, ReferenceEntry>;
   citationsByPage: Record<number, InlineCitation[]>;
   isImageOnly: boolean;
+  refRange?: RefRange | null;
+  docIsTwoCol?: boolean;
+  zonesByPage?: Record<number, PageLayoutZones>;
 }
 
 export type ProgressHandler = (percent: number) => void;

@@ -15,6 +15,7 @@ export default {
           goldbg: 'rgb(var(--paper-goldbg-rgb) / <alpha-value>)',
           goldborder: 'rgb(var(--paper-goldborder-rgb) / <alpha-value>)',
           goldtext: 'rgb(var(--paper-goldtext-rgb) / <alpha-value>)',
+          surface: 'var(--pdf-page-surface, rgb(var(--paper-card-rgb)))',
         },
       },
       fontFamily: {
@@ -27,6 +28,14 @@ export default {
           '-apple-system',
           'BlinkMacSystemFont',
           'sans-serif',
+        ],
+        serif: [
+          '"Noto Serif SC"',
+          '"Songti SC"',
+          '"SimSun"',
+          '"Source Han Serif SC"',
+          'Georgia',
+          'serif',
         ],
         mono: ['JetBrains Mono', 'Cascadia Code', 'Consolas', 'monospace'],
       },

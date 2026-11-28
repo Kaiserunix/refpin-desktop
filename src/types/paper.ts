@@ -179,3 +179,45 @@ export interface SamplePaperMeta {
   demoStartPage: number;
   badge: string;
 }
+
+/** 参考文献正文的精确区间（坐标均为相对页面的归一化值） */
+export interface RefRange {
+  startPage: number;
+  startY: number;
+  endPage: number;
+  endY: number;
+}
+
+export type ProtectedZoneKind =
+  | 'figure'
+  | 'chart'
+  | 'table'
+  | 'equation'
+  | 'algorithm'
+  | 'caption'
+  | 'header_footer';
+
+export interface ProtectedZone {
+  kind: ProtectedZoneKind;
+  rect: NormalizedRect;
+  sourceKey?: string;
+}
+
+export interface PageLayoutZones {
+  pageNumber: number;
+  isTwoCol: boolean;
+  zones: ProtectedZone[];
+  figureRects: NormalizedRect[];
+}
+
+export type RichSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'citation'; citation: InlineCitation; label: string }
+  | {
+      kind: 'glossary';
+      term: string;
+      label: string;
+      entry?: GlossaryEntry;
+      mention?: GlossaryMention;
+    }
+  | { kind: 'math'; text: string };

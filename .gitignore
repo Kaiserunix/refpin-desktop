@@ -21,3 +21,7 @@ Thumbs.db
 *.log
 .env
 .env.local
+
+# Immersive eval corpus PDFs & generated visual proof renders
+eval/immersive-corpus/*.pdf
+eval/immersive/proofs/

@@ -3,12 +3,14 @@ import {
   DEFAULT_TRANSLATE_PROFILE,
   type Theme,
   type TranslateProfile,
+  type TranslateProviderKind,
   type TranslateViewMode,
 } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
 
 interface PreferencesState {
   theme: Theme;
+  keepFigureColor: boolean;
   autoSyncEnabled: boolean;
   readingRulerEnabled: boolean;
   scholarLookupEnabled: boolean;
@@ -18,6 +20,7 @@ interface PreferencesState {
 
   hydrate: () => Promise<void>;
   setTheme: (theme: Theme) => void;
+  setKeepFigureColor: (on: boolean) => void;
   setAutoSyncEnabled: (enabled: boolean) => void;
   setReadingRulerEnabled: (enabled: boolean) => void;
   setScholarLookupEnabled: (enabled: boolean) => void;
@@ -27,9 +30,46 @@ interface PreferencesState {
 
 const PREFS_KV_KEY = 'preferences.v1';
 
+function isValidProviderKind(value: unknown): value is TranslateProviderKind {
+  return value === 'openai_compat' || value === 'ollama' || value === 'deterministic_eval';
+}
+
+function normalizeTranslateProfile(partial?: Partial<TranslateProfile>): TranslateProfile {
+  const merged = {
+    ...DEFAULT_TRANSLATE_PROFILE,
+    ...partial,
+  };
+  const apiBaseUrl = (merged.apiBaseUrl ?? DEFAULT_TRANSLATE_PROFILE.apiBaseUrl).trim();
+  const inferredKind: TranslateProviderKind = /^https?:\/\/(?:127\.0\.0\.1|localhost):11434\b/i.test(
+    apiBaseUrl,
+  )
+    ? 'ollama'
+    : 'openai_compat';
+  const providerKind = isValidProviderKind(partial?.providerKind)
+    ? partial.providerKind
+    : inferredKind;
+  return {
+    ...merged,
+    providerKind,
+    apiBaseUrl,
+    apiKey: (merged.apiKey ?? '').trim(),
+    model: (merged.model ?? DEFAULT_TRANSLATE_PROFILE.model).trim(),
+    stressFactor:
+      typeof merged.stressFactor === 'number' && Number.isFinite(merged.stressFactor)
+        ? merged.stressFactor
+        : DEFAULT_TRANSLATE_PROFILE.stressFactor,
+  };
+}
+
 function applyThemeToDom(theme: Theme) {
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.dataset.theme = theme;
+  }
+}
+
+function applyKeepFigureColorToDom(keepFigureColor: boolean) {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.dataset.keepFigureColor = keepFigureColor ? 'true' : 'false';
   }
 }
 
@@ -46,10 +86,12 @@ function loadSyncTheme(): Theme {
 
 const initialTheme = loadSyncTheme();
 applyThemeToDom(initialTheme);
+applyKeepFigureColorToDom(true);
 
 function persistPreferences(state: PreferencesState) {
   const payload = {
     theme: state.theme,
+    keepFigureColor: state.keepFigureColor,
     autoSyncEnabled: state.autoSyncEnabled,
     readingRulerEnabled: state.readingRulerEnabled,
     scholarLookupEnabled: state.scholarLookupEnabled,
@@ -65,6 +107,7 @@ function persistPreferences(state: PreferencesState) {
 
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   theme: initialTheme,
+  keepFigureColor: true,
   autoSyncEnabled: true,
   readingRulerEnabled: false,
   scholarLookupEnabled: false,
@@ -75,6 +118,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   hydrate: async () => {
     const saved = await desktopAdapter.getKv<{
       theme?: Theme;
+      keepFigureColor?: boolean;
       autoSyncEnabled?: boolean;
       readingRulerEnabled?: boolean;
       scholarLookupEnabled?: boolean;
@@ -85,16 +129,16 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       return;
     }
     const theme: Theme = saved.theme === 'dark' || saved.theme === 'sepia' ? saved.theme : 'light';
+    const keepFigureColor = saved.keepFigureColor ?? true;
     applyThemeToDom(theme);
+    applyKeepFigureColorToDom(keepFigureColor);
     set({
       theme,
+      keepFigureColor,
       autoSyncEnabled: saved.autoSyncEnabled ?? true,
       readingRulerEnabled: saved.readingRulerEnabled ?? false,
       scholarLookupEnabled: saved.scholarLookupEnabled ?? false,
-      translateProfile: {
-        ...DEFAULT_TRANSLATE_PROFILE,
-        ...saved.translateProfile,
-      },
+      translateProfile: normalizeTranslateProfile(saved.translateProfile),
       hydrated: true,
     });
   },
@@ -102,6 +146,12 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   setTheme: (theme) => {
     applyThemeToDom(theme);
     set({ theme });
+    persistPreferences(get());
+  },
+
+  setKeepFigureColor: (keepFigureColor) => {
+    applyKeepFigureColorToDom(keepFigureColor);
+    set({ keepFigureColor });
     persistPreferences(get());
   },
 
@@ -122,12 +172,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
 
   setTranslateProfile: (translateProfile) => {
     set({
-      translateProfile: {
-        ...translateProfile,
-        apiBaseUrl: translateProfile.apiBaseUrl.trim(),
-        apiKey: translateProfile.apiKey.trim(),
-        model: translateProfile.model.trim(),
-      },
+      translateProfile: normalizeTranslateProfile(translateProfile),
     });
     persistPreferences(get());
   },

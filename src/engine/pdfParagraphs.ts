@@ -1,7 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { extractPageLines } from './pdfLoader';
 import type { TextLine } from './types';
-import type { NormalizedRect } from '../types/paper';
+import type { NormalizedRect, PageLayoutZones, RefRange, RichSegment } from '../types/paper';
 
 export interface PdfParagraphBlock {
   id: string;
@@ -11,10 +11,22 @@ export interface PdfParagraphBlock {
   lineCount: number;
   isHeading: boolean;
   isCaption: boolean;
+  safeSlotRect?: NormalizedRect;
+  column?: 'left' | 'right' | 'full';
 }
 
 export interface TranslatedBlock extends PdfParagraphBlock {
   translated?: string;
+  segments?: RichSegment[];
+  error?: string;
+}
+
+export interface ExtractPageBlocksOptions {
+  docIsTwoCol?: boolean;
+  refRange?: RefRange | null;
+  layoutZones?: PageLayoutZones;
+  zonesByPage?: Record<number, PageLayoutZones>;
+  lines?: TextLine[];
 }
 
 type ParagraphLine = Pick<TextLine, 'text' | 'rect'>;
@@ -230,6 +242,7 @@ export async function extractPdfPageBlocks(
   pdfDoc: PDFDocumentProxy,
   pageNumber: number,
   signal?: AbortSignal,
+  _opts?: ExtractPageBlocksOptions,
 ): Promise<PdfParagraphBlock[]> {
   signal?.throwIfAborted();
   const page = await pdfDoc.getPage(pageNumber);

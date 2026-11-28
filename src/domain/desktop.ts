@@ -6,59 +6,79 @@ import type {
   Highlight,
   InlineCitation,
   JumpPosition,
+  NormalizedRect,
   OutlineItem,
+  PageLayoutZones,
   PaperAsset,
+  PersistedPinnedItem,
   PinnedItem,
   ReferenceEntry,
+  RefRange,
 } from '../types/paper';
 
 export type Theme = 'light' | 'sepia' | 'dark';
 export type DrawerSection = 'assets' | 'outline' | 'glossary' | 'highlights';
 export type TranslateViewMode = 'off' | 'overlay' | 'split';
 export type TranslateTargetLang = 'zh-CN' | 'en';
+export type TranslateProviderKind = 'openai_compat' | 'ollama' | 'deterministic_eval';
 
 export interface TranslateProfile {
+  providerKind: TranslateProviderKind;
   apiBaseUrl: string;
   apiKey: string;
   model: string;
   targetLang: TranslateTargetLang;
   concurrency: number;
   useGlossaryPrompt: boolean;
+  stressFactor?: number;
 }
 
 export const DEFAULT_TRANSLATE_PROFILE: TranslateProfile = {
+  providerKind: 'openai_compat',
   apiBaseUrl: 'https://api.deepseek.com/v1',
   apiKey: '',
   model: 'deepseek-chat',
   targetLang: 'zh-CN',
   concurrency: 3,
   useGlossaryPrompt: true,
+  stressFactor: 1.08,
 };
 
 export const TRANSLATE_PRESETS = [
   {
     id: 'deepseek',
     label: 'DeepSeek',
+    providerKind: 'openai_compat' as TranslateProviderKind,
     apiBaseUrl: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat',
   },
   {
     id: 'siliconflow',
     label: 'SiliconFlow',
+    providerKind: 'openai_compat' as TranslateProviderKind,
     apiBaseUrl: 'https://api.siliconflow.cn/v1',
     model: 'Qwen/Qwen2.5-7B-Instruct',
   },
   {
     id: 'ollama',
     label: 'Ollama (Local)',
+    providerKind: 'ollama' as TranslateProviderKind,
     apiBaseUrl: 'http://127.0.0.1:11434/v1',
     model: 'qwen2.5:7b',
   },
   {
     id: 'openai',
     label: 'OpenAI',
+    providerKind: 'openai_compat' as TranslateProviderKind,
     apiBaseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
+  },
+  {
+    id: 'deterministic_eval',
+    label: 'Offline Preview',
+    providerKind: 'deterministic_eval' as TranslateProviderKind,
+    apiBaseUrl: 'http://127.0.0.1/eval',
+    model: 'deterministic-eval-v1',
   },
 ] as const;
 
@@ -107,10 +127,89 @@ export interface PaperTabSession {
   glossaryMap: Record<string, GlossaryEntry>;
   glossaryMentionsByPage: Record<number, GlossaryMention[]>;
   backlinksMap: Record<string, CitationBacklink[]>;
+  refRange?: RefRange | null;
+  docIsTwoCol?: boolean;
+  zonesByPage?: Record<number, PageLayoutZones>;
 
   pinnedItems: PinnedItem[];
   highlights: Highlight[];
   jumpHistory: Array<{ origin: JumpPosition; target: JumpPosition }>;
   historyCursor: number;
   historyVisible: boolean;
+}
+
+export interface ExplainTargetRequest {
+  kind: 'asset' | 'selection' | 'equation';
+  title: string;
+  text: string;
+  pageNumber: number;
+  anchorRect?: NormalizedRect;
+  assetKey?: string;
+  paperHash: string;
+  paperTitle: string;
+  contextLines?: string[];
+  glossaryTerms?: GlossaryEntry[];
+}
+
+export interface LightboxPayload {
+  imageUrl: string;
+  title: string;
+  subtitle?: string;
+  pageNumber: number;
+}
+
+export interface OllamaModelInfo {
+  name: string;
+  size?: number;
+  modifiedAt?: string;
+}
+
+export interface HttpRequestOptions {
+  timeoutMs?: number;
+  requestId?: string;
+  signal?: AbortSignal;
+}
+
+export interface SseChunkPayload {
+  requestId: string;
+  chunk: string;
+  done: boolean;
+  error?: string;
+}
+
+export interface RemotePdfPayload {
+  buffer: ArrayBuffer;
+  cachedPath: string | null;
+}
+
+export interface ArchiveBackupPaper {
+  record: RecentPaperRecord;
+  pins: PersistedPinnedItem[];
+  highlights: Highlight[];
+}
+
+export interface ArchiveBackupTranslation {
+  paperHash: string;
+  providerKey: string;
+  model: string;
+  targetLang: string;
+  blockHash: string;
+  translatedText: string;
+}
+
+export interface ArchiveBackupPayload {
+  version: 1;
+  exportedAt: number;
+  app: 'refpin-desktop';
+  papers: ArchiveBackupPaper[];
+  translations?: ArchiveBackupTranslation[];
+  preferences?: {
+    theme?: Theme;
+    autoSyncEnabled?: boolean;
+    readingRulerEnabled?: boolean;
+    scholarLookupEnabled?: boolean;
+    keepFigureColor?: boolean;
+    translateProfile?: Partial<TranslateProfile>;
+  };
+  kv?: Record<string, unknown>;
 }

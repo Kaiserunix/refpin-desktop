@@ -16,7 +16,9 @@
     "test:watch": "vitest",
     "icons": "node scripts/generate-tauri-icons.mjs",
     "eval": "node scripts/eval-citations.mjs",
-    "eval:fetch": "node scripts/fetch-eval-corpus.mjs"
+    "eval:fetch": "node scripts/fetch-eval-corpus.mjs",
+    "eval:immersive": "node scripts/eval-immersive.mjs",
+    "eval:proof": "node scripts/render-immersive-proof.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

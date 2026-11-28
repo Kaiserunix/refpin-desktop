@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "purpose": "5-paper cross-domain benchmark corpus for immersive PDF translation and figure/chart/table/equation preservation.",
+  "generatedAt": "2026-11-29",
+  "papers": [
+    {
+      "id": "attention",
+      "title": "Attention Is All You Need",
+      "authors": "Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez, Lukasz Kaiser, Illia Polosukhin",
+      "domain": "NLP / Deep Learning",
+      "arxivId": "1706.03762v7",
+      "arxivCategories": ["cs.CL", "cs.LG"],
+      "path": "public/samples/attention.pdf",
+      "url": "https://arxiv.org/pdf/1706.03762v7.pdf",
+      "absUrl": "https://arxiv.org/abs/1706.03762v7",
+      "license": "arXiv non-exclusive distribution license",
+      "licenseUrl": "https://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+      "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697",
+      "bytes": 2215244,
+      "pages": 15,
+      "expectedLayout": "1-column (NeurIPS)",
+      "keyVisualTypes": [
+        "Vector architecture block diagrams with dense internal box labels (Figs. 1–2)",
+        "Dense quantitative comparison & ablation tables (Tables 1–4)",
+        "Inline & numbered display math equations",
+        "Multi-head attention heatmap visualizations (Figs. 3–5)"
+      ]
+    },
+    {
+      "id": "resnet",
+      "title": "Deep Residual Learning for Image Recognition",
+      "authors": "Kaiming He, Xiangyu Zhang, Shaoqing Ren, Jian Sun",
+      "domain": "Computer Vision",
+      "arxivId": "1512.03385v1",
+      "arxivCategories": ["cs.CV"],
+      "path": "eval/immersive-corpus/resnet-1512.03385.pdf",
+      "url": "https://arxiv.org/pdf/1512.03385v1.pdf",
+      "absUrl": "https://arxiv.org/abs/1512.03385v1",
+      "license": "arXiv non-exclusive distribution license",
+      "licenseUrl": "https://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+      "sha256": "1e0651b6810ecba34a3dbc5b5b0209226f889004607c1f203540a48d64e5a93a",
+      "bytes": 819383,
+      "pages": 12,
+      "expectedLayout": "2-column (CVPR)",
+      "keyVisualTypes": [
+        "Residual building block & bottleneck schematic diagrams (Figs. 2, 5)",
+        "Full-width architecture diagram spanning columns (Fig. 3)",
+        "Multi-panel training/test error curve plots with legends & ticks (Figs. 1, 4, 6, 7)",
+        "Dense multi-column ImageNet/CIFAR/PASCAL/COCO tables (Tables 1–8)"
+      ]
+    },
+    {
+      "id": "ligo-gw150914",
+      "title": "Observation of Gravitational Waves from a Binary Black Hole Merger",
+      "authors": "B. P. Abbott et al. (LIGO Scientific Collaboration and Virgo Collaboration)",
+      "domain": "Physics / Astrophysics",
+      "arxivId": "1602.03837v1",
+      "arxivCategories": ["gr-qc", "astro-ph.HE"],
+      "path": "eval/immersive-corpus/ligo-gw150914-1602.03837.pdf",
+      "url": "https://arxiv.org/pdf/1602.03837v1.pdf",
+      "absUrl": "https://arxiv.org/abs/1602.03837v1",
+      "license": "CC BY 4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "sha256": "e5e864c23d015b69be17e5b5d51b5b462d2829353a867513414b6728f54589c4",
+      "bytes": 935476,
+      "pages": 16,
+      "expectedLayout": "2-column (Physical Review Letters)",
+      "keyVisualTypes": [
+        "Multi-panel gravitational-wave strain waveforms + raster time-frequency spectrograms (Fig. 1)",
+        "Numerical relativity waveform + black hole horizon inset + orbital velocity/separation plot (Fig. 2)",
+        "Advanced LIGO optical interferometer schematic diagram (Fig. 3)",
+        "Multi-panel search significance scatter & cumulative histogram plots (Fig. 4)",
+        "Roman-numeral source parameter table (TABLE I) and inline-numbered PRL equations"
+      ]
+    },
+    {
+      "id": "topological-pk",
+      "title": "Topological Pharmacokinetics: A Model-Free Framework for Quantifying the Shape of Concentration-Time Curves",
+      "authors": "Hong-Can Ren, Ya-Xin Gu",
+      "domain": "Quantitative Biology / Medicine (Pharmacology)",
+      "arxivId": "2611.29879v1",
+      "arxivCategories": ["q-bio.QM"],
+      "path": "eval/immersive-corpus/topological-pk-2611.29879.pdf",
+      "url": "https://arxiv.org/pdf/2611.29879v1.pdf",
+      "absUrl": "https://arxiv.org/abs/2611.29879v1",
+      "license": "CC BY 4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "sha256": "ceb0358c3b4c63eedfa1e92aa974310187a8539fc66b8c8bc79eef2a5a096866",
+      "bytes": 2402780,
+      "pages": 27,
+      "expectedLayout": "1-column (Biomedical / Pharmacology)",
+      "keyVisualTypes": [
+        "9 multi-panel pharmacokinetic workflow, concentration-time curve, delay-embedding trajectory, persistence diagram & cohort heatmap figures (Fig 1–Fig 9)",
+        "8 dense clinical/descriptor tables including multi-page continuation (Table 1–Table 8, Table 6 continued)",
+        "PLOS-style no-dot caption labels (Fig 1.) and inline/display pharmacokinetic ODE & topological math"
+      ]
+    },
+    {
+      "id": "energy-econ-dc",
+      "title": "Data-center growth impacts household electricity costs more through wholesale prices than through grid reinforcement",
+      "authors": "Lingdong Zhou, Wenjia Xia, Jiyu Wang, Wenbo Shi, Michael Davidson",
+      "domain": "Economics / Energy Markets",
+      "arxivId": "2611.16095v1",
+      "arxivCategories": ["eess.SY", "econ.GN"],
+      "path": "eval/immersive-corpus/energy-econ-dc-2611.16095.pdf",
+      "url": "https://arxiv.org/pdf/2611.16095v1.pdf",
+      "absUrl": "https://arxiv.org/abs/2611.16095v1",
+      "license": "arXiv non-exclusive distribution license",
+      "licenseUrl": "https://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+      "sha256": "7e24dabfd42473dc512bfa0f8f935372629c528dd7a4807abe41409670ba7b36",
+      "bytes": 763368,
+      "pages": 22,
+      "expectedLayout": "1-column (Nature-style Energy Economics)",
+      "keyVisualTypes": [
+        "8 dense vector multi-panel economics charts, stacked cost decompositions & geographic Texas grid maps with live PDF axis labels, legends & callouts (Figs. 1–8)",
+        "Residential tariff cost-impact summary table (Table 1)",
+        "13 numbered power-system expansion & wholesale market clearing equations"
+      ]
+    }
+  ]
+}

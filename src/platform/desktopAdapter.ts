@@ -1,9 +1,21 @@
 import type { Highlight, PersistedPinnedItem, PinnedItem } from '../types/paper';
-import type { RecentPaperRecord } from '../domain/desktop';
+import type {
+  ArchiveBackupPayload,
+  HttpRequestOptions,
+  RecentPaperRecord,
+  RemotePdfPayload,
+} from '../domain/desktop';
 
 export interface HttpJsonReply {
   status: number;
   ok: boolean;
+  body: string;
+}
+
+export interface HttpGetJsonReply<T = unknown> {
+  status: number;
+  ok: boolean;
+  data: T | null;
   body: string;
 }
 
@@ -60,6 +72,47 @@ export function stripPinForStorage(item: PinnedItem): PersistedPinnedItem {
 }
 
 const FALLBACK_PREFIX = 'refpin.desktop.fallback.';
+const inFlightControllers = new Map<string, AbortController>();
+
+function normalizeHttpOptions(optsOrTimeout?: number | HttpRequestOptions): {
+  timeoutMs: number;
+  requestId?: string;
+  signal?: AbortSignal;
+} {
+  if (typeof optsOrTimeout === 'number') {
+    return { timeoutMs: optsOrTimeout };
+  }
+  return {
+    timeoutMs: optsOrTimeout?.timeoutMs ?? 30_000,
+    requestId: optsOrTimeout?.requestId,
+    signal: optsOrTimeout?.signal,
+  };
+}
+
+function createLinkedController(opts: {
+  timeoutMs: number;
+  requestId?: string;
+  signal?: AbortSignal;
+}) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  if (opts.requestId) {
+    inFlightControllers.set(opts.requestId, controller);
+  }
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+  const cleanup = () => {
+    clearTimeout(timer);
+    if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+    if (opts.requestId && inFlightControllers.get(opts.requestId) === controller) {
+      inFlightControllers.delete(opts.requestId);
+    }
+  };
+  return { controller, cleanup };
+}
 
 function readLocal<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
@@ -126,6 +179,11 @@ export const desktopAdapter = {
     return res.arrayBuffer();
   },
 
+  async fetchRemotePdfCached(url: string): Promise<RemotePdfPayload> {
+    const buffer = await this.fetchRemotePdf(url);
+    return { buffer, cachedPath: null };
+  },
+
   async saveExportFile(defaultName: string, data: Uint8Array, ext: string): Promise<boolean> {
     if (isTauriRuntime()) {
       const { save } = await import('@tauri-apps/plugin-dialog');
@@ -160,19 +218,19 @@ export const desktopAdapter = {
     url: string,
     headers: Record<string, string>,
     body: unknown,
-    timeoutMs = 30_000,
+    optsOrTimeout: number | HttpRequestOptions = 30_000,
   ): Promise<HttpJsonReply> {
+    const opts = normalizeHttpOptions(optsOrTimeout);
     const serialized = JSON.stringify(body);
     if (isTauriRuntime()) {
       return tauriInvoke<HttpJsonReply>('http_post_json', {
         url,
         headers,
         body: serialized,
-        timeoutMs,
+        timeoutMs: opts.timeoutMs,
       });
     }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const { controller, cleanup } = createLinkedController(opts);
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -182,7 +240,102 @@ export const desktopAdapter = {
       });
       return { status: res.status, ok: res.ok, body: await res.text() };
     } finally {
-      clearTimeout(timer);
+      cleanup();
+    }
+  },
+
+  async postSse(
+    url: string,
+    headers: Record<string, string>,
+    body: unknown,
+    onChunk: (delta: string) => void,
+    opts?: HttpRequestOptions,
+  ): Promise<void> {
+    const resolved = normalizeHttpOptions(opts);
+    const serialized = JSON.stringify(body);
+    const { controller, cleanup } = createLinkedController(resolved);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...headers,
+        },
+        body: serialized,
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const reader = res.body?.getReader();
+      if (!reader) {
+        const text = await res.text();
+        if (text) onChunk(text);
+        return;
+      }
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload) as {
+              choices?: Array<{ delta?: { content?: string } }>;
+              message?: { content?: string };
+              response?: string;
+            };
+            const delta =
+              parsed.choices?.[0]?.delta?.content ??
+              parsed.message?.content ??
+              parsed.response;
+            if (delta) onChunk(delta);
+          } catch {
+            onChunk(payload);
+          }
+        }
+      }
+    } finally {
+      cleanup();
+    }
+  },
+
+  async cancelRequest(requestId: string): Promise<void> {
+    const ctrl = inFlightControllers.get(requestId);
+    if (ctrl) {
+      ctrl.abort();
+      inFlightControllers.delete(requestId);
+    }
+  },
+
+  async getJson<T = unknown>(url: string, timeoutMs = 5_000): Promise<HttpGetJsonReply<T>> {
+    const { controller, cleanup } = createLinkedController({ timeoutMs });
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      const body = await res.text();
+      let data: T | null = null;
+      if (body) {
+        try {
+          data = JSON.parse(body) as T;
+        } catch {
+          data = null;
+        }
+      }
+      return { status: res.status, ok: res.ok, data, body };
+    } finally {
+      cleanup();
     }
   },
 
@@ -339,5 +492,97 @@ export const desktopAdapter = {
       return;
     }
     writeLocal(`kv.${key}`, value);
+  },
+
+  async clearTranslations(paperHash?: string): Promise<void> {
+    if (typeof window === 'undefined') return;
+    try {
+      const prefix = `${FALLBACK_PREFIX}tr.${paperHash ? `${paperHash}.` : ''}`;
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith(prefix)) toRemove.push(key);
+      }
+      for (const key of toRemove) window.localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors in browser fallback mode
+    }
+  },
+
+  async getExplanation(cacheKey: string): Promise<string | null> {
+    return readLocal<string | null>(`exp.${cacheKey}`, null);
+  },
+
+  async putExplanation(cacheKey: string, _paperHash: string, markdown: string): Promise<void> {
+    writeLocal(`exp.${cacheKey}`, markdown);
+  },
+
+  async exportArchive(includeApiKey = false): Promise<string> {
+    const recent = readLocal<RecentPaperRecord[]>('recent', []);
+    const papers = recent.map((record) => ({
+      record,
+      pins: readLocal<PersistedPinnedItem[]>(`pins.${record.paperHash}`, []),
+      highlights: readLocal<Highlight[]>(`highlights.${record.paperHash}`, []),
+    }));
+    const rawPrefs = readLocal<ArchiveBackupPayload['preferences'] | null>('kv.preferences.v1', null);
+    const preferences = rawPrefs
+      ? {
+          ...rawPrefs,
+          translateProfile: rawPrefs.translateProfile
+            ? {
+                ...rawPrefs.translateProfile,
+                apiKey: includeApiKey ? rawPrefs.translateProfile.apiKey : '',
+              }
+            : undefined,
+        }
+      : undefined;
+    const payload: ArchiveBackupPayload = {
+      version: 1,
+      exportedAt: Date.now(),
+      app: 'refpin-desktop',
+      papers,
+      preferences,
+    };
+    return JSON.stringify(payload, null, 2);
+  },
+
+  async importArchive(
+    json: string,
+  ): Promise<{ papersImported: number; translationsImported: number }> {
+    const parsed = JSON.parse(json) as Partial<ArchiveBackupPayload>;
+    if (parsed.version !== 1 || !Array.isArray(parsed.papers)) {
+      throw new Error('Invalid archive backup format.');
+    }
+    const existing = readLocal<RecentPaperRecord[]>('recent', []);
+    const byHash = new Map<string, RecentPaperRecord>(existing.map((r) => [r.paperHash, r]));
+    let papersImported = 0;
+    for (const entry of parsed.papers) {
+      if (!entry?.record?.paperHash) continue;
+      const prev = byHash.get(entry.record.paperHash);
+      if (!prev || entry.record.lastOpenedAt >= prev.lastOpenedAt) {
+        byHash.set(entry.record.paperHash, entry.record);
+        if (Array.isArray(entry.pins)) writeLocal(`pins.${entry.record.paperHash}`, entry.pins);
+        if (Array.isArray(entry.highlights)) {
+          writeLocal(`highlights.${entry.record.paperHash}`, entry.highlights);
+        }
+        papersImported += 1;
+      }
+    }
+    const merged = [...byHash.values()]
+      .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+      .slice(0, 50);
+    writeLocal('recent', merged);
+
+    let translationsImported = 0;
+    if (Array.isArray(parsed.translations)) {
+      for (const tr of parsed.translations) {
+        if (!tr?.paperHash || !tr?.blockHash) continue;
+        await this.putTranslations(tr.paperHash, tr.providerKey, tr.model, tr.targetLang, [
+          { blockHash: tr.blockHash, translatedText: tr.translatedText },
+        ]);
+        translationsImported += 1;
+      }
+    }
+    return { papersImported, translationsImported };
   },
 };

@@ -1,0 +1,1552 @@
+{
+  "generatedAt": "2026-11-28T19:26:16.169Z",
+  "papers": [
+    {
+      "id": "attention",
+      "title": "Attention Is All You Need",
+      "domain": "NLP / Deep Learning",
+      "arxivId": "1706.03762v7",
+      "path": "public/samples/attention.pdf",
+      "bytes": 2215244,
+      "pages": 15,
+      "layout": {
+        "expected": "1-column (NeurIPS)",
+        "utilsTwoColPages": 0,
+        "utilsOneColPages": 15,
+        "pdfParaTwoColPages": 12,
+        "falseTwoColPages": [
+          1,
+          4,
+          5,
+          6,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ]
+      },
+      "assets": {
+        "figure": 5,
+        "table": 4,
+        "equation": 3,
+        "algorithm": 0,
+        "theorem": 0,
+        "section": 23,
+        "total": 35,
+        "keys": [
+          "fig-1",
+          "fig-2",
+          "tab-1",
+          "tab-2",
+          "tab-3",
+          "tab-4",
+          "fig-3",
+          "fig-4",
+          "fig-5",
+          "sec-1",
+          "sec-2",
+          "sec-3",
+          "sec-3.1",
+          "sec-3.2",
+          "sec-3.2.1",
+          "sec-3.2.2",
+          "sec-3.2.3",
+          "sec-3.3",
+          "sec-3.4",
+          "sec-3.5",
+          "app-p",
+          "sec-4",
+          "sec-5",
+          "sec-5.1",
+          "sec-5.2",
+          "sec-5.3",
+          "sec-5.4",
+          "sec-6",
+          "sec-6.1",
+          "sec-6.2",
+          "sec-6.3",
+          "sec-7",
+          "eq-1",
+          "eq-2",
+          "eq-3"
+        ]
+      },
+      "blocks": {
+        "total": 227,
+        "avgPerPage": 15.1,
+        "headings": 4,
+        "captions": 10,
+        "inRefSection": 75
+      },
+      "visualRegions": {
+        "operatorListGraphicRegions": 8
+      },
+      "defects": {
+        "figAssetCollisionsCount": 2,
+        "graphicRegionCollisionsCount": 7,
+        "chartLabelLeaksCount": 7,
+        "tableCollisionsCount": 6,
+        "equationCoversCount": 3,
+        "missedCaptionsCount": 0,
+        "falseCaptionLabelsCount": 0,
+        "missedBodyLinesCount": 4,
+        "crossGutterBlocksCount": 0,
+        "giantBlocksCount": 0,
+        "totalCitations": 91,
+        "citationsDisplacedToTrailingChips": 84,
+        "citationsDedupDropped": 10,
+        "totalGlossaryMentions": 10,
+        "glossaryLostInsideBlocks": 8
+      },
+      "samples": {
+        "figAssetCollisions": [
+          {
+            "page": 4,
+            "assetKey": "fig-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p4-left-1",
+            "rect": {
+              "x": 0.24147549019607842,
+              "y": 0.08685909090909091,
+              "width": 0.19352187712418298,
+              "height": 0.012579040404040398
+            },
+            "text": "Scaled Dot-Product Attention"
+          },
+          {
+            "page": 13,
+            "assetKey": "fig-3",
+            "overlapPctOfBlock": 100,
+            "blockId": "p13-left-1",
+            "rect": {
+              "x": 0.34170762386274506,
+              "y": 0.32933872062373737,
+              "width": 0.13066445599156862,
+              "height": 0.032217335310606054
+            },
+            "text": "majority American governments"
+          }
+        ],
+        "graphicRegionCollisions": [
+          {
+            "page": 13,
+            "overlapPctOfBlock": 100,
+            "overlapPctOfGraphic": 2.4,
+            "graphicImages": 0,
+            "graphicVectors": 620,
+            "blockId": "p13-left-1",
+            "lineCount": 3,
+            "text": "majority American governments"
+          },
+          {
+            "page": 13,
+            "overlapPctOfBlock": 95.4,
+            "overlapPctOfGraphic": 3.6,
+            "graphicImages": 0,
+            "graphicVectors": 620,
+            "blockId": "p13-bot-1",
+            "lineCount": 1,
+            "text": "It is in thisspiritthata majorityof Americangovernmentshavepassednewlawssince2009makingtheregistrationor votin"
+          },
+          {
+            "page": 14,
+            "overlapPctOfBlock": 75.1,
+            "overlapPctOfGraphic": 0.9,
+            "graphicImages": 0,
+            "graphicVectors": 1009,
+            "blockId": "p14-left-1",
+            "lineCount": 1,
+            "text": "and 6. Note that the attentions are very sharp for this word."
+          },
+          {
+            "page": 14,
+            "overlapPctOfBlock": 95.5,
+            "overlapPctOfGraphic": 1.8,
+            "graphicImages": 0,
+            "graphicVectors": 1009,
+            "blockId": "p14-bot-1",
+            "lineCount": 1,
+            "text": "TheLawwill neverbe perfect, but its applicationshouldbe just- thisis whatwe aremissing, in my opinion. <EOS><p"
+          },
+          {
+            "page": 14,
+            "overlapPctOfBlock": 94.4,
+            "overlapPctOfGraphic": 1.8,
+            "graphicImages": 0,
+            "graphicVectors": 1009,
+            "blockId": "p14-bot-2",
+            "lineCount": 1,
+            "text": "TheLawwill neverbe perfect, but its applicationshouldbe just- thisis whatwe aremissing, in my opinion. <EOS><p"
+          },
+          {
+            "page": 15,
+            "overlapPctOfBlock": 94.4,
+            "overlapPctOfGraphic": 1.9,
+            "graphicImages": 0,
+            "graphicVectors": 916,
+            "blockId": "p15-bot-1",
+            "lineCount": 1,
+            "text": "TheLawwill neverbe perfect, but its applicationshouldbe just- thisis whatwe aremissing, in my opinion. <EOS><p"
+          },
+          {
+            "page": 15,
+            "overlapPctOfBlock": 94.4,
+            "overlapPctOfGraphic": 1.9,
+            "graphicImages": 0,
+            "graphicVectors": 916,
+            "blockId": "p15-bot-2",
+            "lineCount": 1,
+            "text": "TheLawwill neverbe perfect, but its applicationshouldbe just- thisis whatwe aremissing, in my opinion. <EOS><p"
+          }
+        ],
+        "chartLabelLeaks": [
+          {
+            "page": 13,
+            "blockId": "p13-left-1",
+            "overlapPctOfBlock": 100,
+            "text": "majority American governments"
+          },
+          {
+            "page": 13,
+            "blockId": "p13-bot-1",
+            "overlapPctOfBlock": 95.4,
+            "text": "It is in thisspiritthata majorityof Americangovernmentshavepassednewlawssince2009makingtheregistrationor votin"
+          },
+          {
+            "page": 14,
+            "blockId": "p14-left-1",
+            "overlapPctOfBlock": 75.1,
+            "text": "and 6. Note that the attentions are very sharp for this word."
+          },
+          {
+            "page": 14,
+            "blockId": "p14-bot-1",
+            "overlapPctOfBlock": 95.5,
+            "text": "TheLawwill neverbe perfect, but its applicationshouldbe just- thisis whatwe aremissing, in my opinion. <EOS><p"
+          },
+          {
+            "page": 14,
+            "blockId": "p14-bot-2",
+            "overlapPctOfBlock": 94.4,
+            "text": "TheLawwill neverbe perfect, but its applicationshouldbe just- thisis whatwe aremissing, in my opinion. <EOS><p"
+          },
+          {
+            "page": 15,
+            "blockId": "p15-bot-1",
+            "overlapPctOfBlock": 94.4,
+            "text": "TheLawwill neverbe perfect, but its applicationshouldbe just- thisis whatwe aremissing, in my opinion. <EOS><p"
+          },
+          {
+            "page": 15,
+            "blockId": "p15-bot-2",
+            "overlapPctOfBlock": 94.4,
+            "text": "TheLawwill neverbe perfect, but its applicationshouldbe just- thisis whatwe aremissing, in my opinion. <EOS><p"
+          }
+        ],
+        "tableCollisions": [
+          {
+            "page": 6,
+            "source": "tab-1",
+            "overlapPctOfBlock": 100,
+            "blockId": "p6-left-2",
+            "text": "Convolutional Self-Attention (restricted)"
+          },
+          {
+            "page": 6,
+            "source": "tab-1",
+            "overlapPctOfBlock": 100,
+            "blockId": "p6-right-1",
+            "text": "Maximum Path Length Operations O(1)"
+          },
+          {
+            "page": 8,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p8-left-2",
+            "text": "Deep-Att + PosUnk [39] GNMT + RL [38]"
+          },
+          {
+            "page": 8,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p8-left-3",
+            "text": "Deep-Att + PosUnk Ensemble [39] GNMT + RL Ensemble [38]"
+          },
+          {
+            "page": 9,
+            "source": "tab-3",
+            "overlapPctOfBlock": 100,
+            "blockId": "p9-left-1",
+            "text": "positional embedding instead of sinusoids"
+          },
+          {
+            "page": 10,
+            "source": "tab-4",
+            "overlapPctOfBlock": 100,
+            "blockId": "p10-left-1",
+            "text": "Parser Vinyals & Kaiser el al. (2014) [37] WSJ only, discriminative Petrov et al. (2006) [29] Zhu et al. (2013"
+          }
+        ],
+        "equationCovers": [
+          {
+            "page": 4,
+            "source": "eq-1",
+            "blockId": "p4-left-6",
+            "text": "Attention(Q, K, V ) = softmax( √"
+          },
+          {
+            "page": 5,
+            "source": "eq-2",
+            "blockId": "p5-left-9",
+            "text": "FFN(x) = max(0, xW1 + b1)W2 + b2"
+          },
+          {
+            "page": 7,
+            "source": "eq-3",
+            "blockId": "p7-all-8",
+            "text": "lrate = d-0.5 · min(step_num-0.5, step_num · warmup_steps-1.5)"
+          }
+        ],
+        "missedCaptions": [],
+        "falseCaptionLabels": [],
+        "missedBodyLines": [
+          {
+            "page": 1,
+            "rect": {
+              "x": 0.3996323529411764,
+              "y": 0.37075555555555556,
+              "width": 0.14092520947712428,
+              "height": 0.012579040404040398
+            },
+            "text": "University of Toronto"
+          },
+          {
+            "page": 4,
+            "rect": {
+              "x": 0.17647058823529413,
+              "y": 0.5534146464646464,
+              "width": 0.15826208692810453,
+              "height": 0.012579040404040454
+            },
+            "text": "the matrix of outputs as:"
+          },
+          {
+            "page": 5,
+            "rect": {
+              "x": 0.17647058823529413,
+              "y": 0.8156595959595959,
+              "width": 0.2157261032679739,
+              "height": 0.012579040404040454
+            },
+            "text": "3.4 Embeddings and Softmax"
+          },
+          {
+            "page": 7,
+            "rect": {
+              "x": 0.17647058823529413,
+              "y": 0.5852871212121212,
+              "width": 0.20431469379084968,
+              "height": 0.012579040404040454
+            },
+            "text": "5.2 Hardware and Schedule"
+          }
+        ],
+        "crossGutterBlocks": [],
+        "giantBlocks": []
+      }
+    },
+    {
+      "id": "resnet",
+      "title": "Deep Residual Learning for Image Recognition",
+      "domain": "Computer Vision",
+      "arxivId": "1512.03385v1",
+      "path": "eval/immersive-corpus/resnet-1512.03385.pdf",
+      "bytes": 819383,
+      "pages": 12,
+      "layout": {
+        "expected": "2-column (CVPR)",
+        "utilsTwoColPages": 11,
+        "utilsOneColPages": 1,
+        "pdfParaTwoColPages": 12,
+        "falseTwoColPages": [
+          4
+        ]
+      },
+      "assets": {
+        "figure": 6,
+        "table": 4,
+        "equation": 2,
+        "algorithm": 0,
+        "theorem": 0,
+        "section": 13,
+        "total": 25,
+        "keys": [
+          "fig-1",
+          "fig-2",
+          "fig-3",
+          "tab-1",
+          "fig-4",
+          "fig-5",
+          "tab-4",
+          "fig-7",
+          "tab-9",
+          "tab-14",
+          "sec-1",
+          "sec-2",
+          "sec-3",
+          "sec-3.1",
+          "sec-3.3",
+          "sec-3.2",
+          "sec-3.4",
+          "sec-4",
+          "sec-4.1",
+          "sec-4.2",
+          "sec-10",
+          "sec-4.3",
+          "app-c",
+          "eq-2",
+          "eq-1"
+        ]
+      },
+      "blocks": {
+        "total": 191,
+        "avgPerPage": 15.9,
+        "headings": 11,
+        "captions": 28,
+        "inRefSection": 49
+      },
+      "visualRegions": {
+        "operatorListGraphicRegions": 10
+      },
+      "defects": {
+        "figAssetCollisionsCount": 3,
+        "graphicRegionCollisionsCount": 11,
+        "chartLabelLeaksCount": 11,
+        "tableCollisionsCount": 4,
+        "equationCoversCount": 0,
+        "missedCaptionsCount": 11,
+        "falseCaptionLabelsCount": 1,
+        "missedBodyLinesCount": 0,
+        "crossGutterBlocksCount": 1,
+        "giantBlocksCount": 3,
+        "totalCitations": 221,
+        "citationsDisplacedToTrailingChips": 196,
+        "citationsDedupDropped": 23,
+        "totalGlossaryMentions": 16,
+        "glossaryLostInsideBlocks": 16
+      },
+      "samples": {
+        "figAssetCollisions": [
+          {
+            "page": 4,
+            "assetKey": "fig-3",
+            "overlapPctOfBlock": 100,
+            "blockId": "p4-right-1",
+            "rect": {
+              "x": 0.5046764705882353,
+              "y": 0.09090959595959591,
+              "width": 0.38603447124183055,
+              "height": 0.07295782828282849
+            },
+            "text": "Residual Network. Based on the above plain network, we insert shortcut connections (Fig. 3, right) which turn "
+          },
+          {
+            "page": 8,
+            "assetKey": "fig-7",
+            "overlapPctOfBlock": 100,
+            "blockId": "p8-left-1",
+            "rect": {
+              "x": 0.38954274688398693,
+              "y": 0.2705326544015151,
+              "width": 0.032318338790155665,
+              "height": 0.027390232972222373
+            },
+            "text": "plain-20 plain-56 ResNet-20 ResNet-56"
+          },
+          {
+            "page": 8,
+            "assetKey": "fig-7",
+            "overlapPctOfBlock": 100,
+            "blockId": "p8-left-2",
+            "rect": {
+              "x": 0.38954274688398693,
+              "y": 0.3446279210681818,
+              "width": 0.032318338790155665,
+              "height": 0.027390232972222206
+            },
+            "text": "plain-20 plain-56 ResNet-20 ResNet-56"
+          }
+        ],
+        "graphicRegionCollisions": [
+          {
+            "page": 7,
+            "overlapPctOfBlock": 92.1,
+            "overlapPctOfGraphic": 0.6,
+            "graphicImages": 0,
+            "graphicVectors": 34,
+            "blockId": "p7-right-1",
+            "lineCount": 1,
+            "text": "method"
+          },
+          {
+            "page": 7,
+            "overlapPctOfBlock": 100,
+            "overlapPctOfGraphic": 5.6,
+            "graphicImages": 0,
+            "graphicVectors": 34,
+            "blockId": "p7-right-2",
+            "lineCount": 2,
+            "text": "8.22 # layers # params"
+          },
+          {
+            "page": 8,
+            "overlapPctOfBlock": 100,
+            "overlapPctOfGraphic": 2,
+            "graphicImages": 0,
+            "graphicVectors": 30,
+            "blockId": "p8-left-1",
+            "lineCount": 4,
+            "text": "plain-20 plain-56 ResNet-20 ResNet-56"
+          },
+          {
+            "page": 8,
+            "overlapPctOfBlock": 100,
+            "overlapPctOfGraphic": 2,
+            "graphicImages": 0,
+            "graphicVectors": 30,
+            "blockId": "p8-left-2",
+            "lineCount": 4,
+            "text": "plain-20 plain-56 ResNet-20 ResNet-56"
+          },
+          {
+            "page": 11,
+            "overlapPctOfBlock": 100,
+            "overlapPctOfGraphic": 4.5,
+            "graphicImages": 0,
+            "graphicVectors": 16,
+            "blockId": "p11-left-5",
+            "lineCount": 1,
+            "text": "mAP areo bike bird boat bottle bus"
+          },
+          {
+            "page": 11,
+            "overlapPctOfBlock": 100,
+            "overlapPctOfGraphic": 4.5,
+            "graphicImages": 0,
+            "graphicVectors": 16,
+            "blockId": "p11-left-7",
+            "lineCount": 1,
+            "text": "mAP areo bike bird boat bottle bus"
+          },
+          {
+            "page": 11,
+            "overlapPctOfBlock": 100,
+            "overlapPctOfGraphic": 8.8,
+            "graphicImages": 0,
+            "graphicVectors": 16,
+            "blockId": "p11-right-1",
+            "lineCount": 1,
+            "text": "car cat chair cow table dog horse mbike person plant sheep sofa train tv"
+          },
+          {
+            "page": 11,
+            "overlapPctOfBlock": 100,
+            "overlapPctOfGraphic": 8.8,
+            "graphicImages": 0,
+            "graphicVectors": 16,
+            "blockId": "p11-right-2",
+            "lineCount": 1,
+            "text": "car cat chair cow table dog horse mbike person plant sheep sofa train tv"
+          }
+        ],
+        "chartLabelLeaks": [
+          {
+            "page": 7,
+            "blockId": "p7-right-1",
+            "overlapPctOfBlock": 92.1,
+            "text": "method"
+          },
+          {
+            "page": 7,
+            "blockId": "p7-right-2",
+            "overlapPctOfBlock": 100,
+            "text": "8.22 # layers # params"
+          },
+          {
+            "page": 8,
+            "blockId": "p8-left-1",
+            "overlapPctOfBlock": 100,
+            "text": "plain-20 plain-56 ResNet-20 ResNet-56"
+          },
+          {
+            "page": 8,
+            "blockId": "p8-left-2",
+            "overlapPctOfBlock": 100,
+            "text": "plain-20 plain-56 ResNet-20 ResNet-56"
+          },
+          {
+            "page": 11,
+            "blockId": "p11-left-5",
+            "overlapPctOfBlock": 100,
+            "text": "mAP areo bike bird boat bottle bus"
+          },
+          {
+            "page": 11,
+            "blockId": "p11-left-7",
+            "overlapPctOfBlock": 100,
+            "text": "mAP areo bike bird boat bottle bus"
+          },
+          {
+            "page": 11,
+            "blockId": "p11-right-1",
+            "overlapPctOfBlock": 100,
+            "text": "car cat chair cow table dog horse mbike person plant sheep sofa train tv"
+          },
+          {
+            "page": 11,
+            "blockId": "p11-right-2",
+            "overlapPctOfBlock": 100,
+            "text": "car cat chair cow table dog horse mbike person plant sheep sofa train tv"
+          }
+        ],
+        "tableCollisions": [
+          {
+            "page": 6,
+            "source": "tab-4",
+            "overlapPctOfBlock": 100,
+            "blockId": "p6-left-5",
+            "text": "method"
+          },
+          {
+            "page": 11,
+            "source": "tab-9",
+            "overlapPctOfBlock": 100,
+            "blockId": "p11-left-1",
+            "text": "training data test data mAP"
+          },
+          {
+            "page": 11,
+            "source": "tab-9",
+            "overlapPctOfBlock": 100,
+            "blockId": "p11-left-2",
+            "text": "baseline Faster R-CNN (VGG-16)"
+          },
+          {
+            "page": 11,
+            "source": "tab-9",
+            "overlapPctOfBlock": 100,
+            "blockId": "p11-left-3",
+            "text": "baseline Faster R-CNN (ResNet-101)"
+          }
+        ],
+        "equationCovers": [],
+        "missedCaptions": [
+          {
+            "page": 5,
+            "key": "tab-2",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Table 2. Top-1 error (%, 10-crop testing) on ImageNet validation."
+          },
+          {
+            "page": 6,
+            "key": "tab-3",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Table 3. Error rates (%, 10-crop testing) on ImageNet validation."
+          },
+          {
+            "page": 6,
+            "key": "tab-5",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Table 5. Error rates (%) of ensembles. The top-5 error is on the"
+          },
+          {
+            "page": 7,
+            "key": "tab-6",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Table 6. Classification error on the CIFAR-10 test set. All meth-"
+          },
+          {
+            "page": 8,
+            "key": "fig-6",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Figure 6. Training on CIFAR-10. Dashed lines denote training error, and bold lines denote testing error. Left:"
+          },
+          {
+            "page": 8,
+            "key": "tab-7",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Table 7. Object detection mAP (%) on the PASCAL VOC"
+          },
+          {
+            "page": 8,
+            "key": "tab-8",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Table 8. Object detection mAP (%) on the COCO validation set"
+          },
+          {
+            "page": 11,
+            "key": "tab-10",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Table 10. Detection results on the PASCAL VOC 2007 test set. The baseline is the Faster R-CNN system. The syst"
+          }
+        ],
+        "falseCaptionLabels": [
+          {
+            "page": 12,
+            "label": "Table 13",
+            "text": "Table 13 compares the localization results. Following"
+          }
+        ],
+        "missedBodyLines": [],
+        "crossGutterBlocks": [
+          {
+            "page": 1,
+            "blockId": "p1-bot-1",
+            "width": 0.84,
+            "text": "arXiv:1512.03385v1 [cs.CV] 10 Dec 2015such degradation is not caused by overfitting, and adding"
+          }
+        ],
+        "giantBlocks": [
+          {
+            "page": 4,
+            "blockId": "p4-right-2",
+            "height": 0.36,
+            "lineCount": 23,
+            "text": "Fig. 3). When the dimensions increase (dotted line shortcuts in Fig. 3), we consider two options: (A) The shor"
+          },
+          {
+            "page": 8,
+            "blockId": "p8-right-3",
+            "height": 0.36,
+            "lineCount": 23,
+            "text": "have similar training error. We argue that this is because of overfitting. The 1202-layer network may be unnec"
+          },
+          {
+            "page": 10,
+            "blockId": "p10-right-3",
+            "height": 0.61,
+            "lineCount": 38,
+            "text": "B. Object Detection Improvements For completeness, we report the improvements made for the competitions. These"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ligo-gw150914",
+      "title": "Observation of Gravitational Waves from a Binary Black Hole Merger",
+      "domain": "Physics / Astrophysics",
+      "arxivId": "1602.03837v1",
+      "path": "eval/immersive-corpus/ligo-gw150914-1602.03837.pdf",
+      "bytes": 935476,
+      "pages": 16,
+      "layout": {
+        "expected": "2-column (Physical Review Letters)",
+        "utilsTwoColPages": 9,
+        "utilsOneColPages": 7,
+        "pdfParaTwoColPages": 14,
+        "falseTwoColPages": [
+          2,
+          11,
+          14,
+          15,
+          16
+        ]
+      },
+      "assets": {
+        "figure": 4,
+        "table": 0,
+        "equation": 0,
+        "algorithm": 0,
+        "theorem": 0,
+        "section": 9,
+        "total": 13,
+        "keys": [
+          "fig-1",
+          "fig-2",
+          "fig-3",
+          "fig-4",
+          "app-p",
+          "sec-12",
+          "app-b",
+          "app-i",
+          "app-v",
+          "app-a",
+          "app-j",
+          "app-m",
+          "app-z"
+        ]
+      },
+      "blocks": {
+        "total": 171,
+        "avgPerPage": 10.7,
+        "headings": 9,
+        "captions": 6,
+        "inRefSection": 0
+      },
+      "visualRegions": {
+        "operatorListGraphicRegions": 4
+      },
+      "defects": {
+        "figAssetCollisionsCount": 1,
+        "graphicRegionCollisionsCount": 0,
+        "chartLabelLeaksCount": 0,
+        "tableCollisionsCount": 0,
+        "equationCoversCount": 0,
+        "missedCaptionsCount": 1,
+        "falseCaptionLabelsCount": 0,
+        "missedBodyLinesCount": 2,
+        "crossGutterBlocksCount": 0,
+        "giantBlocksCount": 6,
+        "totalCitations": 224,
+        "citationsDisplacedToTrailingChips": 221,
+        "citationsDedupDropped": 2,
+        "totalGlossaryMentions": 7,
+        "glossaryLostInsideBlocks": 7
+      },
+      "samples": {
+        "figAssetCollisions": [
+          {
+            "page": 3,
+            "assetKey": "fig-3",
+            "overlapPctOfBlock": 100,
+            "blockId": "p3-right-2",
+            "rect": {
+              "x": 0.514774614509804,
+              "y": 0.5392719626262625,
+              "width": 0.4003694992810456,
+              "height": 0.013257702020202045
+            },
+            "text": "detector [33], a modified Michelson interferometer (see"
+          }
+        ],
+        "graphicRegionCollisions": [],
+        "chartLabelLeaks": [],
+        "tableCollisions": [],
+        "equationCovers": [],
+        "missedCaptions": [
+          {
+            "page": 7,
+            "key": "tab-i",
+            "inAssets": false,
+            "coveredByCaptionBlock": false,
+            "coveredByAnyBlock": true,
+            "text": "TABLE I. Source parameters for GW150914. We report"
+          }
+        ],
+        "falseCaptionLabels": [],
+        "missedBodyLines": [
+          {
+            "page": 7,
+            "rect": {
+              "x": 0.5147767156862746,
+              "y": 0.15965757575757575,
+              "width": 0.15630604575163398,
+              "height": 0.011994949494949503
+            },
+            "text": "Primary black hole mass"
+          },
+          {
+            "page": 7,
+            "rect": {
+              "x": 0.5147751633986928,
+              "y": 0.17920063131313135,
+              "width": 0.1719624183006535,
+              "height": 0.011994949494949503
+            },
+            "text": "Secondary black hole mass"
+          }
+        ],
+        "crossGutterBlocks": [],
+        "giantBlocks": [
+          {
+            "page": 5,
+            "blockId": "p5-right-4",
+            "height": 0.39,
+            "lineCount": 26,
+            "text": "Each search identifies candidate events that are detected at both observatories consistent with the intersite "
+          },
+          {
+            "page": 8,
+            "blockId": "p8-right-5",
+            "height": 0.36,
+            "lineCount": 24,
+            "text": "The authors gratefully acknowledge the support of the United States National Science Foundation (NSF) for the "
+          },
+          {
+            "page": 9,
+            "blockId": "p9-right-4",
+            "height": 0.44,
+            "lineCount": 32,
+            "text": "Miyakawa, T. Sekiguchi, D. Tatsumi, and H. Yamamoto, Phys. Rev. D 88, 043007 (2013). [37] The waveform shown i"
+          },
+          {
+            "page": 11,
+            "blockId": "p11-bot-1",
+            "height": 0.67,
+            "lineCount": 39,
+            "text": "B. P. Abbott,1 R. Abbott,1 T. D. Abbott,2 M. R. Abernathy,1 F. Acernese,3,4 K. Ackley,5 C. Adams,6 T. Adams,7 "
+          },
+          {
+            "page": 12,
+            "blockId": "p12-all-1",
+            "height": 0.84,
+            "lineCount": 49,
+            "text": "N. Gehrels,68 G. Gemme,47 B. Gendre,53 E. Genin,34 A. Gennai,19 J. George,48 L. Gergely,96 V. Germain,7 Abhiru"
+          },
+          {
+            "page": 13,
+            "blockId": "p13-all-1",
+            "height": 0.65,
+            "lineCount": 38,
+            "text": "V. Pierro,87 G. Pillant,34 L. Pinard,65 I. M. Pinto,87 M. Pitkin,36 J. H. Poeld,8 R. Poggiani,18,19 P. Popoliz"
+          }
+        ]
+      }
+    },
+    {
+      "id": "topological-pk",
+      "title": "Topological Pharmacokinetics: A Model-Free Framework for Quantifying the Shape of Concentration-Time Curves",
+      "domain": "Quantitative Biology / Medicine (Pharmacology)",
+      "arxivId": "2611.29879v1",
+      "path": "eval/immersive-corpus/topological-pk-2611.29879.pdf",
+      "bytes": 2402780,
+      "pages": 27,
+      "layout": {
+        "expected": "1-column (Biomedical / Pharmacology)",
+        "utilsTwoColPages": 0,
+        "utilsOneColPages": 27,
+        "pdfParaTwoColPages": 11,
+        "falseTwoColPages": [
+          4,
+          5,
+          7,
+          9,
+          10,
+          11,
+          13,
+          17,
+          18,
+          22,
+          24
+        ]
+      },
+      "assets": {
+        "figure": 8,
+        "table": 8,
+        "equation": 0,
+        "algorithm": 0,
+        "theorem": 0,
+        "section": 30,
+        "total": 46,
+        "keys": [
+          "fig-1",
+          "tab-1",
+          "tab-2",
+          "fig-2",
+          "tab-3",
+          "fig-3",
+          "tab-4",
+          "fig-4",
+          "tab-5",
+          "fig-5",
+          "fig-6",
+          "tab-6",
+          "fig-8",
+          "fig-9",
+          "tab-7",
+          "tab-8",
+          "sec-1",
+          "sec-2",
+          "sec-2.1",
+          "sec-2.2",
+          "sec-2.3",
+          "sec-2.4",
+          "sec-2.5",
+          "sec-3",
+          "sec-3.1",
+          "sec-3.2",
+          "sec-3.3",
+          "sec-3.4",
+          "sec-4",
+          "sec-4.1",
+          "sec-4.2",
+          "sec-5",
+          "sec-6",
+          "sec-7",
+          "sec-8",
+          "sec-9",
+          "sec-10",
+          "sec-11",
+          "sec-12",
+          "sec-13",
+          "sec-14",
+          "sec-15",
+          "sec-4.3",
+          "sec-4.4",
+          "sec-4.5",
+          "sec-4.6"
+        ]
+      },
+      "blocks": {
+        "total": 169,
+        "avgPerPage": 6.3,
+        "headings": 8,
+        "captions": 19,
+        "inRefSection": 10
+      },
+      "visualRegions": {
+        "operatorListGraphicRegions": 10
+      },
+      "defects": {
+        "figAssetCollisionsCount": 0,
+        "graphicRegionCollisionsCount": 0,
+        "chartLabelLeaksCount": 0,
+        "tableCollisionsCount": 14,
+        "equationCoversCount": 0,
+        "missedCaptionsCount": 1,
+        "falseCaptionLabelsCount": 1,
+        "missedBodyLinesCount": 1,
+        "crossGutterBlocksCount": 0,
+        "giantBlocksCount": 3,
+        "totalCitations": 77,
+        "citationsDisplacedToTrailingChips": 74,
+        "citationsDedupDropped": 4,
+        "totalGlossaryMentions": 38,
+        "glossaryLostInsideBlocks": 33
+      },
+      "samples": {
+        "figAssetCollisions": [],
+        "graphicRegionCollisions": [],
+        "chartLabelLeaks": [],
+        "tableCollisions": [
+          {
+            "page": 4,
+            "source": "tab-1",
+            "overlapPctOfBlock": 71.5,
+            "blockId": "p4-left-1",
+            "text": "Ground truth six linear systems (incl."
+          },
+          {
+            "page": 7,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p7-right-1",
+            "text": "significant H1 loop count, Eq"
+          },
+          {
+            "page": 7,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p7-right-2",
+            "text": "recurrent, loop-like dynamics"
+          },
+          {
+            "page": 7,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p7-right-3",
+            "text": "prominence 𝑚𝑎𝑥 threshold dominant H0 bar persistence"
+          },
+          {
+            "page": 7,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p7-right-4",
+            "text": "2𝐸𝑃𝐸 = effective number of"
+          },
+          {
+            "page": 7,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p7-right-5",
+            "text": "persistent peaks curvature-peak count along the"
+          },
+          {
+            "page": 7,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p7-right-6",
+            "text": "embedded trajectory, Eq (2.7)"
+          },
+          {
+            "page": 7,
+            "source": "tab-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p7-right-7",
+            "text": "strongest loop, absolute scale"
+          }
+        ],
+        "equationCovers": [],
+        "missedCaptions": [
+          {
+            "page": 20,
+            "key": "fig-7",
+            "inAssets": false,
+            "coveredByCaptionBlock": true,
+            "coveredByAnyBlock": true,
+            "text": "Fig 7. Topological signatures: persistence encodes peak isolation, not rebound height. Four representative pro"
+          }
+        ],
+        "falseCaptionLabels": [
+          {
+            "page": 8,
+            "label": "Table 2",
+            "text": "Table 2 maps each component to the shape information captured; full degenerate-case handling and"
+          }
+        ],
+        "missedBodyLines": [
+          {
+            "page": 7,
+            "rect": {
+              "x": 0.10886739218057234,
+              "y": 0.5548308145613535,
+              "width": 0.17019723229880418,
+              "height": 0.01254633589962928
+            },
+            "text": "Class A. The loop count"
+          }
+        ],
+        "crossGutterBlocks": [],
+        "giantBlocks": [
+          {
+            "page": 1,
+            "blockId": "p1-all-5",
+            "height": 0.41,
+            "lineCount": 25,
+            "text": "Pharmacokinetic analysis compresses concentration–time curves into scalar summaries (non-compartmental analysi"
+          },
+          {
+            "page": 23,
+            "blockId": "p23-all-3",
+            "height": 0.49,
+            "lineCount": 30,
+            "text": "Why not compartmental refitting—and what happened when we tried. Each of the 15 profiles was individually refi"
+          },
+          {
+            "page": 27,
+            "blockId": "p27-all-4",
+            "height": 0.37,
+            "lineCount": 22,
+            "text": "Gameiro M, Hiraoka Y, Izumi S, Kroushiki H, Saikawa Y (2015) A topological measurement of protein compressibil"
+          }
+        ]
+      }
+    },
+    {
+      "id": "energy-econ-dc",
+      "title": "Data-center growth impacts household electricity costs more through wholesale prices than through grid reinforcement",
+      "domain": "Economics / Energy Markets",
+      "arxivId": "2611.16095v1",
+      "path": "eval/immersive-corpus/energy-econ-dc-2611.16095.pdf",
+      "bytes": 763368,
+      "pages": 22,
+      "layout": {
+        "expected": "1-column (Nature-style Energy Economics)",
+        "utilsTwoColPages": 0,
+        "utilsOneColPages": 22,
+        "pdfParaTwoColPages": 12,
+        "falseTwoColPages": [
+          3,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          14,
+          16,
+          17,
+          19
+        ]
+      },
+      "assets": {
+        "figure": 8,
+        "table": 1,
+        "equation": 13,
+        "algorithm": 0,
+        "theorem": 0,
+        "section": 10,
+        "total": 32,
+        "keys": [
+          "fig-1",
+          "fig-2",
+          "fig-3",
+          "tab-1",
+          "fig-4",
+          "fig-5",
+          "fig-6",
+          "fig-7",
+          "fig-8",
+          "sec-38.9",
+          "sec-03",
+          "sec-07",
+          "sec-11",
+          "sec-15",
+          "sec-1",
+          "sec-62.7",
+          "sec-0.00",
+          "app-x",
+          "app-e",
+          "eq-1",
+          "eq-2",
+          "eq-3",
+          "eq-4",
+          "eq-5",
+          "eq-6",
+          "eq-7",
+          "eq-8",
+          "eq-9",
+          "eq-10",
+          "eq-11",
+          "eq-12",
+          "eq-13"
+        ]
+      },
+      "blocks": {
+        "total": 214,
+        "avgPerPage": 9.7,
+        "headings": 10,
+        "captions": 10,
+        "inRefSection": 51
+      },
+      "visualRegions": {
+        "operatorListGraphicRegions": 4
+      },
+      "defects": {
+        "figAssetCollisionsCount": 26,
+        "graphicRegionCollisionsCount": 13,
+        "chartLabelLeaksCount": 7,
+        "tableCollisionsCount": 5,
+        "equationCoversCount": 4,
+        "missedCaptionsCount": 0,
+        "falseCaptionLabelsCount": 0,
+        "missedBodyLinesCount": 2,
+        "crossGutterBlocksCount": 0,
+        "giantBlocksCount": 0,
+        "totalCitations": 78,
+        "citationsDisplacedToTrailingChips": 77,
+        "citationsDedupDropped": 3,
+        "totalGlossaryMentions": 33,
+        "glossaryLostInsideBlocks": 29
+      },
+      "samples": {
+        "figAssetCollisions": [
+          {
+            "page": 3,
+            "assetKey": "fig-1",
+            "overlapPctOfBlock": 100,
+            "blockId": "p3-left-1",
+            "rect": {
+              "x": 0.20955954459477538,
+              "y": 0.3405034973131852,
+              "width": 0.07492603872549014,
+              "height": 0.033283306723484896
+            },
+            "text": "North 18.5 GW South 9.8 GW West 8.4 GW Houston 2.3 GW"
+          },
+          {
+            "page": 3,
+            "assetKey": "fig-1",
+            "overlapPctOfBlock": 100,
+            "blockId": "p3-right-1",
+            "rect": {
+              "x": 0.6415714023726038,
+              "y": 0.5394571175252525,
+              "width": 0.19476187099274778,
+              "height": 0.013515376499368736
+            },
+            "text": "marginal congestion regulated residential generation"
+          },
+          {
+            "page": 5,
+            "assetKey": "fig-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p5-left-1",
+            "rect": {
+              "x": 0.14299371603104574,
+              "y": 0.4249298308611222,
+              "width": 0.2315297653873801,
+              "height": 0.01
+            },
+            "text": "Houston not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "assetKey": "fig-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p5-left-2",
+            "rect": {
+              "x": 0.1519602415110294,
+              "y": 0.4482868176919705,
+              "width": 0.22256323990739643,
+              "height": 0.01
+            },
+            "text": "Austin not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "assetKey": "fig-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p5-left-3",
+            "rect": {
+              "x": 0.15889834991584967,
+              "y": 0.4716438045229328,
+              "width": 0.21562513150257617,
+              "height": 0.01
+            },
+            "text": "Tolar not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "assetKey": "fig-2",
+            "overlapPctOfBlock": 100,
+            "blockId": "p5-left-4",
+            "rect": {
+              "x": 0.13056966144566992,
+              "y": 0.4950007913538951,
+              "width": 0.24395381997275592,
+              "height": 0.01
+            },
+            "text": "DFW South not served not served not served not served"
+          }
+        ],
+        "graphicRegionCollisions": [
+          {
+            "page": 5,
+            "overlapPctOfBlock": 81.9,
+            "overlapPctOfGraphic": 1,
+            "graphicImages": 6,
+            "graphicVectors": 2,
+            "blockId": "p5-left-1",
+            "lineCount": 1,
+            "text": "Houston not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "overlapPctOfBlock": 85.2,
+            "overlapPctOfGraphic": 1,
+            "graphicImages": 6,
+            "graphicVectors": 2,
+            "blockId": "p5-left-2",
+            "lineCount": 1,
+            "text": "Austin not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "overlapPctOfBlock": 87.9,
+            "overlapPctOfGraphic": 1,
+            "graphicImages": 6,
+            "graphicVectors": 2,
+            "blockId": "p5-left-3",
+            "lineCount": 1,
+            "text": "Tolar not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "overlapPctOfBlock": 77.7,
+            "overlapPctOfGraphic": 1,
+            "graphicImages": 6,
+            "graphicVectors": 2,
+            "blockId": "p5-left-4",
+            "lineCount": 1,
+            "text": "DFW South not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "overlapPctOfBlock": 83.2,
+            "overlapPctOfGraphic": 1,
+            "graphicImages": 6,
+            "graphicVectors": 2,
+            "blockId": "p5-left-5",
+            "lineCount": 1,
+            "text": "Abilene not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "overlapPctOfBlock": 80.6,
+            "overlapPctOfGraphic": 1,
+            "graphicImages": 6,
+            "graphicVectors": 2,
+            "blockId": "p5-left-6",
+            "lineCount": 1,
+            "text": "Childress not served not served not served not served"
+          },
+          {
+            "page": 11,
+            "overlapPctOfBlock": 72.3,
+            "overlapPctOfGraphic": 0.7,
+            "graphicImages": 0,
+            "graphicVectors": 12,
+            "blockId": "p11-left-2",
+            "lineCount": 1,
+            "text": "at 5 GW ($ billion per year)"
+          },
+          {
+            "page": 11,
+            "overlapPctOfBlock": 35,
+            "overlapPctOfGraphic": 1.4,
+            "graphicImages": 0,
+            "graphicVectors": 12,
+            "blockId": "p11-left-6",
+            "lineCount": 1,
+            "text": "cost allocation determines how regulated infrastructure costs are shared."
+          }
+        ],
+        "chartLabelLeaks": [
+          {
+            "page": 5,
+            "blockId": "p5-left-1",
+            "overlapPctOfBlock": 81.9,
+            "text": "Houston not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "blockId": "p5-left-2",
+            "overlapPctOfBlock": 85.2,
+            "text": "Austin not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "blockId": "p5-left-3",
+            "overlapPctOfBlock": 87.9,
+            "text": "Tolar not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "blockId": "p5-left-4",
+            "overlapPctOfBlock": 77.7,
+            "text": "DFW South not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "blockId": "p5-left-5",
+            "overlapPctOfBlock": 83.2,
+            "text": "Abilene not served not served not served not served"
+          },
+          {
+            "page": 5,
+            "blockId": "p5-left-6",
+            "overlapPctOfBlock": 80.6,
+            "text": "Childress not served not served not served not served"
+          },
+          {
+            "page": 11,
+            "blockId": "p11-left-2",
+            "overlapPctOfBlock": 72.3,
+            "text": "at 5 GW ($ billion per year)"
+          }
+        ],
+        "tableCollisions": [
+          {
+            "page": 7,
+            "source": "tab-1",
+            "overlapPctOfBlock": 100,
+            "blockId": "p7-left-4",
+            "text": "Quantity Residential increase by weather year, 2019–2023 Residential increase with gas generation beside the l"
+          },
+          {
+            "page": 10,
+            "source": "rule-grid",
+            "overlapPctOfBlock": 100,
+            "blockId": "p10-left-1",
+            "text": "no retailer buffer premium: the 5th-percentile minimum cash path stays positive"
+          },
+          {
+            "page": 10,
+            "source": "rule-grid",
+            "overlapPctOfBlock": 67.7,
+            "blockId": "p10-left-2",
+            "text": "0.50 (cents/kWh, peak season) Incremental residential price0.25"
+          },
+          {
+            "page": 14,
+            "source": "rule-grid",
+            "overlapPctOfBlock": 86.8,
+            "blockId": "p14-left-1",
+            "text": "Daily mean system price ($/MWh, symlog scale)0"
+          },
+          {
+            "page": 14,
+            "source": "rule-grid",
+            "overlapPctOfBlock": 100,
+            "blockId": "p14-right-1",
+            "text": "ERCOT historical (RTM hub average) PyPSA-USA system LMP"
+          }
+        ],
+        "equationCovers": [
+          {
+            "page": 17,
+            "source": "eq-7",
+            "blockId": "p17-left-1",
+            "text": "8760 h"
+          },
+          {
+            "page": 17,
+            "source": "eq-9",
+            "blockId": "p17-left-4",
+            "text": "Ct = hF + (1 - h)λt, mt = G - Ct - OpEx - ATCOS, X casht = K +"
+          },
+          {
+            "page": 17,
+            "source": "eq-12",
+            "blockId": "p17-left-6",
+            "text": "B = max 0, - cash p05 ."
+          },
+          {
+            "page": 17,
+            "source": "eq-13",
+            "blockId": "p17-left-7",
+            "text": "Atotal = Aenergy + ATCOS + AREP."
+          }
+        ],
+        "missedCaptions": [],
+        "falseCaptionLabels": [],
+        "missedBodyLines": [
+          {
+            "page": 14,
+            "rect": {
+              "x": 0.11764705882352941,
+              "y": 0.31733257575757573,
+              "width": 0.19818736921568628,
+              "height": 0.012579040404040398
+            },
+            "text": "by at most 0.12 cents/kWh."
+          },
+          {
+            "page": 14,
+            "rect": {
+              "x": 0.11764705882352941,
+              "y": 0.35002575757575755,
+              "width": 0.21587586784313725,
+              "height": 0.012579040404040398
+            },
+            "text": "Wholesale price validation"
+          }
+        ],
+        "crossGutterBlocks": [],
+        "giantBlocks": []
+      }
+    }
+  ]
+}

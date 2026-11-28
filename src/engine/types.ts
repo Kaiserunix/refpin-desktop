@@ -1,4 +1,6 @@
-import type { NormalizedRect } from '../types/paper';
+import type { NormalizedRect, RefRange } from '../types/paper';
+
+export type { RefRange };
 
 /** 单个字符及其归一化矩形（用于把正则命中区间精确映射回页面坐标） */
 export interface TextChar {
@@ -18,14 +20,8 @@ export interface TextLine {
   baseline: number;
   column: 'left' | 'right' | 'full';
   chars: TextChar[];
+  /** Detected before NFKC normalization: true if line contains math font or PUA glyphs. */
+  hasMathFontOrPua?: boolean;
 }
 
 export type LinesByPage = Record<number, TextLine[]>;
-
-/** 参考文献正文的精确区间（坐标均为相对页面的归一化值） */
-export interface RefRange {
-  startPage: number;
-  startY: number;
-  endPage: number;
-  endY: number;
-}

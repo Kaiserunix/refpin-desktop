@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { ExplainTargetRequest, LightboxPayload } from '../domain/desktop';
 import type { DisplayMessage } from '../i18n/types';
 
 export interface ToastItem {
@@ -12,12 +13,18 @@ interface OverlayState {
   translateSettingsOpen: boolean;
   paletteOpen: boolean;
   shortcutsOpen: boolean;
+  backupOpen: boolean;
+  explainRequest: ExplainTargetRequest | null;
+  lightboxItem: LightboxPayload | null;
 
   showToast: (notice: DisplayMessage, action?: { label: DisplayMessage; run: () => void }) => void;
   clearToast: () => void;
   setTranslateSettingsOpen: (open: boolean) => void;
   setPaletteOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
+  setBackupOpen: (open: boolean) => void;
+  setExplainRequest: (request: ExplainTargetRequest | null) => void;
+  setLightboxItem: (item: LightboxPayload | null) => void;
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -28,6 +35,9 @@ export const useOverlayStore = create<OverlayState>((set) => ({
   translateSettingsOpen: false,
   paletteOpen: false,
   shortcutsOpen: false,
+  backupOpen: false,
+  explainRequest: null,
+  lightboxItem: null,
 
   showToast: (notice, action) => {
     if (toastTimer) clearTimeout(toastTimer);
@@ -46,4 +56,7 @@ export const useOverlayStore = create<OverlayState>((set) => ({
   setTranslateSettingsOpen: (translateSettingsOpen) => set({ translateSettingsOpen }),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
+  setBackupOpen: (backupOpen) => set({ backupOpen }),
+  setExplainRequest: (explainRequest) => set({ explainRequest }),
+  setLightboxItem: (lightboxItem) => set({ lightboxItem }),
 }));
