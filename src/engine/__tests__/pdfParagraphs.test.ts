@@ -17,6 +17,8 @@ describe('isHeadingText and isCaptionText', () => {
     expect(isHeadingText('3.4 Embeddings and Softmax')).toBe(true);
     expect(isHeadingText('5.2 Hardware and Schedule')).toBe(true);
     expect(isHeadingText('B. Object Detection Improvements')).toBe(true);
+    expect(isHeadingText('II. OBSERVATION')).toBe(true);
+    expect(isHeadingText('III. DETECTORS')).toBe(true);
     expect(isHeadingText('Abstract')).toBe(true);
     expect(isHeadingText('Discussion')).toBe(true);
 
@@ -218,5 +220,31 @@ describe('paragraph splitting, consortium filtering, prose rescue, and safeSlotR
       [],
     );
     expect(blocks[0].safeSlotRect!.y + blocks[0].safeSlotRect!.height).toBeCloseTo(0.307, 3);
+  });
+
+  it('prevents safeSlotRect maxSlack from grazing ungrouped skipped lines below a block (LIGO p7)', () => {
+    const skippedLine = textLine('203 000 years. This translates to a false alarm probability', {
+      pageNumber: 7,
+      x: 0.085,
+      y: 0.813,
+      width: 0.4,
+    });
+    const blocks = attachSafeSlotRects(
+      [
+        {
+          id: 'p7-left-1',
+          pageNumber: 7,
+          text: 'Across the three search classes this bound is 1 in',
+          rect: { x: 0.085, y: 0.75, width: 0.4, height: 0.06 },
+          lineCount: 4,
+          isHeading: false,
+          isCaption: false,
+          column: 'left',
+        },
+      ],
+      [],
+      [skippedLine],
+    );
+    expect(blocks[0].safeSlotRect!.y + blocks[0].safeSlotRect!.height).toBeLessThanOrEqual(0.811);
   });
 });

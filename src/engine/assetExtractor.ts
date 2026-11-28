@@ -559,6 +559,7 @@ function algorithmBounds(bitmap: PageBitmap, block: StructureBlock, top: number,
 
 export interface ExtractAssetsOptions {
   refRange?: RefRange;
+  docIsTwoCol?: boolean;
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
 }
@@ -571,6 +572,10 @@ export async function extractAssets(
   const assets: Record<string, PaperAsset> = {};
   const { signal } = options;
   signal?.throwIfAborted();
+  const pageList = Object.values(linesByPage);
+  const twoColPageCount = pageList.filter((pl) => isTwoColumnPage(pl)).length;
+  const inferredDocTwoCol =
+    options.docIsTwoCol ?? (pageList.length >= 2 && twoColPageCount >= Math.ceil(pageList.length * 0.4));
   const captions = collectCaptions(linesByPage, options.refRange, signal);
 
   // 公式行的候选（(1) / （3）独立成行，且位于所属栏位的右侧）
@@ -623,18 +628,32 @@ export async function extractAssets(
 
       const captionLines = new Set(caption.lines);
       const pageLines = linesByPage[pageNumber] ?? [];
-      const pageIsTwoCol = isTwoColumnPage(pageLines);
+      const pageIsTwoCol =
+        isTwoColumnPage(pageLines) ||
+        (inferredDocTwoCol &&
+          (pageLines.filter((l) => l.rect.width >= 0.22 && l.rect.width <= 0.47 && l.rect.x + l.rect.width <= 0.51).length >= 3 ||
+            pageLines.filter((l) => l.rect.width >= 0.22 && l.rect.width <= 0.47 && l.rect.x >= 0.49).length >= 3));
 
-      // 同一栏（用扩展后的 caption 栏带）的正文段落；排除同行多单元格表格行（防表格自截断）
+      // 同一栏（用扩展后的 caption 栏带）的正文段落；仅表格 caption 才排除同行多单元格表格行（防吞 2-col 正文）
       const isTableCellRow = (line: TextLine) =>
+        caption.kind === 'table' &&
         pageLines.some(
           (other) =>
             other !== line &&
             overlapsBand(caption.left, caption.right, other) &&
+            !(line.rect.width >= 0.32 && other.rect.width >= 0.32) &&
             Math.abs(other.rect.y - line.rect.y) <= 0.006 &&
             (other.rect.x > line.rect.x + line.rect.width + 0.015 ||
               line.rect.x > other.rect.x + other.rect.width + 0.015),
         );
+      const isSectionHeadingBoundary = (line: TextLine) => {
+        const trimmed = line.text.trim();
+        if (!trimmed || trimmed.length > 90) return false;
+        return (
+          parseStructureHeading(trimmed) !== null ||
+          /^(?:XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)\.\s+[A-Z]{2,}/.test(trimmed)
+        );
+      };
       const captionStartX = caption.lines[0].rect.x;
       const isIndentedTableRow = (line: TextLine) =>
         caption.kind === 'table' &&
@@ -645,7 +664,7 @@ export async function extractAssets(
         .filter(
           (line) =>
             !captionLines.has(line) &&
-            isParagraphLine(line, pageIsTwoCol) &&
+            (isParagraphLine(line, pageIsTwoCol) || isSectionHeadingBoundary(line)) &&
             !isTableCellRow(line) &&
             !isIndentedTableRow(line) &&
             overlapsBand(caption.left, caption.right, line) &&
@@ -656,7 +675,7 @@ export async function extractAssets(
         .filter(
           (line) =>
             !captionLines.has(line) &&
-            isParagraphLine(line, pageIsTwoCol) &&
+            (isParagraphLine(line, pageIsTwoCol) || isSectionHeadingBoundary(line)) &&
             !isTableCellRow(line) &&
             !isIndentedTableRow(line) &&
             overlapsBand(caption.left, caption.right, line) &&
@@ -679,6 +698,18 @@ export async function extractAssets(
         .filter((other) => other.top >= caption.bottom + 0.002)
         .sort((a, b) => a.top - b.top)[0];
 
+      const topHeaderBottom = pageLines
+        .filter(
+          (l) =>
+            !captionLines.has(l) &&
+            l.rect.y < 0.052 &&
+            l.rect.y + l.rect.height < 0.068 &&
+            l.text.trim().length > 0 &&
+            l.text.trim().length < 72,
+        )
+        .reduce((acc, l) => Math.max(acc, l.rect.y + l.rect.height), 0);
+      const minHeaderTop = topHeaderBottom > 0 ? Math.max(0.048, topHeaderBottom + 0.004) : 0.02;
+
       const topBoundary = Math.max(
         above ? above.rect.y + above.rect.height : -Infinity,
         captionAbove ? captionAbove.bottom : -Infinity,
@@ -689,8 +720,8 @@ export async function extractAssets(
       );
 
       const limitTop = Number.isFinite(topBoundary)
-        ? Math.min(0.99, topBoundary + 0.006)
-        : 0.02;
+        ? Math.min(0.99, Math.max(minHeaderTop, topBoundary + 0.006))
+        : minHeaderTop;
       const limitBottom = Number.isFinite(bottomBoundary)
         ? Math.max(0.01, bottomBoundary - 0.006)
         : 0.98;

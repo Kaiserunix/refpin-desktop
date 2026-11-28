@@ -798,6 +798,15 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
         }
         return true;
       });
+      const allProtectedZones = [...page.figureZones, ...page.structZones];
+      const isNearAnyProtectedZone = (rect: NormalizedRect) =>
+        allProtectedZones.some(
+          (z) =>
+            rect.x - 0.03 <= z.x + z.width &&
+            rect.x + rect.width + 0.03 >= z.x &&
+            rect.y - 0.03 <= z.y + z.height &&
+            rect.y + rect.height + 0.03 >= z.y,
+        );
       for (const leakPattern of page.forbiddenLabelLeaks) {
         const needle = leakPattern.toLowerCase();
         const hitBlock = leakCandidates.find((b) => {
@@ -805,7 +814,13 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
           if (needle === 'method') {
             return b.text.trim().toLowerCase() === 'method';
           }
-          return textLower.includes(needle);
+          if (!textLower.includes(needle)) return false;
+          // Far outside every protected zone on the page, ignore lowercase mentions inside multi-sentence body prose
+          // (e.g., Attention p6 Section 4 prose "computational complexity per layer" vs Table 1 header "Complexity per Layer")
+          if (!isNearAnyProtectedZone(b.rect) && b.text.length >= 60 && !b.text.includes(leakPattern)) {
+            return false;
+          }
+          return true;
         });
         if (!hitBlock) continue;
         forbiddenLeakHits++;

@@ -178,6 +178,9 @@ export function isTwoColumnBand(lines: TextLine[], docIsTwoCol?: boolean): boole
     );
     const leftAligned = countAlignedLines(leftHalf);
     const rightAligned = countAlignedLines(rightHalf);
+    if (leftAligned >= 3 && rightAligned >= 3) {
+      return true;
+    }
     if ((leftAligned >= 3 || rightAligned >= 3) && fullWidthProse.length <= 3) {
       return true;
     }
@@ -1285,9 +1288,9 @@ function carveOutCaptions(rect: NormalizedRect, captions: PageCaptionSpan[]): No
     const zoneMid = (top + bottom) / 2;
     const capMid = cap.rect.y + cap.rect.height / 2;
     if (zoneMid <= capMid) {
-      bottom = Math.min(bottom, cap.rect.y - 0.002);
+      bottom = Math.min(bottom, cap.rect.y - 0.0006);
     } else {
-      top = Math.max(top, cap.rect.y + cap.rect.height + 0.002);
+      top = Math.max(top, cap.rect.y + cap.rect.height + 0.0006);
     }
   }
   if (bottom - top < 0.015) return null;
@@ -1370,7 +1373,11 @@ function detectEquationZones(
       if (Math.abs(otherCy - anchorCy) > 0.028) continue;
       const colLeft = colLeftForLine(other);
       const indented = other.rect.x - colLeft >= 0.02;
-      const shortMathFragment = other.rect.width < margins.colWidth * 0.65 && (other.hasMathFontOrPua || lineLooksLikeMathExpression(other) || other.rect.width < 0.14);
+      const shortMathFragment =
+        other.rect.width < margins.colWidth * 0.65 &&
+        (other.hasMathFontOrPua ||
+          lineLooksLikeMathExpression(other) ||
+          (indented && other.rect.width < 0.14));
       if (indented || shortMathFragment) {
         group.push(other);
       }
@@ -1421,8 +1428,10 @@ function detectEquationZones(
 
     const isIndented = line.rect.x - colLeft >= 0.028;
     const isCentered =
+      line.rect.x - colLeft >= 0.018 &&
       Math.abs(lineCenter - bandCenter) <= 0.14 &&
-      line.rect.width < (bandR - bandL) * 0.78;
+      line.rect.width < (bandR - bandL) * 0.78 &&
+      !/\b[a-z]{4,}\s+to\b.*[.]$/.test(line.text.trim());
     const hasMathBar = mathBars.some((mb) => rectsOverlap(mb, line.rect, 0.015, 0.018));
 
     if (!isIndented && !isCentered && !hasMathBar) continue;
@@ -1543,10 +1552,43 @@ export async function detectPageLayoutZones(
     }
   }
 
-  // 4) 融合来自 assetExtractor 的已知资产（同样遵守半页分栏守卫与 caption 扣除）
+  // 预计算页眉页脚与章节标题行，防止 figureRects 向上越过运行页眉或 Roman 章节标题（如 LIGO p2/p4）
+  const headerFooterLines = lines.filter((line) => {
+    if (captionSet.has(line)) return false;
+    const trimmed = line.text.trim();
+    if (!trimmed) return false;
+    return (
+      (line.rect.y < 0.048 || line.rect.y + line.rect.height > 0.955) &&
+      (trimmed.length < 72 || /^\d{1,4}$/.test(trimmed))
+    );
+  });
+  const headerFooterSet = new Set<TextLine>(headerFooterLines);
+  const topHeaderLines = headerFooterLines.filter((l) => l.rect.y < 0.052 && l.rect.y + l.rect.height < 0.068);
+  const topHeaderStopY = topHeaderLines.length
+    ? Math.max(0.048, Math.max(...topHeaderLines.map((l) => l.rect.y + l.rect.height)) + 0.004)
+    : 0.04;
+
+  const headingBarrierLines = lines.filter((line) => {
+    if (captionSet.has(line) || headerFooterSet.has(line)) return false;
+    const trimmed = line.text.trim();
+    if (!trimmed || trimmed.length > 90) return false;
+    return (
+      parseStructureHeading(trimmed) !== null ||
+      /^(?:XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)\.\s+[A-Z]{2,}/.test(trimmed)
+    );
+  });
+  const headingBarrierSet = new Set<TextLine>(headingBarrierLines);
+  const rawGraphicTopByIdx = new Map<number, number>();
+  figureZones.forEach((fz, idx) => rawGraphicTopByIdx.set(idx, fz.rect.y));
+
+  // 4) 融合来自 assetExtractor 的已知资产（同样遵守半页分栏守卫与正文/页眉/标题上界守卫）
   const extraProtected: ProtectedZone[] = [];
   for (const asset of assetList) {
     let rect = clampRect(asset.cropRect);
+    if (topHeaderLines.length > 0 && rect.y < topHeaderStopY) {
+      const bottom = rect.y + rect.height;
+      rect = clampRect({ ...rect, y: topHeaderStopY, height: Math.max(0.015, bottom - topHeaderStopY) });
+    }
     // 半页守卫：防止跨栏误裁吞掉正文
     if (asset.kind === 'figure' || asset.kind === 'table') {
       const cap = captions.find((c) => c.key === asset.key);
@@ -1562,8 +1604,26 @@ export async function detectPageLayoutZones(
     }
 
     if (asset.kind === 'figure') {
-      const existing = figureZones.find((f) => rectsOverlap(f.rect, rect, 0.015, 0.015));
-      if (existing) {
+      const existingIdx = figureZones.findIndex((f) => rectsOverlap(f.rect, rect, 0.015, 0.015));
+      if (existingIdx >= 0) {
+        const existing = figureZones[existingIdx];
+        const rawTop = rawGraphicTopByIdx.get(existingIdx) ?? existing.rect.y;
+        // 若 asset.cropRect 向上越过原始图形簇上方的正文/章节标题，夹紧回正文/标题下方
+        const barrierBelow = [...proseLines, ...headingBarrierLines]
+          .filter(
+            (l) =>
+              horizontalOverlap(l.rect, rect) > Math.min(l.rect.width, rect.width) * 0.25 &&
+              l.rect.y + l.rect.height <= rawTop + 0.02 &&
+              l.rect.y + l.rect.height > rect.y,
+          )
+          .map((l) => l.rect.y + l.rect.height);
+        if (barrierBelow.length > 0) {
+          const clampTop = Math.max(...barrierBelow) + 0.002;
+          const bottom = rect.y + rect.height;
+          if (bottom - clampTop >= 0.02) {
+            rect = clampRect({ ...rect, y: clampTop, height: bottom - clampTop });
+          }
+        }
         existing.rect = unionRect(existing.rect, rect);
         existing.sourceKey ??= asset.key;
       } else {
@@ -1626,17 +1686,28 @@ export async function detectPageLayoutZones(
       let regionTop: number;
       let regionBottom: number;
       if (isAbove) {
-        const edgeProseAbove = proseLines.filter(
-          (l) => inBand(l.rect) && l.rect.y + l.rect.height <= cap.rect.y && l.rect.y <= hull.y + 0.035 && l.rect.y + l.rect.height <= hull.y + 0.045,
+        const rawTop = Math.min(
+          hull.y,
+          ...matches.map((idx) => rawGraphicTopByIdx.get(idx) ?? figureZones[idx].rect.y),
+        );
+        const topRef = Math.max(hull.y, rawTop);
+        const edgeProseAbove = [...proseLines, ...headingBarrierLines].filter(
+          (l) =>
+            inBand(l.rect) &&
+            l.rect.y + l.rect.height <= cap.rect.y &&
+            l.rect.y <= topRef + 0.035 &&
+            l.rect.y + l.rect.height <= topRef + 0.045,
         );
         const stopY = Math.max(
-          0.04,
-          ...bandProse.filter((l) => l.rect.y + l.rect.height <= cap.rect.y && l.rect.y + l.rect.height <= hull.y + 0.035).map((l) => l.rect.y + l.rect.height),
+          topHeaderStopY,
+          ...bandProse
+            .filter((l) => l.rect.y + l.rect.height <= cap.rect.y && l.rect.y + l.rect.height <= topRef + 0.035)
+            .map((l) => l.rect.y + l.rect.height),
           ...edgeProseAbove.map((l) => l.rect.y + l.rect.height),
           ...otherCaps.filter((c) => c.rect.y + c.rect.height <= cap.rect.y).map((c) => c.rect.y + c.rect.height),
           ...bandTables.filter((t) => t.y + t.height <= hull.y + 0.01).map((t) => t.y + t.height),
         );
-        // 若 hull 顶部有正文行紧贴，不可越过正文行向上扩张
+        // 若 hull 顶部有正文行/章节标题/页眉紧贴，不可越过其向上扩张
         if (stopY > hull.y) {
           hull = { ...hull, y: stopY + 0.002, height: Math.max(0.02, hull.y + hull.height - (stopY + 0.002)) };
         }
@@ -1654,7 +1725,10 @@ export async function detectPageLayoutZones(
       }
 
       for (const line of lines) {
-        if (captionSet.has(line) || proseSet.has(line)) continue;
+        if (captionSet.has(line) || proseSet.has(line) || headerFooterSet.has(line) || headingBarrierSet.has(line)) {
+          continue;
+        }
+        if (line.rect.y < 0.052) continue;
         if (!inBand(line.rect)) continue;
         if (line.rect.x < bandL - 0.01 || line.rect.x + line.rect.width > bandR + 0.01) continue;
         const cy = line.rect.y + line.rect.height / 2;
@@ -1734,8 +1808,14 @@ export async function detectPageLayoutZones(
 
   for (const fz of figureZones) {
     if (fz.rect.width <= 0 || fz.rect.height <= 0) continue;
-    const carved = carveOutCaptions(fz.rect, captions);
+    let carved = carveOutCaptions(fz.rect, captions);
     if (!carved) continue;
+    if (topHeaderLines.length > 0 && carved.y < topHeaderStopY) {
+      const bottom = carved.y + carved.height;
+      if (bottom - topHeaderStopY >= 0.015) {
+        carved = clampRect({ ...carved, y: topHeaderStopY, height: bottom - topHeaderStopY });
+      }
+    }
     zones.push({ kind: fz.kind, rect: carved, sourceKey: fz.sourceKey });
     figureRects.push(carved);
   }

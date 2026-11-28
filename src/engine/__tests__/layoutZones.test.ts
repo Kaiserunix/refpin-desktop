@@ -58,6 +58,26 @@ describe('isTwoColumnBand', () => {
     expect(isTwoColumnBand(rightColProse, true)).toBe(true);
     expect(isTwoColumnBand(rightColProse)).toBe(true);
   });
+
+  it('keeps two-column mode when a long full-width figure caption accompanies aligned left/right prose (LIGO p2)', () => {
+    const lines: TextLine[] = [
+      ...[0.06, 0.075, 0.09, 0.15, 0.165].map((y) =>
+        textLine('properties of space-time in the strong-field regime', { x: 0.085, y, width: 0.4 }),
+      ),
+      ...[0.06, 0.075, 0.09, 0.105, 0.12].map((y) =>
+        textLine('the coincident signal GW150914 shown in Fig. 1.', { x: 0.515, y, width: 0.4 }),
+      ),
+      ...Array.from({ length: 12 }, (_, idx) =>
+        textLine(
+          idx === 0
+            ? 'FIG. 1. The gravitational-wave event GW150914 observed by the LIGO Hanford and Livingston detectors.'
+            : 'Continued full-width caption text describing strain time series and numerical relativity templates.',
+          { x: 0.085, y: 0.72 + idx * 0.015, width: 0.83 },
+        ),
+      ),
+    ];
+    expect(isTwoColumnBand(lines, true)).toBe(true);
+  });
 });
 
 describe('ensureDocLayoutPrior', () => {
@@ -253,5 +273,100 @@ describe('detectPageLayoutZones', () => {
     expect(eqZones).toHaveLength(2);
     // Body prose line at y=0.52 is never flagged as an equation
     expect(eqZones.every((z) => z.rect.y > 0.55)).toBe(true);
+  });
+
+  it('clamps figureRects below top running headers and 2-col prose/Roman headings (LIGO p2 & p4)', async () => {
+    const page = mockOpPage(
+      2,
+      [OPS.save, OPS.transform, OPS.paintImageXObject, OPS.restore],
+      [[], [820, 0, 0, 480, 90, 210], ['fig1_img'], []],
+    );
+    const lines: TextLine[] = [
+      textLine('PRL 116, 061102 (2016)', { pageNumber: 2, x: 0.085, y: 0.0335, width: 0.176 }),
+      textLine('PHYSICAL REVIEW LETTERS', { pageNumber: 2, x: 0.343, y: 0.0272, width: 0.313 }),
+      textLine('12 FEBRUARY 2016', { pageNumber: 2, x: 0.792, y: 0.0359, width: 0.123 }),
+      textLine('properties of space-time in the strong-field regime', { pageNumber: 2, x: 0.085, y: 0.061, width: 0.4 }),
+      textLine('nonlinear dynamics of highly disturbed black holes.', { pageNumber: 2, x: 0.085, y: 0.076, width: 0.4 }),
+      textLine('II. OBSERVATION', { pageNumber: 2, x: 0.21, y: 0.13, width: 0.15 }),
+      textLine('On September 14, 2015 at 09:50:45 UTC, the LIGO', { pageNumber: 2, x: 0.102, y: 0.152, width: 0.383 }),
+      textLine('Hanford, WA, and Livingston, LA, observatories detected', { pageNumber: 2, x: 0.085, y: 0.168, width: 0.4 }),
+      textLine('the coincident signal GW150914 shown in Fig. 1.', { pageNumber: 2, x: 0.515, y: 0.061, width: 0.4 }),
+      textLine('matched-filter analyses that use relativistic models', { pageNumber: 2, x: 0.515, y: 0.122, width: 0.4 }),
+      textLine('pact binary waveforms [44] recovered GW150914 as the', { pageNumber: 2, x: 0.515, y: 0.137, width: 0.4 }),
+      textLine('most significant event from each detector observed', { pageNumber: 2, x: 0.515, y: 0.152, width: 0.4 }),
+      textLine('FIG. 1. The gravitational-wave event GW150914 observed by LIGO.', { pageNumber: 2, x: 0.085, y: 0.71, width: 0.83 }),
+    ];
+
+    // Simulate an overly tall assetExtractor cropRect intruding over running header & prose
+    const result = await detectPageLayoutZones(page, lines, {
+      docIsTwoCol: true,
+      assets: [
+        {
+          key: 'fig-1',
+          kind: 'figure',
+          label: 'Figure 1',
+          caption: 'FIG. 1.',
+          pageNumber: 2,
+          imageUrl: '',
+          cropRect: { x: 0.08, y: 0.038, width: 0.84, height: 0.66 },
+        },
+      ],
+    });
+    expect(result.isTwoCol).toBe(true);
+    expect(result.figureRects).toHaveLength(1);
+    // Must stay strictly below the running header (y=0.047) AND the last prose line above the figure (y=0.181)
+    expect(result.figureRects[0].y).toBeGreaterThan(0.18);
+  });
+
+  it('guards flush-left prose tails above numbered equations (Energy p17) and flush-left prose lines with math symbols (LIGO p7)', async () => {
+    const page = mockOpPage(17, [], []);
+    const lines: TextLine[] = [
+      textLine('residential price [61] less the annual share for transmission and distribution', {
+        pageNumber: 17,
+        x: 0.118,
+        y: 0.333,
+        width: 0.765,
+      }),
+      textLine('cash are', { pageNumber: 17, x: 0.118, y: 0.349, width: 0.058 }),
+      { ...textLine('Ct = hF + (1 − h)λt,', { pageNumber: 17, x: 0.178, y: 0.376, width: 0.151 }), hasMathFontOrPua: true },
+      textLine('(9)', { pageNumber: 17, x: 0.864, y: 0.376, width: 0.021 }),
+    ];
+    const eqResult = await detectPageLayoutZones(page, lines, { docIsTwoCol: false });
+    const eq9 = eqResult.zones.find((z) => z.kind === 'equation');
+    expect(eq9).toBeDefined();
+    // Flush-left "cash are" at y=0.349..0.361 must NOT be swallowed by Eq (9) at y=0.376
+    expect(eq9!.rect.y).toBeGreaterThan(0.365);
+
+    // LIGO p7 flush-left continuation line with math glyph must NOT become a centered display equation
+    const ligoPage = mockOpPage(7, [], []);
+    const ligoLines: TextLine[] = [
+      ...[0.75, 0.766, 0.782, 0.797, 0.813].map((y) =>
+        textLine('Across the three search classes this bound is 1 in 203 000 years.', {
+          pageNumber: 7,
+          x: 0.085,
+          y,
+          width: 0.4,
+        }),
+      ),
+      {
+        ...textLine('< 2 × 10−7, corresponding to 5.1σ.', {
+          pageNumber: 7,
+          x: 0.085,
+          y: 0.828,
+          width: 0.242,
+        }),
+        hasMathFontOrPua: true,
+      },
+      ...[0.75, 0.766, 0.782, 0.797, 0.813].map((y) =>
+        textLine('Right column prose establishing two-column page geometry cleanly.', {
+          pageNumber: 7,
+          x: 0.515,
+          y,
+          width: 0.4,
+        }),
+      ),
+    ];
+    const ligoZones = await detectPageLayoutZones(ligoPage, ligoLines, { docIsTwoCol: true });
+    expect(ligoZones.zones.filter((z) => z.kind === 'equation')).toHaveLength(0);
   });
 });

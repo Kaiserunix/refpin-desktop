@@ -21,6 +21,7 @@ import type { OllamaModelInfo, TranslateProfile } from '../../domain/desktop';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
+import { probeOllamaModels } from '../../services/desktopTranslator';
 import type { DesktopTranslationController } from '../../services/useDesktopTranslation';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
@@ -49,15 +50,6 @@ export interface BilingualSidePaneProps {
 
 type GlobalSourceMode = 'bilingual' | 'only' | 'original';
 
-interface OllamaTagsResponse {
-  models?: Array<{
-    name?: string;
-    model?: string;
-    size?: number;
-    modified_at?: string;
-  }>;
-}
-
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 760;
 
@@ -70,23 +62,6 @@ function isProfileReady(profile: TranslateProfile): boolean {
   if (!profile.apiBaseUrl.trim() || !profile.model.trim()) return false;
   if (profile.providerKind === 'ollama') return true;
   return isLocalEndpoint(profile.apiBaseUrl) || Boolean(profile.apiKey.trim());
-}
-
-function parseOllamaModels(data: OllamaTagsResponse | null): OllamaModelInfo[] {
-  if (!data || !Array.isArray(data.models)) return [];
-  const seen = new Set<string>();
-  const list: OllamaModelInfo[] = [];
-  for (const item of data.models) {
-    const name = (item.name || item.model || '').trim();
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    list.push({
-      name,
-      size: typeof item.size === 'number' ? item.size : undefined,
-      modifiedAt: typeof item.modified_at === 'string' ? item.modified_at : undefined,
-    });
-  }
-  return list;
 }
 
 function formatProviderBadge(
@@ -175,15 +150,8 @@ export function BilingualSidePane({
   const probeLocalOllama = useCallback(async (timeoutMs = 1200) => {
     setOllamaProbing(true);
     try {
-      const reply = await desktopAdapter.getJson<OllamaTagsResponse>(
-        'http://127.0.0.1:11434/api/tags',
-        timeoutMs,
-      );
-      if (reply.ok) {
-        setOllamaModels(parseOllamaModels(reply.data));
-      } else {
-        setOllamaModels([]);
-      }
+      const models = await probeOllamaModels('http://127.0.0.1:11434', timeoutMs);
+      setOllamaModels(models);
     } catch {
       setOllamaModels([]);
     } finally {
@@ -199,12 +167,9 @@ export function BilingualSidePane({
     void (async () => {
       setOllamaProbing(true);
       try {
-        const reply = await desktopAdapter.getJson<OllamaTagsResponse>(
-          'http://127.0.0.1:11434/api/tags',
-          600,
-        );
+        const models = await probeOllamaModels('http://127.0.0.1:11434', 600);
         if (!active) return;
-        setOllamaModels(reply.ok ? parseOllamaModels(reply.data) : []);
+        setOllamaModels(models);
       } catch {
         if (!active) return;
         setOllamaModels([]);

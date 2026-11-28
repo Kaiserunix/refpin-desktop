@@ -159,6 +159,7 @@ export async function parsePaper(
 
   const assetsMap = await extractAssets(doc, linesByPage, {
     refRange,
+    docIsTwoCol: prior.isTwoCol,
     signal,
     onProgress: (percent) => onProgress(40 + Math.round(percent * 0.54)),
   });

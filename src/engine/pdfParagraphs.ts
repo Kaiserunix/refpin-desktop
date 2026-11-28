@@ -123,7 +123,7 @@ function looksLikePageNoise(text: string, y: number): boolean {
 }
 
 const NUMBERED_HEADING_RE =
-  /^(?:\d{1,2}(?:\.\d{1,2})*\.?\s+[A-Z\u4e00-\u9fa5]|[A-Z](?:\.\d+)+\.?\s+[A-Z\u4e00-\u9fa5]|[A-Z]\.\s+[A-Z][a-z])/;
+  /^(?:\d{1,2}(?:\.\d{1,2})*\.?\s+[A-Z\u4e00-\u9fa5]|[A-Z](?:\.\d+)+\.?\s+[A-Z\u4e00-\u9fa5]|[A-Z]\.\s+[A-Z][a-z]|(?:XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)\.\s+[A-Z\u4e00-\u9fa5])/;
 const NAMED_HEADING_RE =
   /^(?:(?:[IVX]+\.?\s+)?(?:Abstract|Introduction|Conclusion|Conclusions|Discussion|Related Work|Background|Methods?|Methodology|Experiments?|Results?|Evaluation|Limitations|Acknowledgments?|Acknowledgements?|References|Appendix(?:\s+[A-Z0-9.]+)?|Supplementary(?:\s+[A-Z][a-zA-Z]+)*|ABSTRACT|INTRODUCTION|CONCLUSION|CONCLUSIONS|DISCUSSION|RELATED WORK|BACKGROUND|METHODS?|METHODOLOGY|EXPERIMENTS?|RESULTS?|EVALUATION|LIMITATIONS|ACKNOWLEDGMENTS?|ACKNOWLEDGEMENTS?|REFERENCES|APPENDIX)|(?:摘要|引言|绪论|相关工作|背景|方法|实验|结果|讨论|结论|局限性|致谢|参考文献|附录))(?:\s*[:：])?$/;
 
@@ -456,6 +456,7 @@ export function groupParagraphBlocks(
 export function attachSafeSlotRects(
   blocks: PdfParagraphBlock[],
   protectedZones: ProtectedZone[],
+  extraObstacleLines: ParagraphLine[] = [],
 ): PdfParagraphBlock[] {
   const obstacleZones = protectedZones.filter((z) => isSkipProtectedZoneKind(z.kind));
 
@@ -523,11 +524,19 @@ export function attachSafeSlotRects(
       if (zone.rect.y < nextObstacleY) nextObstacleY = zone.rect.y;
     }
 
+    for (const line of extraObstacleLines) {
+      if (line.rect.y < bBottom - 0.004) continue;
+      if (horizontalOverlap(probeRect, line.rect) <= 0.008) continue;
+      if (line.rect.y < nextObstacleY) nextObstacleY = line.rect.y;
+    }
+
     const targetBottom = nextObstacleY - SLOT_CLEARANCE;
     const clampedBottom =
       targetBottom >= bBottom
         ? Math.min(bBottom + maxSlack, targetBottom)
-        : Math.max(block.rect.y + 0.01, Math.min(bBottom, nextObstacleY - 0.002));
+        : bBottom <= nextObstacleY
+          ? bBottom
+          : Math.max(block.rect.y + 0.01, nextObstacleY - 0.001);
 
     block.safeSlotRect = {
       x: block.rect.x,
@@ -727,5 +736,19 @@ export async function extractPdfPageBlocks(
     }
   }
 
-  return attachSafeSlotRects(blocks, layoutZones.zones);
+  const uncoveredLines = activeLines.filter(
+    (line) =>
+      !blocks.some((b) => {
+        const cx = line.rect.x + line.rect.width / 2;
+        const cy = line.rect.y + line.rect.height / 2;
+        return (
+          cx >= b.rect.x - 0.003 &&
+          cx <= b.rect.x + b.rect.width + 0.003 &&
+          cy >= b.rect.y - 0.003 &&
+          cy <= b.rect.y + b.rect.height + 0.003
+        );
+      }),
+  );
+
+  return attachSafeSlotRects(blocks, layoutZones.zones, uncoveredLines);
 }
