@@ -16,6 +16,7 @@ import type {
   PinnedItem,
   ReferenceEntry,
 } from '../types/paper';
+import { useTranslationStore } from './translationStore';
 
 export const clampScale = (scale: number) =>
   Math.min(3.0, Math.max(0.5, Number(scale.toFixed(2))));
@@ -60,6 +61,9 @@ function createEmptyTab(init: {
     glossaryMap: {},
     glossaryMentionsByPage: {},
     backlinksMap: {},
+    refRange: null,
+    docIsTwoCol: undefined,
+    zonesByPage: undefined,
     pinnedItems: [],
     highlights: [],
     jumpHistory: [],
@@ -69,27 +73,42 @@ function createEmptyTab(init: {
 }
 
 function persistOpenTabList(tabs: PaperTabSession[], activeTabId: string | null) {
-  const descriptors: PersistedTabDescriptor[] = tabs
-    .filter((tab) => tab.filePath || tab.sampleId)
-    .map((tab) => ({
-      filePath: tab.filePath,
-      sampleId: tab.sampleId,
-      fileName: tab.fileName,
-      paperHash: tab.paperHash,
-    }));
-  const activeIndex = tabs.findIndex((t) => t.id === activeTabId);
+  const persistable = tabs.filter((tab) => tab.filePath || tab.sampleId);
+  const descriptors: PersistedTabDescriptor[] = persistable.map((tab) => ({
+    filePath: tab.filePath,
+    sampleId: tab.sampleId,
+    fileName: tab.fileName,
+    paperHash: tab.paperHash,
+  }));
+  const activeIndex = activeTabId
+    ? persistable.findIndex((tab) => tab.id === activeTabId)
+    : -1;
   void desktopAdapter
     .setKv(OPEN_TABS_KV_KEY, { tabs: descriptors, activeIndex })
     .catch(() => {});
+}
+
+export interface CreateTabOptions {
+  fileName: string;
+  filePath?: string | null;
+  sampleId?: string | null;
+  activate?: boolean;
+  persist?: boolean;
+}
+
+export interface HighlightPatch {
+  color?: Highlight['color'];
+  note?: string;
 }
 
 interface TabsState {
   tabs: PaperTabSession[];
   activeTabId: string | null;
 
-  createTab: (init: { fileName: string; filePath?: string | null; sampleId?: string | null }) => string;
+  createTab: (init: CreateTabOptions) => string;
   activateTab: (tabId: string | null) => void;
   closeTab: (tabId: string) => void;
+  closeOtherTabs: (keepTabId: string) => void;
   findTabBySource: (filePath?: string | null, sampleId?: string | null) => PaperTabSession | undefined;
 
   installDocument: (
@@ -98,11 +117,13 @@ interface TabsState {
       pdfDoc: PDFDocumentProxy;
       paperHash: string;
       fileName: string;
+      filePath?: string | null;
       initialPage?: number;
       initialScrollTop?: number;
       initialScale?: number;
       pins?: PersistedPinnedItem[];
       highlights?: Highlight[];
+      skipPersist?: boolean;
     },
   ) => void;
   setTabError: (tabId: string, error: string | null) => void;
@@ -123,13 +144,15 @@ interface TabsState {
   updatePinnedCrop: (tabId: string, id: string, cropRect: NormalizedRect, imageUrl: string) => void;
   resetPinnedCrop: (tabId: string, id: string, fallbackImageUrl?: string) => void;
   togglePinCollapse: (tabId: string, id: string) => void;
-  renamePinnedItem: (tabId: string, id: string, title: string) => void;
+  renamePinnedItem: (tabId: string, pinId: string, nextTitle: string) => void;
   movePinnedItem: (tabId: string, id: string, delta: -1 | 1) => void;
   clearPinnedItems: (tabId: string) => PinnedItem[];
   restorePinnedItems: (tabId: string, items: PinnedItem[]) => void;
 
   addHighlights: (tabId: string, pages: HighlightSelection[], color: Highlight['color'], note?: string) => void;
   editHighlight: (tabId: string, id: string, color: Highlight['color'], note?: string) => void;
+  updateHighlight: (tabId: string, id: string, patch: HighlightPatch) => void;
+  deleteHighlight: (tabId: string, id: string) => void;
   removeHighlight: (tabId: string, id: string) => void;
   restoreHighlight: (tabId: string, item: Highlight) => void;
 
@@ -161,11 +184,21 @@ export const useTabsStore = create<TabsState>((set, get) => ({
 
   createTab: (init) => {
     const id = `tab-${Date.now()}-${++tabCounter}`;
-    const tab = createEmptyTab({ id, ...init });
+    const tab = createEmptyTab({
+      id,
+      fileName: init.fileName,
+      filePath: init.filePath,
+      sampleId: init.sampleId,
+    });
+    const shouldActivate = init.activate ?? true;
+    const shouldPersist = init.persist ?? true;
     set((state) => {
       const tabs = [...state.tabs, tab];
-      persistOpenTabList(tabs, id);
-      return { tabs, activeTabId: id };
+      const nextActive = shouldActivate ? id : state.activeTabId;
+      if (shouldPersist) {
+        persistOpenTabList(tabs, nextActive);
+      }
+      return { tabs, activeTabId: nextActive };
     });
     return id;
   },
@@ -183,6 +216,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     if (target.pdfDoc) {
       void target.pdfDoc.destroy().catch(() => {});
     }
+    useTranslationStore.getState().clearTabTranslation(tabId);
     const nextTabs = tabs.filter((item) => item.id !== tabId);
     let nextActive = activeTabId;
     if (activeTabId === tabId) {
@@ -190,6 +224,23 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     }
     set({ tabs: nextTabs, activeTabId: nextActive });
     persistOpenTabList(nextTabs, nextActive);
+  },
+
+  closeOtherTabs: (keepTabId) => {
+    const { tabs } = get();
+    const keep = tabs.find((item) => item.id === keepTabId);
+    if (!keep) return;
+    const translationStore = useTranslationStore.getState();
+    for (const tab of tabs) {
+      if (tab.id === keepTabId) continue;
+      if (tab.pdfDoc) {
+        void tab.pdfDoc.destroy().catch(() => {});
+      }
+      translationStore.clearTabTranslation(tab.id);
+    }
+    const nextTabs = [keep];
+    set({ tabs: nextTabs, activeTabId: keepTabId });
+    persistOpenTabList(nextTabs, keepTabId);
   },
 
   findTabBySource: (filePath, sampleId) => {
@@ -206,6 +257,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         pdfDoc: payload.pdfDoc,
         paperHash: payload.paperHash,
         fileName: payload.fileName,
+        filePath: payload.filePath !== undefined ? payload.filePath : tab.filePath,
         numPages: payload.pdfDoc.numPages,
         currentPage: Math.min(
           payload.pdfDoc.numPages,
@@ -224,7 +276,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
               : undefined,
         })),
       }));
-      persistOpenTabList(tabs, state.activeTabId);
+      if (!payload.skipPersist) {
+        persistOpenTabList(tabs, state.activeTabId);
+      }
       return { tabs };
     });
   },
@@ -259,6 +313,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         glossaryMap: result.glossaryMap ?? {},
         glossaryMentionsByPage: result.glossaryMentionsByPage ?? {},
         isImageOnly: result.isImageOnly ?? false,
+        refRange: result.refRange ?? null,
+        docIsTwoCol: result.docIsTwoCol,
+        zonesByPage: result.zonesByPage,
         backlinksMap:
           result.backlinksMap ??
           buildBacklinksMap(result.citationsByPage, result.glossaryMentionsByPage),
@@ -448,16 +505,19 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       }),
     })),
 
-  renamePinnedItem: (tabId, id, title) =>
+  renamePinnedItem: (tabId, pinId, nextTitle) => {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) return;
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
         const nextPins = current.pinnedItems.map((item) =>
-          item.id === id ? { ...item, title, automaticTitle: false } : item,
+          item.id === pinId ? { ...item, title: trimmed, automaticTitle: false } : item,
         );
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
         return { ...current, pinnedItems: nextPins };
       }),
-    })),
+    }));
+  },
 
   movePinnedItem: (tabId, id, delta) =>
     set((state) => ({
@@ -520,10 +580,35 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       }),
     })),
 
+  updateHighlight: (tabId, id, patch) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        let matched = false;
+        const next = current.highlights.map((h) => {
+          if (h.id !== id) return h;
+          matched = true;
+          return {
+            ...h,
+            ...(patch.color !== undefined ? { color: patch.color } : {}),
+            ...(patch.note !== undefined ? { note: patch.note } : {}),
+            updatedAt: Date.now(),
+          };
+        });
+        if (!matched) return current;
+        if (current.paperHash) void desktopAdapter.saveHighlights(current.paperHash, next);
+        return { ...current, highlights: next };
+      }),
+    })),
+
+  deleteHighlight: (tabId, id) => {
+    get().removeHighlight(tabId, id);
+  },
+
   removeHighlight: (tabId, id) =>
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
         const next = current.highlights.filter((h) => h.id !== id);
+        if (next.length === current.highlights.length) return current;
         if (current.paperHash) void desktopAdapter.saveHighlights(current.paperHash, next);
         return { ...current, highlights: next };
       }),
@@ -588,8 +673,23 @@ export async function loadSavedSessionTabs(): Promise<{
     tabs?: PersistedTabDescriptor[];
     activeIndex?: number;
   }>(OPEN_TABS_KV_KEY);
+  const tabs = Array.isArray(saved?.tabs)
+    ? saved.tabs.filter((desc): desc is PersistedTabDescriptor =>
+        Boolean(desc && (desc.filePath || desc.sampleId) && typeof desc.fileName === 'string'),
+      )
+    : [];
+  if (tabs.length === 0) {
+    return { tabs: [], activeIndex: -1 };
+  }
+  const rawIndex = saved?.activeIndex;
+  if (typeof rawIndex !== 'number' || !Number.isFinite(rawIndex)) {
+    return { tabs, activeIndex: 0 };
+  }
+  if (rawIndex < 0) {
+    return { tabs, activeIndex: -1 };
+  }
   return {
-    tabs: Array.isArray(saved?.tabs) ? saved.tabs : [],
-    activeIndex: typeof saved?.activeIndex === 'number' ? saved.activeIndex : 0,
+    tabs,
+    activeIndex: Math.min(tabs.length - 1, Math.trunc(rawIndex)),
   };
 }

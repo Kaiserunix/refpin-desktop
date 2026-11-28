@@ -18,7 +18,7 @@ export function TabBar({ onOpenLocalPicker }: TabBarProps) {
   return (
     <div
       role="tablist"
-      aria-label="Open Papers"
+      aria-label={t('tabs.openPapers')}
       className="flex h-9 shrink-0 select-none items-center gap-1 border-b border-paper-border bg-paper-bg px-2"
     >
       <button
@@ -46,6 +46,13 @@ export function TabBar({ onOpenLocalPicker }: TabBarProps) {
               key={tab.id}
               role="tab"
               aria-selected={active}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  abortTabJob(tab.id);
+                  closeTab(tab.id);
+                }
+              }}
               className={clsx(
                 'group flex h-7 max-w-[230px] shrink-0 items-center gap-1.5 rounded-md pl-2.5 pr-1 text-xs transition',
                 active
@@ -69,6 +76,7 @@ export function TabBar({ onOpenLocalPicker }: TabBarProps) {
               <button
                 type="button"
                 aria-label={`${t('common.close')} ${tab.fileName}`}
+                title={t('common.close')}
                 onClick={(e) => {
                   e.stopPropagation();
                   abortTabJob(tab.id);
@@ -86,7 +94,8 @@ export function TabBar({ onOpenLocalPicker }: TabBarProps) {
       <button
         type="button"
         onClick={onOpenLocalPicker}
-        title="打开本地 PDF (Ctrl+O)"
+        title={t('tabs.openPdf')}
+        aria-label={t('tabs.openPdf')}
         className="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-paper-muted transition hover:bg-paper-card hover:text-paper-ink"
       >
         <Plus className="h-3.5 w-3.5" />

@@ -10,6 +10,7 @@ interface LayoutState {
   snipMode: boolean;
 
   setDrawerOpen: (open: boolean) => void;
+  toggleDrawer: () => void;
   setDrawerSection: (section: DrawerSection) => void;
   toggleDrawerSection: (section: DrawerSection) => void;
   setDockCollapsed: (collapsed: boolean) => void;
@@ -17,6 +18,7 @@ interface LayoutState {
   commitDockWidth: (width: number) => void;
   commitBilingualWidth: (width: number) => void;
   setSnipMode: (on: boolean) => void;
+  toggleSnipMode: () => void;
 }
 
 const LAYOUT_KEY = 'refpin.desktop.layout.v1';
@@ -64,6 +66,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   snipMode: false,
 
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
+  toggleDrawer: () => set((state) => ({ drawerOpen: !state.drawerOpen })),
   setDrawerSection: (drawerSection) => set({ drawerSection }),
   toggleDrawerSection: (section) =>
     set((state) =>
@@ -91,4 +94,5 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     saveLayout(get().dockWidth, clamped, get().dockCollapsed);
   },
   setSnipMode: (snipMode) => set({ snipMode }),
+  toggleSnipMode: () => set((state) => ({ snipMode: !state.snipMode })),
 }));

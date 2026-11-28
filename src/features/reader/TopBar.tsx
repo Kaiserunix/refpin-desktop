@@ -1,7 +1,13 @@
 import { useState } from 'react';
 import clsx from 'clsx';
 import {
+  Archive,
+  BookOpenText,
+  Command,
+  Crop,
   Download,
+  Image,
+  Keyboard,
   Languages,
   Loader2,
   Minus,
@@ -9,10 +15,10 @@ import {
   PanelLeft,
   PanelRight,
   Plus,
+  ScanLine,
   Search,
   Settings,
   Sun,
-  BookOpenText,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { LanguageToggle } from '../../i18n/LanguageToggle';
@@ -35,7 +41,10 @@ interface TopBarProps {
   onZoom: (nextScale: number) => void;
   onFitWidth: () => void;
   onToggleSearch: () => void;
+  onOpenCommandPalette: () => void;
   onOpenTranslateSettings: () => void;
+  onOpenBackup: () => void;
+  onOpenShortcuts: () => void;
   onExportMarkdown: () => void;
   onExportZip: () => void;
   exporting: boolean;
@@ -49,6 +58,12 @@ const NEXT_THEME: Record<Theme, Theme> = {
 
 const toolBtn =
   'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-paper-border px-2 py-1 text-xs text-paper-ink transition hover:bg-paper-bg';
+
+const iconBtn =
+  'rounded-md p-1.5 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink';
+
+const activeIconBtn =
+  'rounded-md bg-paper-goldbg p-1.5 text-paper-goldtext ring-1 ring-paper-goldborder transition';
 
 export function TopBar({
   fileName,
@@ -65,7 +80,10 @@ export function TopBar({
   onZoom,
   onFitWidth,
   onToggleSearch,
+  onOpenCommandPalette,
   onOpenTranslateSettings,
+  onOpenBackup,
+  onOpenShortcuts,
   onExportMarkdown,
   onExportZip,
   exporting,
@@ -75,16 +93,31 @@ export function TopBar({
   const setDrawerOpen = useLayoutStore((s) => s.setDrawerOpen);
   const dockCollapsed = useLayoutStore((s) => s.dockCollapsed);
   const toggleDockCollapsed = useLayoutStore((s) => s.toggleDockCollapsed);
+  const snipMode = useLayoutStore((s) => s.snipMode);
+  const toggleSnipMode = useLayoutStore((s) => s.toggleSnipMode);
 
   const theme = usePreferencesStore((s) => s.theme);
   const setTheme = usePreferencesStore((s) => s.setTheme);
+  const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
+  const setKeepFigureColor = usePreferencesStore((s) => s.setKeepFigureColor);
+  const readingRulerEnabled = usePreferencesStore((s) => s.readingRulerEnabled);
+  const setReadingRulerEnabled = usePreferencesStore((s) => s.setReadingRulerEnabled);
   const translateMode = usePreferencesStore((s) => s.translateViewMode);
   const setTranslateMode = usePreferencesStore((s) => s.setTranslateViewMode);
 
   const [pageInput, setPageInput] = useState('');
 
+  const themeLabel =
+    theme === 'dark' ? t('theme.dark') : theme === 'sepia' ? t('theme.sepia') : t('theme.light');
+
+  const translateModes: Array<[TranslateViewMode, string]> = [
+    ['off', t('translate.modeOff')],
+    ['overlay', t('translate.modeOverlay')],
+    ['split', t('translate.modeSplit')],
+  ];
+
   return (
-    <header className="relative z-20 flex h-11 shrink-0 items-center gap-2 border-b border-paper-border bg-paper-card px-3">
+    <header className="relative z-20 flex h-11 shrink-0 items-center gap-1.5 border-b border-paper-border bg-paper-card px-2.5">
       <button
         type="button"
         aria-pressed={drawerOpen}
@@ -93,7 +126,7 @@ export function TopBar({
           toolBtn,
           drawerOpen && 'border-paper-goldborder bg-paper-goldbg text-paper-goldtext',
         )}
-        title="论文索引 ( [ )"
+        title={t('reader.toggleAssets')}
       >
         <PanelLeft className="h-3.5 w-3.5" />
         <span className="hidden lg:inline">{t('reader.assets')}</span>
@@ -103,7 +136,7 @@ export function TopBar({
       </button>
 
       <span
-        className="hidden max-w-[200px] truncate text-xs text-paper-muted xl:inline"
+        className="hidden max-w-[180px] truncate text-xs text-paper-muted 2xl:inline"
         title={fileName}
       >
         {fileName}
@@ -133,6 +166,7 @@ export function TopBar({
           type="button"
           onClick={() => onZoom(scale - 0.15)}
           aria-label={t('reader.zoomOut')}
+          title={t('reader.zoomOut')}
           className="px-1.5 py-1 text-paper-muted hover:text-paper-ink"
         >
           <Minus className="h-3.5 w-3.5" />
@@ -149,6 +183,7 @@ export function TopBar({
           type="button"
           onClick={() => onZoom(scale + 0.15)}
           aria-label={t('reader.zoomIn')}
+          title={t('reader.zoomIn')}
           className="px-1.5 py-1 text-paper-muted hover:text-paper-ink"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -156,15 +191,12 @@ export function TopBar({
       </div>
 
       {/* Primary Bilingual Translation Controls */}
-      <div className="flex shrink-0 items-center gap-1 rounded-lg border border-paper-border bg-paper-bg/70 p-0.5 text-xs">
-        <Languages className="ml-1.5 h-3.5 w-3.5 text-paper-gold" />
-        {(
-          [
-            ['off', '原文'],
-            ['overlay', '原位译文'],
-            ['split', '右侧双语'],
-          ] as Array<[TranslateViewMode, string]>
-        ).map(([mode, label]) => (
+      <div
+        className="flex shrink-0 items-center gap-0.5 rounded-lg border border-paper-border bg-paper-bg/70 p-0.5 text-xs"
+        title={t('translate.oneClickHint')}
+      >
+        <Languages className="ml-1.5 mr-0.5 h-3.5 w-3.5 text-paper-gold" />
+        {translateModes.map(([mode, label]) => (
           <button
             key={mode}
             type="button"
@@ -189,38 +221,72 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenTranslateSettings}
-          title="翻译模型与并发设置"
-          aria-label="翻译模型设置"
+          title={t('translate.overlaySettings')}
+          aria-label={t('translate.settings')}
           className="rounded-md p-1 text-paper-muted hover:bg-paper-card hover:text-paper-ink"
         >
           <Settings className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <button
-        type="button"
-        onClick={onToggleSearch}
-        title="搜索正文 (Ctrl+F)"
-        aria-label={t('search.find')}
-        className="rounded-md p-1.5 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
-      >
-        <Search className="h-4 w-4" />
-      </button>
+      {/* Compact Reader Tool Toggles */}
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          onClick={onToggleSearch}
+          title={`${t('search.find')} (Ctrl+F)`}
+          aria-label={t('search.find')}
+          className={iconBtn}
+        >
+          <Search className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          title={`${t('palette.title')} (Ctrl+K)`}
+          aria-label={t('palette.title')}
+          className={iconBtn}
+        >
+          <Command className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={snipMode}
+          onClick={toggleSnipMode}
+          title={t('snip.shortcut')}
+          aria-label={t('snip.tool')}
+          className={snipMode ? activeIconBtn : iconBtn}
+        >
+          <Crop className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={readingRulerEnabled}
+          onClick={() => setReadingRulerEnabled(!readingRulerEnabled)}
+          title={t('ruler.toggle')}
+          aria-label={t('ruler.toggle')}
+          className={readingRulerEnabled ? activeIconBtn : iconBtn}
+        >
+          <ScanLine className="h-3.5 w-3.5" />
+        </button>
+      </div>
 
-      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+      <div className="ml-auto flex shrink-0 items-center gap-1">
         <button
           type="button"
           onClick={onExportMarkdown}
-          title="复制 Markdown 笔记（可直接发给 AI 做 PPT/总结）"
+          title={t('palette.exportMarkdown')}
           className={toolBtn}
         >
-          <span>复制笔记</span>
+          <span className="hidden xl:inline">{t('reader.copyNotesShort')}</span>
+          <span className="xl:hidden">{t('notes.export')}</span>
         </button>
         <button
           type="button"
           disabled={exporting}
           onClick={onExportZip}
-          title="导出 Markdown + 高清裁图包 (.zip)"
+          title={t('palette.exportZip')}
+          aria-label={t('palette.exportZip')}
           className={clsx(toolBtn, 'disabled:opacity-50')}
         >
           {exporting ? (
@@ -228,22 +294,56 @@ export function TopBar({
           ) : (
             <Download className="h-3.5 w-3.5" />
           )}
-          <span className="hidden lg:inline">AI 图文包</span>
+          <span className="hidden lg:inline">{t('reader.exportZipPack')}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setTheme(NEXT_THEME[theme])}
-          title={`切换主题（当前：${theme}）`}
-          className="rounded-md p-1.5 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+          title={t('theme.switchTitle', { theme: themeLabel })}
+          aria-label={t('theme.choose')}
+          className={iconBtn}
         >
           {theme === 'dark' ? (
-            <Moon className="h-4 w-4" />
+            <Moon className="h-3.5 w-3.5" />
           ) : theme === 'sepia' ? (
-            <BookOpenText className="h-4 w-4 text-paper-gold" />
+            <BookOpenText className="h-3.5 w-3.5 text-paper-gold" />
           ) : (
-            <Sun className="h-4 w-4" />
+            <Sun className="h-3.5 w-3.5" />
           )}
+        </button>
+
+        {theme !== 'light' && (
+          <button
+            type="button"
+            aria-pressed={keepFigureColor}
+            onClick={() => setKeepFigureColor(!keepFigureColor)}
+            title={`${t('theme.keepFigureColorHint')} (G)`}
+            aria-label={t('theme.keepFigureColor')}
+            className={keepFigureColor ? activeIconBtn : iconBtn}
+          >
+            <Image className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onOpenBackup}
+          title={t('backup.title')}
+          aria-label={t('backup.openButton')}
+          className={iconBtn}
+        >
+          <Archive className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          title={`${t('shortcuts.title')} (?)`}
+          aria-label={t('shortcuts.title')}
+          className={iconBtn}
+        >
+          <Keyboard className="h-3.5 w-3.5" />
         </button>
 
         <LanguageToggle />
@@ -256,10 +356,10 @@ export function TopBar({
             toolBtn,
             !dockCollapsed && 'border-paper-goldborder bg-paper-goldbg text-paper-goldtext',
           )}
-          title="钉板 ( ] )"
+          title={t('dock.toggle')}
         >
           <PanelRight className="h-3.5 w-3.5" />
-          <span className="hidden lg:inline">钉板</span>
+          <span className="hidden lg:inline">{t('dock.title')}</span>
           <span className="rounded bg-paper-goldbg px-1 font-mono text-[11px] text-paper-goldtext">
             {pinCount}
           </span>

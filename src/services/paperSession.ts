@@ -2,13 +2,15 @@ import { loadReaderPdf } from '../engine/pdfLoader';
 import { parsePaper } from '../engine/parsePaper';
 import { recropPageRegion } from '../engine/assetExtractor';
 import { getSampleById } from '../config/samples';
+import { t } from '../i18n/core';
 import { desktopAdapter } from '../platform/desktopAdapter';
 import { useTabsStore } from '../state/tabsStore';
 
 const tabControllers = new Map<string, AbortController>();
 
 function baseNameFromPath(path: string): string {
-  const parts = path.split(/[\\/]/);
+  const clean = path.split(/[?#]/)[0];
+  const parts = clean.split(/[\\/]/);
   return parts[parts.length - 1] || 'Paper.pdf';
 }
 
@@ -34,6 +36,15 @@ export function normalizePaperUrlInput(raw: string): { pdfUrl: string; displayNa
         };
       }
     }
+    if (/openreview\.net$/i.test(url.hostname) && url.pathname === '/forum') {
+      const id = url.searchParams.get('id');
+      if (id) {
+        return {
+          pdfUrl: `https://openreview.net/pdf?id=${encodeURIComponent(id)}`,
+          displayName: `OpenReview-${id}.pdf`,
+        };
+      }
+    }
     const name = decodeURIComponent(url.pathname.split('/').pop() || 'RemotePaper.pdf');
     return { pdfUrl: url.href, displayName: name.endsWith('.pdf') ? name : `${name}.pdf` };
   } catch {
@@ -46,13 +57,20 @@ export function abortTabJob(tabId: string) {
   tabControllers.delete(tabId);
 }
 
+interface LoadTabOptions {
+  fallbackStartPage?: number;
+  forcePage?: number;
+  forceScale?: number;
+  skipPersist?: boolean;
+}
+
 async function loadIntoTab(
   tabId: string,
   source: ArrayBuffer | string,
   fileName: string,
   filePath: string | null,
   sampleId: string | null,
-  fallbackStartPage?: number,
+  opts: LoadTabOptions = {},
 ) {
   abortTabJob(tabId);
   const controller = new AbortController();
@@ -63,41 +81,51 @@ async function loadIntoTab(
     const hashSeed =
       sampleId && typeof source === 'string' ? `/samples/${source.split('/').pop()}` : source;
     const { doc, paperHash } = await loadReaderPdf(source, fileName, signal, hashSeed);
-    const saved = await desktopAdapter.loadPaperState(paperHash);
+    const saved = opts.skipPersist
+      ? { record: null, pins: [], highlights: [] }
+      : await desktopAdapter.loadPaperState(paperHash);
 
     if (signal.aborted) {
       void doc.destroy().catch(() => {});
       return;
     }
 
-    const startPage = saved.record?.lastPage ?? fallbackStartPage ?? 1;
+    const startPage = opts.forcePage ?? saved.record?.lastPage ?? opts.fallbackStartPage ?? 1;
+    const startScrollTop = opts.forcePage !== undefined ? 0 : (saved.record?.lastScrollTop ?? 0);
+    const startScale = opts.forceScale ?? saved.record?.scale ?? 1.25;
+
     useTabsStore.getState().installDocument(tabId, {
       pdfDoc: doc,
       paperHash,
       fileName,
+      filePath,
       initialPage: startPage,
-      initialScrollTop: saved.record?.lastScrollTop ?? 0,
-      initialScale: saved.record?.scale ?? 1.25,
+      initialScrollTop: startScrollTop,
+      initialScale: startScale,
       pins: saved.pins,
       highlights: saved.highlights,
+      skipPersist: opts.skipPersist,
     });
+    useTabsStore.getState().setTabParsing(tabId, true, 0);
 
-    await desktopAdapter.upsertPaper({
-      paperHash,
-      filePath,
-      fileName,
-      sampleId,
-      numPages: doc.numPages,
-      lastPage: startPage,
-      lastScrollTop: saved.record?.lastScrollTop ?? 0,
-      scale: saved.record?.scale ?? 1.25,
-      lastOpenedAt: Date.now(),
-      pinCount: saved.pins.length,
-    });
+    if (!opts.skipPersist) {
+      await desktopAdapter.upsertPaper({
+        paperHash,
+        filePath,
+        fileName,
+        sampleId,
+        numPages: doc.numPages,
+        lastPage: startPage,
+        lastScrollTop: startScrollTop,
+        scale: startScale,
+        lastOpenedAt: Date.now(),
+        pinCount: saved.pins.length,
+      });
+    }
 
     // Restore cropped thumbnails for persisted pins asynchronously
     void (async () => {
-      const currentTab = useTabsStore.getState().tabs.find((t) => t.id === tabId);
+      const currentTab = useTabsStore.getState().tabs.find((tab) => tab.id === tabId);
       if (!currentTab) return;
       for (const item of currentTab.pinnedItems) {
         if (signal.aborted) return;
@@ -114,7 +142,6 @@ async function loadIntoTab(
       }
     })();
 
-    useTabsStore.getState().setTabParsing(tabId, true, 0);
     const result = await parsePaper(
       doc,
       (pct) => {
@@ -129,7 +156,7 @@ async function loadIntoTab(
     if (signal.aborted) return;
     const msg =
       err instanceof Error && err.name === 'PasswordException'
-        ? '此 PDF 已加密，暂不支持打开。'
+        ? t('reader.encrypted')
         : err instanceof Error
           ? err.message
           : String(err);
@@ -141,14 +168,29 @@ async function loadIntoTab(
   }
 }
 
-export async function openPdfFromPath(filePath: string) {
+export interface OpenTabOptions {
+  activate?: boolean;
+  persist?: boolean;
+}
+
+export async function openPdfFromPath(
+  filePath: string,
+  opts?: OpenTabOptions,
+): Promise<string> {
   const existing = useTabsStore.getState().findTabBySource(filePath, null);
   if (existing) {
-    useTabsStore.getState().activateTab(existing.id);
-    return;
+    if (opts?.activate ?? true) {
+      useTabsStore.getState().activateTab(existing.id);
+    }
+    return existing.id;
   }
   const fileName = baseNameFromPath(filePath);
-  const tabId = useTabsStore.getState().createTab({ fileName, filePath });
+  const tabId = useTabsStore.getState().createTab({
+    fileName,
+    filePath,
+    activate: opts?.activate,
+    persist: opts?.persist,
+  });
   try {
     const buffer = await desktopAdapter.readPdfFile(filePath);
     await loadIntoTab(tabId, buffer, fileName, filePath, null);
@@ -157,9 +199,10 @@ export async function openPdfFromPath(filePath: string) {
       .getState()
       .setTabError(tabId, err instanceof Error ? err.message : String(err));
   }
+  return tabId;
 }
 
-export async function openPdfFromFile(file: File) {
+export async function openPdfFromFile(file: File): Promise<string> {
   const tabId = useTabsStore.getState().createTab({ fileName: file.name });
   try {
     const buffer = await file.arrayBuffer();
@@ -169,32 +212,115 @@ export async function openPdfFromFile(file: File) {
       .getState()
       .setTabError(tabId, err instanceof Error ? err.message : String(err));
   }
+  return tabId;
 }
 
-export async function openSamplePaper(sampleId: string) {
+export async function openSamplePaper(
+  sampleId: string,
+  opts?: OpenTabOptions,
+): Promise<string | undefined> {
   const sample = getSampleById(sampleId);
-  if (!sample) return;
+  if (!sample) return undefined;
   const existing = useTabsStore.getState().findTabBySource(null, sampleId);
   if (existing) {
-    useTabsStore.getState().activateTab(existing.id);
-    return;
+    if (opts?.activate ?? true) {
+      useTabsStore.getState().activateTab(existing.id);
+    }
+    return existing.id;
   }
-  const tabId = useTabsStore
-    .getState()
-    .createTab({ fileName: `${sample.title}.pdf`, sampleId });
-  await loadIntoTab(tabId, sample.url, `${sample.title}.pdf`, null, sampleId, sample.demoStartPage);
+  const tabId = useTabsStore.getState().createTab({
+    fileName: `${sample.title}.pdf`,
+    sampleId,
+    activate: opts?.activate,
+    persist: opts?.persist,
+  });
+  await loadIntoTab(tabId, sample.url, `${sample.title}.pdf`, null, sampleId, {
+    fallbackStartPage: sample.demoStartPage,
+  });
+  return tabId;
 }
 
-export async function openRemotePaperInput(rawInput: string) {
+export async function openRemotePaperInput(rawInput: string): Promise<string> {
   const parsed = normalizePaperUrlInput(rawInput);
-  if (!parsed) throw new Error('请输入有效的 arXiv 编号（如 1706.03762）或 HTTP(S) PDF 链接。');
+  if (!parsed) throw new Error(t('remote.invalid'));
   const tabId = useTabsStore.getState().createTab({ fileName: parsed.displayName });
   try {
-    const buffer = await desktopAdapter.fetchRemotePdf(parsed.pdfUrl);
-    await loadIntoTab(tabId, buffer, parsed.displayName, null, null);
+    const { buffer, cachedPath } = await desktopAdapter.fetchRemotePdfCached(parsed.pdfUrl);
+    await loadIntoTab(tabId, buffer, parsed.displayName, cachedPath ?? null, null);
   } catch (err) {
     useTabsStore
       .getState()
       .setTabError(tabId, err instanceof Error ? err.message : String(err));
   }
+  return tabId;
+}
+
+function resolveEvalPdfUrl(urlOrPath: string): string {
+  const trimmed = urlOrPath.trim();
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/@fs/') || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    return `/@fs/${trimmed.replace(/\\/g, '/')}`;
+  }
+  return `/${trimmed.replace(/^\.?\//, '')}`;
+}
+
+export interface EvalOpenOptions {
+  page?: number;
+  scale?: number;
+}
+
+/**
+ * DEV-only harness helper used by headless CDP proof verification (`?evalPdf=...`).
+ * Supports project-relative URLs, Vite `/@fs/...` paths, Windows absolute paths, and HTTP(S) URLs.
+ */
+export async function openEvalPdfFromPath(
+  urlOrPath: string,
+  options?: EvalOpenOptions,
+): Promise<string | null> {
+  if (!import.meta.env.DEV) return null;
+  const trimmed = urlOrPath.trim();
+  if (!trimmed) return null;
+
+  const fileName = baseNameFromPath(trimmed);
+  const forcePage =
+    typeof options?.page === 'number' && Number.isFinite(options.page) && options.page >= 1
+      ? Math.trunc(options.page)
+      : 1;
+  const forceScale =
+    typeof options?.scale === 'number' && Number.isFinite(options.scale) && options.scale > 0
+      ? options.scale
+      : undefined;
+
+  const tabId = useTabsStore.getState().createTab({
+    fileName,
+    filePath: null,
+    activate: true,
+    persist: false,
+  });
+
+  try {
+    let buffer: ArrayBuffer;
+    if (desktopAdapter.isDesktop() && /^[a-zA-Z]:[\\/]/.test(trimmed)) {
+      buffer = await desktopAdapter.readPdfFile(trimmed);
+    } else {
+      const url = resolveEvalPdfUrl(trimmed);
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} (${url})`);
+      }
+      buffer = await res.arrayBuffer();
+    }
+    await loadIntoTab(tabId, buffer, fileName, null, null, {
+      forcePage,
+      forceScale,
+      skipPersist: true,
+    });
+  } catch (err) {
+    useTabsStore
+      .getState()
+      .setTabError(tabId, err instanceof Error ? err.message : String(err));
+  }
+  return tabId;
 }
