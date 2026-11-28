@@ -1,4 +1,5 @@
 import { parseReferenceFields } from '../engine/referenceParser';
+import { desktopAdapter, type HttpGetJsonReply } from '../platform/desktopAdapter';
 import type { ReferenceEntry } from '../types/paper';
 
 export interface ScholarMetadata {
@@ -21,17 +22,36 @@ export function extractDoi(text: string): string | undefined {
   return doi?.toLowerCase();
 }
 
-function bibtex(ref: ReferenceEntry, fields: Pick<ScholarMetadata, 'title' | 'authors' | 'year' | 'venue' | 'doi'>) {
+function bibtex(
+  ref: ReferenceEntry,
+  fields: Pick<ScholarMetadata, 'title' | 'authors' | 'year' | 'venue' | 'doi'>,
+) {
   const key = ref.key.replace(/[^a-zA-Z0-9:_-]/g, '') || 'ref' + ref.index;
-  const values = { title: fields.title, author: fields.authors?.replace(/\s*(?:;|\s&\s)\s*/g, ' and '),
-    year: fields.year, journal: fields.venue, doi: fields.doi };
-  const lines = Object.entries(values).filter(([, value]) => value).map(([name, value]) => {
-    const escaped = value!.replace(/\s+/g, ' ').trim().replace(/[\\{}%&#_$]/g, ch =>
-      ch === '\\' ? '\\textbackslash{}' : '\\' + ch);
-    return '  ' + name + ' = {' + escaped + '}';
-  });
-  return '@' + (fields.venue || (fields.authors && fields.year) ? 'article' : 'misc') +
-    '{' + key + ',\n' + lines.join(',\n') + '\n}';
+  const values = {
+    title: fields.title,
+    author: fields.authors?.replace(/\s*(?:;|\s&\s)\s*/g, ' and '),
+    year: fields.year,
+    journal: fields.venue,
+    doi: fields.doi,
+  };
+  const lines = Object.entries(values)
+    .filter(([, value]) => value)
+    .map(([name, value]) => {
+      const escaped = value!
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[\\{}%&#_$]/g, (ch) => (ch === '\\' ? '\\textbackslash{}' : '\\' + ch));
+      return '  ' + name + ' = {' + escaped + '}';
+    });
+  return (
+    '@' +
+    (fields.venue || (fields.authors && fields.year) ? 'article' : 'misc') +
+    '{' +
+    key +
+    ',\n' +
+    lines.join(',\n') +
+    '\n}'
+  );
 }
 
 export function buildFallbackBibtex(ref: ReferenceEntry): string {
@@ -39,7 +59,8 @@ export function buildFallbackBibtex(ref: ReferenceEntry): string {
   return bibtex(ref, {
     title: ref.title || parsed.title || ref.rawText || '[' + ref.index + ']',
     authors: ref.authors || (parsed.authors !== parsed.title ? parsed.authors : undefined),
-    year: ref.year || parsed.year, doi: extractDoi(ref.rawText),
+    year: ref.year || parsed.year,
+    doi: extractDoi(ref.rawText),
   });
 }
 
@@ -48,12 +69,14 @@ function normalized(text: string) {
 }
 
 export function titleSimilarity(a: string, b: string): number {
-  const x = normalized(a), y = normalized(b);
+  const x = normalized(a);
+  const y = normalized(b);
   if (!x || !y) return 0;
   if (x === y) return 1;
-  const left = new Set(x.split(' ')), right = new Set(y.split(' '));
-  const shared = [...left].filter(word => right.has(word)).length;
-  return 2 * shared / (left.size + right.size);
+  const left = new Set(x.split(' '));
+  const right = new Set(y.split(' '));
+  const shared = [...left].filter((word) => right.has(word)).length;
+  return (2 * shared) / (left.size + right.size);
 }
 
 export function reconstructAbstract(index?: Record<string, number[]> | null): string | undefined {
@@ -68,21 +91,58 @@ export function reconstructAbstract(index?: Record<string, number[]> | null): st
 }
 
 const CACHE_KEY = 'refpin.scholar.cache.v1';
-const cache = new Map<string, ScholarMetadata>();
-let hydrated = false;
-function cacheKey(ref: ReferenceEntry) {
-  return extractDoi(ref.rawText) || [normalized(ref.title || ref.rawText), ref.year, normalized(ref.authors || '')].join('|');
+const MAX_CACHE_ENTRIES = 200;
+const TOTAL_DEADLINE_MS = 6500;
+const OPENALEX_TIMEOUT_MS = 3200;
+
+interface InFlightEntry {
+  promise: Promise<ScholarMetadata | null>;
+  controller: AbortController;
+  subscribers: number;
 }
+
+const cache = new Map<string, ScholarMetadata>();
+const inFlight = new Map<string, InFlightEntry>();
+let hydrated = false;
+
+function cacheKey(ref: ReferenceEntry) {
+  return (
+    extractDoi(ref.rawText) ||
+    [normalized(ref.title || ref.rawText), ref.year, normalized(ref.authors || '')].join('|')
+  );
+}
+
+export function clearScholarCache(): void {
+  cache.clear();
+  inFlight.clear();
+  hydrated = false;
+  try {
+    localStorage.removeItem(CACHE_KEY);
+  } catch {
+    // Storage is optional.
+  }
+}
+
 export function getCachedScholarMetadata(ref: ReferenceEntry): ScholarMetadata | undefined {
   if (!hydrated) {
     hydrated = true;
     try {
       const records = JSON.parse(localStorage.getItem(CACHE_KEY) || '[]');
-      for (const [key, record] of records.slice(-200)) {
-        if (typeof key === 'string' && typeof record?.title === 'string' && typeof record.bibtex === 'string' &&
-            ['openalex', 'crossref'].includes(record.source)) cache.set(key, record);
+      if (Array.isArray(records)) {
+        for (const [key, record] of records.slice(-MAX_CACHE_ENTRIES)) {
+          if (
+            typeof key === 'string' &&
+            typeof record?.title === 'string' &&
+            typeof record.bibtex === 'string' &&
+            ['openalex', 'crossref'].includes(record.source)
+          ) {
+            cache.set(key, record);
+          }
+        }
       }
-    } catch { /* Storage is optional. */ }
+    } catch {
+      /* Storage is optional. */
+    }
   }
   const hit = cache.get(cacheKey(ref));
   // Citation keys are paper-local even when metadata is shared across papers.
@@ -100,6 +160,11 @@ interface OpenAlexWork {
   cited_by_count?: number;
   doi?: string;
 }
+
+interface OpenAlexSearchResponse {
+  results?: OpenAlexWork[];
+}
+
 interface CrossrefWork {
   title?: string[];
   author?: { given?: string; family?: string; name?: string }[];
@@ -112,70 +177,227 @@ interface CrossrefWork {
   link?: { URL?: string; 'content-type'?: string; 'content-version'?: string }[];
   license?: { URL?: string; 'content-version'?: string; start?: { timestamp?: number } }[];
 }
+
+interface CrossrefResponse {
+  message?: CrossrefWork & { items?: CrossrefWork[] };
+}
+
 type Candidate = Omit<ScholarMetadata, 'source' | 'bibtex' | 'fetchedAt'>;
+
 function openAlex(work: OpenAlexWork): Candidate {
   return {
     title: work.title || work.display_name || '',
-    authors: work.authorships?.map(row => row.author?.display_name).filter(Boolean).join(' and '),
-    year: work.publication_year?.toString(), venue: work.primary_location?.source?.display_name,
-    openAccessPdfUrl: work.best_oa_location?.pdf_url, doi: extractDoi(work.doi || ''),
-    citedByCount: work.cited_by_count, abstractText: reconstructAbstract(work.abstract_inverted_index),
-  };
-}
-function crossref(work: CrossrefWork): Candidate {
-  // Crossref also lists subscription/TDM links. Only expose a PDF covered by an active open license.
-  const openLicenses = work.license?.filter(license =>
-    /^https?:\/\/creativecommons\.org\/(?:licenses|publicdomain)\//i.test(license.URL || '') &&
-    (license.start?.timestamp ?? 0) <= Date.now());
-  const openPdf = work.link?.find(link => link['content-type'] === 'application/pdf' &&
-    openLicenses?.some(license => license['content-version'] === 'unspecified' ||
-      license['content-version'] === link['content-version']));
-  return {
-    title: work.title?.[0] || '',
-    authors: work.author?.map(a => a.name || [a.given, a.family].filter(Boolean).join(' ')).filter(Boolean).join(' and '),
-    year: (work.published || work.issued)?.['date-parts']?.[0]?.[0]?.toString(),
-    venue: work['container-title']?.[0], citedByCount: work['is-referenced-by-count'], openAccessPdfUrl: openPdf?.URL,
-    doi: extractDoi(work.DOI || ''), abstractText: work.abstract?.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 16000),
+    authors: work.authorships
+      ?.map((row) => row.author?.display_name)
+      .filter(Boolean)
+      .join(' and '),
+    year: work.publication_year?.toString(),
+    venue: work.primary_location?.source?.display_name,
+    openAccessPdfUrl: work.best_oa_location?.pdf_url,
+    doi: extractDoi(work.doi || ''),
+    citedByCount: work.cited_by_count,
+    abstractText: reconstructAbstract(work.abstract_inverted_index),
   };
 }
 
-// Called only after the reader enables online enrichment. Reserve time for the fallback provider.
-export async function lookupScholarMetadata(ref: ReferenceEntry, signal?: AbortSignal): Promise<ScholarMetadata | null> {
-  const cached = getCachedScholarMetadata(ref);
-  if (cached) return cached;
+function crossref(work: CrossrefWork): Candidate {
+  // Crossref also lists subscription/TDM links. Only expose a PDF covered by an active open license.
+  const openLicenses = work.license?.filter(
+    (license) =>
+      /^https?:\/\/creativecommons\.org\/(?:licenses|publicdomain)\//i.test(license.URL || '') &&
+      (license.start?.timestamp ?? 0) <= Date.now(),
+  );
+  const openPdf = work.link?.find(
+    (link) =>
+      link['content-type'] === 'application/pdf' &&
+      openLicenses?.some(
+        (license) =>
+          license['content-version'] === 'unspecified' ||
+          license['content-version'] === link['content-version'],
+      ),
+  );
+  return {
+    title: work.title?.[0] || '',
+    authors: work.author
+      ?.map((a) => a.name || [a.given, a.family].filter(Boolean).join(' '))
+      .filter(Boolean)
+      .join(' and '),
+    year: (work.published || work.issued)?.['date-parts']?.[0]?.[0]?.toString(),
+    venue: work['container-title']?.[0],
+    citedByCount: work['is-referenced-by-count'],
+    openAccessPdfUrl: openPdf?.URL,
+    doi: extractDoi(work.DOI || ''),
+    abstractText: work.abstract
+      ?.replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 16000),
+  };
+}
+
+async function getJsonWithAbort<T>(
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<HttpGetJsonReply<T> | null> {
+  if (signal?.aborted) return null;
+  const request = desktopAdapter.getJson<T>(url, timeoutMs).catch(() => null);
+  if (!signal) return request;
+
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const reply = await Promise.race([request, abortPromise]);
+    return signal.aborted ? null : reply;
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function raceWithAbort<T>(
+  promise: Promise<T | null>,
+  signal?: AbortSignal,
+): Promise<T | null> {
+  if (signal?.aborted) return null;
+  if (!signal) return promise;
+
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const value = await Promise.race([promise, abortPromise]);
+    return signal.aborted ? null : value;
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function fetchScholarMetadata(
+  ref: ReferenceEntry,
+  key: string,
+  signal?: AbortSignal,
+): Promise<ScholarMetadata | null> {
   const doi = extractDoi(ref.rawText);
-  const title = (ref.title || ref.rawText).replace(/^\s*\[\d+\]\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  const title = (ref.title || ref.rawText)
+    .replace(/^\s*\[\d+\]\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 500);
   const matchTitle = ref.title || parseReferenceFields(ref.rawText).title || title;
   if (!doi && !title) return null;
-  const deadline = Date.now() + 6500;
+
+  const deadline = Date.now() + TOTAL_DEADLINE_MS;
   for (const source of ['openalex', 'crossref'] as const) {
     if (signal?.aborted || Date.now() >= deadline) return null;
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    signal?.addEventListener('abort', abort, { once: true });
-    const timeout = setTimeout(abort, Math.min(source === 'openalex' ? 3200 : 6500, deadline - Date.now()));
+    const remaining = Math.max(1, deadline - Date.now());
+    const timeoutMs = Math.min(
+      source === 'openalex' ? OPENALEX_TIMEOUT_MS : TOTAL_DEADLINE_MS,
+      remaining,
+    );
+
+    const api =
+      source === 'openalex' ? 'https://api.openalex.org/works' : 'https://api.crossref.org/works';
+    const path = doi
+      ? '/' +
+        (source === 'openalex' ? 'https://doi.org/' : '') +
+        doi.split('/').map(encodeURIComponent).join('/')
+      : '?' +
+        new URLSearchParams(
+          source === 'openalex'
+            ? { search: title, 'per-page': '3' }
+            : { 'query.bibliographic': title, rows: '3' },
+        ).toString();
+
+    const reply = await getJsonWithAbort<OpenAlexWork & OpenAlexSearchResponse & CrossrefResponse>(
+      api + path,
+      timeoutMs,
+      signal,
+    );
+    if (!reply || !reply.ok || !reply.data || signal?.aborted) continue;
+
+    const body = reply.data;
+    const candidates: Candidate[] =
+      source === 'openalex'
+        ? (doi ? [body as OpenAlexWork] : body.results || []).map(openAlex)
+        : (doi
+            ? body.message
+              ? [body.message]
+              : []
+            : body.message?.items || []
+          ).map(crossref);
+
+    const best = candidates
+      .filter(
+        (c) => c.title && (doi ? doi === c.doi : titleSimilarity(matchTitle, c.title) >= 0.78),
+      )
+      .sort((a, b) => titleSimilarity(matchTitle, b.title) - titleSimilarity(matchTitle, a.title))[0];
+
+    if (!best || signal?.aborted) continue;
+    if (!/^https:\/\//i.test(best.openAccessPdfUrl || '')) delete best.openAccessPdfUrl;
+
+    const result: ScholarMetadata = {
+      ...best,
+      source,
+      bibtex: bibtex(ref, best),
+      fetchedAt: Date.now(),
+    };
+    cache.set(key, result);
+    while (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
     try {
-      const api = source === 'openalex' ? 'https://api.openalex.org/works' : 'https://api.crossref.org/works';
-      const path = doi ? '/' + (source === 'openalex' ? 'https://doi.org/' : '') + doi.split('/').map(encodeURIComponent).join('/') :
-        '?' + new URLSearchParams(source === 'openalex' ? { search: title, 'per-page': '3' } :
-          { 'query.bibliographic': title, rows: '3' }).toString();
-      const response = await fetch(api + path, { signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
-      if (!response.ok) continue;
-      const body = await response.json();
-      const candidates: Candidate[] = source === 'openalex'
-        ? (doi ? [body] : body.results || []).map(openAlex)
-        : (doi ? [body.message] : body.message?.items || []).map(crossref);
-      const best = candidates.filter(c => c.title && (doi ? doi === c.doi : titleSimilarity(matchTitle, c.title) >= 0.78))
-        .sort((a, b) => titleSimilarity(matchTitle, b.title) - titleSimilarity(matchTitle, a.title))[0];
-      if (!best || controller.signal.aborted) continue;
-      if (!/^https:\/\//i.test(best.openAccessPdfUrl || '')) delete best.openAccessPdfUrl;
-      const result = { ...best, source, bibtex: bibtex(ref, best), fetchedAt: Date.now() };
-      cache.set(cacheKey(ref), result);
-      while (cache.size > 200) cache.delete(cache.keys().next().value!);
-      try { localStorage.setItem(CACHE_KEY, JSON.stringify([...cache])); } catch { /* Memory cache remains available. */ }
-      return result;
-    } catch { /* Offline, timed out, or provider unavailable. */ }
-    finally { clearTimeout(timeout); signal?.removeEventListener('abort', abort); }
+      localStorage.setItem(CACHE_KEY, JSON.stringify([...cache]));
+    } catch {
+      /* Memory cache remains available. */
+    }
+    return result;
   }
   return null;
+}
+
+// Called only after the reader enables online enrichment. Routes through desktopAdapter.getJson
+// to avoid CORS issues inside Tauri WebView2 while sharing in-flight and session cache entries.
+export async function lookupScholarMetadata(
+  ref: ReferenceEntry,
+  signal?: AbortSignal,
+): Promise<ScholarMetadata | null> {
+  if (signal?.aborted) return null;
+  const cached = getCachedScholarMetadata(ref);
+  if (cached) return cached;
+
+  const key = cacheKey(ref);
+  let entry = inFlight.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const promise = fetchScholarMetadata(ref, key, controller.signal).finally(() => {
+      if (inFlight.get(key) === entry) {
+        inFlight.delete(key);
+      }
+    });
+    entry = { promise, controller, subscribers: 0 };
+    inFlight.set(key, entry);
+  }
+
+  entry.subscribers += 1;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    entry!.subscribers -= 1;
+    if (entry!.subscribers <= 0) {
+      entry!.controller.abort();
+    }
+  };
+
+  signal?.addEventListener('abort', release, { once: true });
+  try {
+    const shared = await raceWithAbort(entry.promise, signal);
+    return shared ? { ...shared, bibtex: bibtex(ref, shared) } : null;
+  } finally {
+    signal?.removeEventListener('abort', release);
+    release();
+  }
 }
