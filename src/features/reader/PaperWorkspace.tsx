@@ -121,6 +121,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     assetsMap: tab.assetsMap,
     refRange: tab.refRange ?? undefined,
     docIsTwoCol: tab.docIsTwoCol,
+    zonesByPage: tab.zonesByPage,
     citationsByPage: tab.citationsByPage,
     glossaryMentionsByPage: tab.glossaryMentionsByPage,
     onMissingConfig: () => setTranslateSettingsOpen(true),
@@ -680,6 +681,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   }
 
   const indexDrawerProps = {
+    tabId: tab.id,
     assets: assetsList,
     outline: tab.outline,
     glossary: glossaryList,
@@ -731,6 +733,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   };
 
   const bilingualPaneProps = {
+    tabId: tab.id,
     currentPage: tab.currentPage,
     numPages: tab.numPages,
     width: bilingualWidth,
@@ -744,6 +747,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   };
 
   const pinDockProps = {
+    tabId: tab.id,
     currentPage: tab.currentPage,
     citations: tab.citationsByPage[tab.currentPage] ?? [],
     assetsMap: tab.assetsMap,
@@ -776,6 +780,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   };
 
   const peekCardProps = {
+    tabId: tab.id,
     trigger: hoverTrigger,
     assetsMap: tab.assetsMap,
     referencesMap: tab.referencesMap,
