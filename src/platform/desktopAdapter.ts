@@ -1,9 +1,11 @@
 import type { Highlight, PersistedPinnedItem, PinnedItem } from '../types/paper';
 import type {
   ArchiveBackupPayload,
+  ArchiveBackupTranslation,
   HttpRequestOptions,
   RecentPaperRecord,
   RemotePdfPayload,
+  SseChunkPayload,
 } from '../domain/desktop';
 
 export interface HttpJsonReply {
@@ -31,13 +33,39 @@ declare global {
   }
 }
 
+export const SSE_CHUNK_EVENT = 'refpin://sse-chunk';
+
+const CACHED_PDF_FRAME_MAGIC = [0x52, 0x50, 0x46, 0x43] as const; // "RPFC"
+const FALLBACK_PREFIX = 'refpin.desktop.fallback.';
+const TR_INDEX_KEY = 'tr_index';
+const inFlightControllers = new Map<string, AbortController>();
+let nextRequestSeq = 0;
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 }
 
-async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+async function tauriInvoke<T>(
+  cmd: string,
+  args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
+  options?: { headers: HeadersInit },
+): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(cmd, args);
+  return invoke<T>(cmd, args, options);
+}
+
+function createRequestId(): string {
+  nextRequestSeq += 1;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${nextRequestSeq}`;
+}
+
+function createAbortError(): Error {
+  const err = new Error('Request aborted');
+  err.name = 'AbortError';
+  return err;
 }
 
 export function stripPinForStorage(item: PinnedItem): PersistedPinnedItem {
@@ -71,10 +99,10 @@ export function stripPinForStorage(item: PinnedItem): PersistedPinnedItem {
   };
 }
 
-const FALLBACK_PREFIX = 'refpin.desktop.fallback.';
-const inFlightControllers = new Map<string, AbortController>();
-
-function normalizeHttpOptions(optsOrTimeout?: number | HttpRequestOptions): {
+function normalizeHttpOptions(
+  optsOrTimeout?: number | HttpRequestOptions,
+  defaultTimeoutMs = 30_000,
+): {
   timeoutMs: number;
   requestId?: string;
   signal?: AbortSignal;
@@ -83,7 +111,7 @@ function normalizeHttpOptions(optsOrTimeout?: number | HttpRequestOptions): {
     return { timeoutMs: optsOrTimeout };
   }
   return {
-    timeoutMs: optsOrTimeout?.timeoutMs ?? 30_000,
+    timeoutMs: optsOrTimeout?.timeoutMs ?? defaultTimeoutMs,
     requestId: optsOrTimeout?.requestId,
     signal: optsOrTimeout?.signal,
   };
@@ -101,6 +129,8 @@ function createLinkedController(opts: {
     else opts.signal.addEventListener('abort', onAbort, { once: true });
   }
   if (opts.requestId) {
+    const prev = inFlightControllers.get(opts.requestId);
+    if (prev) prev.abort();
     inFlightControllers.set(opts.requestId, controller);
   }
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
@@ -112,6 +142,115 @@ function createLinkedController(opts: {
     }
   };
   return { controller, cleanup };
+}
+
+function parseJsonSafe<T>(body: string): T | null {
+  if (!body) return null;
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function unpackCachedRemotePdf(raw: unknown): RemotePdfPayload {
+  if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
+    const bytes =
+      raw instanceof ArrayBuffer
+        ? new Uint8Array(raw)
+        : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (
+      bytes.byteLength >= 8 &&
+      bytes[0] === CACHED_PDF_FRAME_MAGIC[0] &&
+      bytes[1] === CACHED_PDF_FRAME_MAGIC[1] &&
+      bytes[2] === CACHED_PDF_FRAME_MAGIC[2] &&
+      bytes[3] === CACHED_PDF_FRAME_MAGIC[3]
+    ) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const pathLen = view.getUint32(4, false);
+      const payloadOffset = 8 + pathLen;
+      if (payloadOffset <= bytes.byteLength) {
+        const pathBytes = bytes.subarray(8, payloadOffset);
+        const cachedPath = new TextDecoder().decode(pathBytes) || null;
+        const pdfCopy = new Uint8Array(bytes.byteLength - payloadOffset);
+        pdfCopy.set(bytes.subarray(payloadOffset));
+        return { buffer: pdfCopy.buffer, cachedPath };
+      }
+    }
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    return { buffer: copy.buffer, cachedPath: null };
+  }
+
+  if (raw && typeof raw === 'object') {
+    const obj = raw as {
+      cachedPath?: string | null;
+      buffer?: ArrayBuffer | Uint8Array;
+      bytes?: number[] | Uint8Array;
+    };
+    const cachedPath = typeof obj.cachedPath === 'string' && obj.cachedPath ? obj.cachedPath : null;
+    if (obj.buffer instanceof ArrayBuffer) {
+      return { buffer: obj.buffer, cachedPath };
+    }
+    if (obj.buffer instanceof Uint8Array) {
+      const copy = new Uint8Array(obj.buffer.byteLength);
+      copy.set(obj.buffer);
+      return { buffer: copy.buffer, cachedPath };
+    }
+    if (obj.bytes instanceof Uint8Array) {
+      const copy = new Uint8Array(obj.bytes.byteLength);
+      copy.set(obj.bytes);
+      return { buffer: copy.buffer, cachedPath };
+    }
+    if (Array.isArray(obj.bytes)) {
+      return { buffer: Uint8Array.from(obj.bytes).buffer, cachedPath };
+    }
+  }
+
+  throw new Error('Unexpected payload returned by fetch_remote_pdf_cached.');
+}
+
+function parseWebSseLine(rawLine: string): { done?: boolean; delta?: string } {
+  const line = rawLine.trim();
+  if (!line || line.startsWith(':') || line.startsWith('event:') || line.startsWith('id:') || line.startsWith('retry:')) {
+    return {};
+  }
+
+  const extractJsonDelta = (payload: string, fallbackPlainText: boolean): { done?: boolean; delta?: string } => {
+    try {
+      const parsed = JSON.parse(payload) as {
+        choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+        message?: { content?: string };
+        response?: string;
+        delta?: { text?: string };
+        done?: boolean;
+      };
+      const delta =
+        parsed.choices?.[0]?.delta?.content ??
+        parsed.choices?.[0]?.message?.content ??
+        parsed.message?.content ??
+        parsed.response ??
+        parsed.delta?.text;
+      if (delta) return { delta };
+      if (parsed.done === true) return { done: true };
+      return {};
+    } catch {
+      return fallbackPlainText ? { delta: payload } : {};
+    }
+  };
+
+  if (line.startsWith('data:')) {
+    const payload = line.slice(5).trim();
+    if (!payload) return {};
+    if (payload === '[DONE]') return { done: true };
+    return extractJsonDelta(payload, true);
+  }
+
+  if (line.startsWith('{')) {
+    return extractJsonDelta(line, false);
+  }
+
+  return {};
 }
 
 function readLocal<T>(key: string, fallback: T): T {
@@ -130,6 +269,27 @@ function writeLocal(key: string, value: unknown): void {
     window.localStorage.setItem(FALLBACK_PREFIX + key, JSON.stringify(value));
   } catch {
     // Ignore quota errors in browser fallback mode
+  }
+}
+
+interface TrIndexMeta {
+  paperHash: string;
+  providerKey: string;
+  model: string;
+  targetLang: string;
+}
+
+function mimeTypeForExportExt(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case 'zip':
+      return 'application/zip';
+    case 'json':
+      return 'application/json;charset=utf-8';
+    case 'txt':
+    case 'bib':
+      return 'text/plain;charset=utf-8';
+    default:
+      return 'text/markdown;charset=utf-8';
   }
 }
 
@@ -180,6 +340,10 @@ export const desktopAdapter = {
   },
 
   async fetchRemotePdfCached(url: string): Promise<RemotePdfPayload> {
+    if (isTauriRuntime()) {
+      const raw = await tauriInvoke<unknown>('fetch_remote_pdf_cached', { url });
+      return unpackCachedRemotePdf(raw);
+    }
     const buffer = await this.fetchRemotePdf(url);
     return { buffer, cachedPath: null };
   },
@@ -192,13 +356,20 @@ export const desktopAdapter = {
         filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
       });
       if (!path) return false;
-      await tauriInvoke<void>('write_export_file', { path, bytes: Array.from(data) });
+      const payload =
+        data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : data.slice();
+      await tauriInvoke<void>('write_export_file', payload, {
+        headers: {
+          'x-export-path': encodeURIComponent(path),
+          'x-export-path-encoding': 'uri',
+        },
+      });
       return true;
     }
     const copy = new Uint8Array(data.byteLength);
     copy.set(data);
     const blob = new Blob([copy.buffer], {
-      type: ext === 'zip' ? 'application/zip' : 'text/markdown;charset=utf-8',
+      type: mimeTypeForExportExt(ext),
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -220,15 +391,34 @@ export const desktopAdapter = {
     body: unknown,
     optsOrTimeout: number | HttpRequestOptions = 30_000,
   ): Promise<HttpJsonReply> {
-    const opts = normalizeHttpOptions(optsOrTimeout);
+    const opts = normalizeHttpOptions(optsOrTimeout, 30_000);
+    if (opts.signal?.aborted) {
+      throw createAbortError();
+    }
     const serialized = JSON.stringify(body);
     if (isTauriRuntime()) {
-      return tauriInvoke<HttpJsonReply>('http_post_json', {
-        url,
-        headers,
-        body: serialized,
-        timeoutMs: opts.timeoutMs,
-      });
+      const requestId = opts.requestId ?? (opts.signal ? createRequestId() : undefined);
+      const onAbort = () => {
+        if (requestId) {
+          void this.cancelRequest(requestId).catch(() => {});
+        }
+      };
+      if (opts.signal) {
+        opts.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      try {
+        return await tauriInvoke<HttpJsonReply>('http_post_json', {
+          url,
+          headers,
+          body: serialized,
+          timeoutMs: opts.timeoutMs,
+          ...(requestId ? { requestId } : {}),
+        });
+      } finally {
+        if (opts.signal) {
+          opts.signal.removeEventListener('abort', onAbort);
+        }
+      }
     }
     const { controller, cleanup } = createLinkedController(opts);
     try {
@@ -251,8 +441,70 @@ export const desktopAdapter = {
     onChunk: (delta: string) => void,
     opts?: HttpRequestOptions,
   ): Promise<void> {
-    const resolved = normalizeHttpOptions(opts);
+    const resolved = normalizeHttpOptions(opts, 60_000);
+    if (resolved.signal?.aborted) {
+      throw createAbortError();
+    }
     const serialized = JSON.stringify(body);
+
+    if (isTauriRuntime()) {
+      const requestId = resolved.requestId ?? createRequestId();
+      const { listen } = await import('@tauri-apps/api/event');
+      let streamError: string | null = null;
+      let aborted = false;
+
+      const unlisten = await listen<SseChunkPayload>(SSE_CHUNK_EVENT, (event) => {
+        const payload = event.payload;
+        if (!payload || payload.requestId !== requestId) return;
+        if (payload.chunk) {
+          onChunk(payload.chunk);
+        }
+        if (payload.error) {
+          streamError = payload.error;
+        }
+      });
+
+      const onAbort = () => {
+        aborted = true;
+        void this.cancelRequest(requestId).catch(() => {});
+      };
+
+      if (resolved.signal) {
+        if (resolved.signal.aborted) {
+          unlisten();
+          throw createAbortError();
+        }
+        resolved.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      try {
+        await tauriInvoke<void>('http_post_sse', {
+          url,
+          headers,
+          body: serialized,
+          timeoutMs: resolved.timeoutMs,
+          requestId,
+        });
+        if (aborted) {
+          throw createAbortError();
+        }
+        if (streamError) {
+          throw new Error(streamError);
+        }
+      } catch (err) {
+        if (aborted) {
+          throw createAbortError();
+        }
+        throw err;
+      } finally {
+        if (resolved.signal) {
+          resolved.signal.removeEventListener('abort', onAbort);
+        }
+        unlisten();
+      }
+      return;
+    }
+
     const { controller, cleanup } = createLinkedController(resolved);
     try {
       const res = await fetch(url, {
@@ -271,7 +523,10 @@ export const desktopAdapter = {
       const reader = res.body?.getReader();
       if (!reader) {
         const text = await res.text();
-        if (text) onChunk(text);
+        if (text) {
+          const parsed = parseWebSseLine(text);
+          onChunk(parsed.delta ?? text);
+        }
         return;
       }
       const decoder = new TextDecoder();
@@ -282,26 +537,24 @@ export const desktopAdapter = {
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
+        let finished = false;
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(payload) as {
-              choices?: Array<{ delta?: { content?: string } }>;
-              message?: { content?: string };
-              response?: string;
-            };
-            const delta =
-              parsed.choices?.[0]?.delta?.content ??
-              parsed.message?.content ??
-              parsed.response;
-            if (delta) onChunk(delta);
-          } catch {
-            onChunk(payload);
+          const action = parseWebSseLine(rawLine);
+          if (action.delta) onChunk(action.delta);
+          if (action.done) {
+            finished = true;
+            break;
           }
         }
+        if (finished) {
+          buffer = '';
+          break;
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const action = parseWebSseLine(buffer);
+        if (action.delta) onChunk(action.delta);
       }
     } finally {
       cleanup();
@@ -314,9 +567,21 @@ export const desktopAdapter = {
       ctrl.abort();
       inFlightControllers.delete(requestId);
     }
+    if (isTauriRuntime()) {
+      await tauriInvoke<boolean | void>('cancel_http_request', { requestId });
+    }
   },
 
   async getJson<T = unknown>(url: string, timeoutMs = 5_000): Promise<HttpGetJsonReply<T>> {
+    if (isTauriRuntime()) {
+      const reply = await tauriInvoke<HttpJsonReply>('http_get_json', { url, timeoutMs });
+      return {
+        status: reply.status,
+        ok: reply.ok,
+        data: parseJsonSafe<T>(reply.body),
+        body: reply.body,
+      };
+    }
     const { controller, cleanup } = createLinkedController({ timeoutMs });
     try {
       const res = await fetch(url, {
@@ -325,15 +590,7 @@ export const desktopAdapter = {
         signal: controller.signal,
       });
       const body = await res.text();
-      let data: T | null = null;
-      if (body) {
-        try {
-          data = JSON.parse(body) as T;
-        } catch {
-          data = null;
-        }
-      }
-      return { status: res.status, ok: res.ok, data, body };
+      return { status: res.status, ok: res.ok, data: parseJsonSafe<T>(body), body };
     } finally {
       cleanup();
     }
@@ -368,6 +625,15 @@ export const desktopAdapter = {
       (r) => r.paperHash !== paperHash,
     );
     writeLocal('recent', rows);
+    await this.clearTranslations(paperHash);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(`${FALLBACK_PREFIX}pins.${paperHash}`);
+        window.localStorage.removeItem(`${FALLBACK_PREFIX}highlights.${paperHash}`);
+      } catch {
+        // Ignore storage errors
+      }
+    }
   },
 
   async loadPaperState(paperHash: string): Promise<LoadedPaperState> {
@@ -471,17 +737,17 @@ export const desktopAdapter = {
     const prev = readLocal<Record<string, string>>(key, {});
     for (const e of entries) prev[e.blockHash] = e.translatedText;
     writeLocal(key, prev);
+
+    const index = readLocal<Record<string, TrIndexMeta>>(TR_INDEX_KEY, {});
+    index[key] = { paperHash, providerKey, model, targetLang };
+    writeLocal(TR_INDEX_KEY, index);
   },
 
   async getKv<T>(key: string): Promise<T | null> {
     if (isTauriRuntime()) {
       const raw = await tauriInvoke<string | null>('db_get_kv', { key });
       if (!raw) return null;
-      try {
-        return JSON.parse(raw) as T;
-      } catch {
-        return null;
-      }
+      return parseJsonSafe<T>(raw);
     }
     return readLocal<T | null>(`kv.${key}`, null);
   },
@@ -495,6 +761,10 @@ export const desktopAdapter = {
   },
 
   async clearTranslations(paperHash?: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('db_clear_translations', { paperHash: paperHash ?? null });
+      return;
+    }
     if (typeof window === 'undefined') return;
     try {
       const prefix = `${FALLBACK_PREFIX}tr.${paperHash ? `${paperHash}.` : ''}`;
@@ -504,26 +774,63 @@ export const desktopAdapter = {
         if (key && key.startsWith(prefix)) toRemove.push(key);
       }
       for (const key of toRemove) window.localStorage.removeItem(key);
+
+      const index = readLocal<Record<string, TrIndexMeta>>(TR_INDEX_KEY, {});
+      let changed = false;
+      for (const [k, meta] of Object.entries(index)) {
+        if (!paperHash || meta.paperHash === paperHash) {
+          delete index[k];
+          changed = true;
+        }
+      }
+      if (changed) writeLocal(TR_INDEX_KEY, index);
     } catch {
       // Ignore storage errors in browser fallback mode
     }
   },
 
   async getExplanation(cacheKey: string): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string | null>('db_get_explanation', { cacheKey });
+    }
     return readLocal<string | null>(`exp.${cacheKey}`, null);
   },
 
-  async putExplanation(cacheKey: string, _paperHash: string, markdown: string): Promise<void> {
+  async putExplanation(cacheKey: string, paperHash: string, markdown: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('db_put_explanation', { cacheKey, paperHash, markdown });
+      return;
+    }
     writeLocal(`exp.${cacheKey}`, markdown);
   },
 
   async exportArchive(includeApiKey = false): Promise<string> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string>('db_export_archive', { includeApiKey });
+    }
     const recent = readLocal<RecentPaperRecord[]>('recent', []);
     const papers = recent.map((record) => ({
       record,
       pins: readLocal<PersistedPinnedItem[]>(`pins.${record.paperHash}`, []),
       highlights: readLocal<Highlight[]>(`highlights.${record.paperHash}`, []),
     }));
+
+    const translations: ArchiveBackupTranslation[] = [];
+    const index = readLocal<Record<string, TrIndexMeta>>(TR_INDEX_KEY, {});
+    for (const [storageKey, meta] of Object.entries(index)) {
+      const map = readLocal<Record<string, string>>(storageKey, {});
+      for (const [blockHash, translatedText] of Object.entries(map)) {
+        translations.push({
+          paperHash: meta.paperHash,
+          providerKey: meta.providerKey,
+          model: meta.model,
+          targetLang: meta.targetLang,
+          blockHash,
+          translatedText,
+        });
+      }
+    }
+
     const rawPrefs = readLocal<ArchiveBackupPayload['preferences'] | null>('kv.preferences.v1', null);
     const preferences = rawPrefs
       ? {
@@ -541,6 +848,7 @@ export const desktopAdapter = {
       exportedAt: Date.now(),
       app: 'refpin-desktop',
       papers,
+      ...(translations.length > 0 ? { translations } : {}),
       preferences,
     };
     return JSON.stringify(payload, null, 2);
@@ -549,6 +857,12 @@ export const desktopAdapter = {
   async importArchive(
     json: string,
   ): Promise<{ papersImported: number; translationsImported: number }> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<{ papersImported: number; translationsImported: number }>(
+        'db_import_archive',
+        { json },
+      );
+    }
     const parsed = JSON.parse(json) as Partial<ArchiveBackupPayload>;
     if (parsed.version !== 1 || !Array.isArray(parsed.papers)) {
       throw new Error('Invalid archive backup format.');
@@ -583,6 +897,28 @@ export const desktopAdapter = {
         translationsImported += 1;
       }
     }
+
+    if (parsed.preferences && typeof parsed.preferences === 'object') {
+      const existingPrefs = readLocal<ArchiveBackupPayload['preferences'] | null>(
+        'kv.preferences.v1',
+        null,
+      );
+      const localKey = existingPrefs?.translateProfile?.apiKey?.trim() ?? '';
+      const incomingKey = parsed.preferences.translateProfile?.apiKey?.trim() ?? '';
+      const nextPrefs = {
+        ...parsed.preferences,
+        ...(parsed.preferences.translateProfile
+          ? {
+              translateProfile: {
+                ...parsed.preferences.translateProfile,
+                apiKey: incomingKey || localKey,
+              },
+            }
+          : {}),
+      };
+      writeLocal('kv.preferences.v1', nextPrefs);
+    }
+
     return { papersImported, translationsImported };
   },
 };

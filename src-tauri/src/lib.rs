@@ -1,8 +1,10 @@
 mod commands;
 mod db;
+mod http;
 
-use commands::{HttpClient, LaunchFiles};
+use commands::LaunchFiles;
 use db::Database;
+use http::{HttpClient, RequestRegistry};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
@@ -21,11 +23,7 @@ fn extract_pdf_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_files = extract_pdf_args(std::env::args());
-
-    let http_client = reqwest::Client::builder()
-        .user_agent("RefPin-Desktop/0.1")
-        .build()
-        .expect("build reqwest client");
+    let http_client = HttpClient::new().expect("build reqwest client");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -40,7 +38,8 @@ pub fn run() {
             }
         }))
         .manage(LaunchFiles(Mutex::new(initial_files)))
-        .manage(HttpClient(http_client))
+        .manage(http_client)
+        .manage(RequestRegistry::default())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -56,7 +55,11 @@ pub fn run() {
             commands::read_pdf_file,
             commands::write_export_file,
             commands::fetch_remote_pdf,
-            commands::http_post_json,
+            commands::fetch_remote_pdf_cached,
+            http::http_post_json,
+            http::http_post_sse,
+            http::http_get_json,
+            http::cancel_http_request,
             commands::db_list_recent_papers,
             commands::db_upsert_paper,
             commands::db_delete_paper,
@@ -65,6 +68,11 @@ pub fn run() {
             commands::db_save_highlights,
             commands::db_get_translations,
             commands::db_put_translations,
+            commands::db_clear_translations,
+            commands::db_get_explanation,
+            commands::db_put_explanation,
+            commands::db_export_archive,
+            commands::db_import_archive,
             commands::db_get_kv,
             commands::db_set_kv,
         ])
