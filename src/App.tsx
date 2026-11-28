@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from './i18n';
-import type { RecentPaperRecord } from './domain/desktop';
+import {
+  DEFAULT_TRANSLATE_PROFILE,
+  TRANSLATE_PRESETS,
+  type RecentPaperRecord,
+  type Theme,
+  type TranslateTargetLang,
+  type TranslateViewMode,
+} from './domain/desktop';
 import { desktopAdapter } from './platform/desktopAdapter';
+import { useLayoutStore } from './state/layoutStore';
 import { usePreferencesStore } from './state/preferencesStore';
 import { useOverlayStore } from './state/overlayStore';
 import { loadSavedSessionTabs, useTabsStore } from './state/tabsStore';
 import {
   abortTabJob,
+  openEvalPdfFromPath,
   openPdfFromFile,
   openPdfFromPath,
   openRemotePaperInput,
@@ -14,12 +23,116 @@ import {
 } from './services/paperSession';
 import { TabBar } from './features/tabs/TabBar';
 import { LandingView } from './features/reader/LandingView';
-import { PaperWorkspace } from './features/reader/PaperWorkspace';
+import { PaperWorkspace, type EvalTargetConfig } from './features/reader/PaperWorkspace';
 import { TranslateSettingsDialog } from './features/translation/TranslateSettingsDialog';
+import { ExplainPopover } from './features/explain/ExplainPopover';
+import { FigureLightboxDialog } from './features/pinboard/FigureLightboxDialog';
+import { BackupDialog } from './features/overlays/BackupDialog';
+import { ShortcutsDialog } from './features/overlays/ShortcutsDialog';
 import { ToastViewport } from './ui/ToastViewport';
 
+export interface RefPinEvalReadyState {
+  ready: true;
+  ok: boolean;
+  tabId: string;
+  paperHash: string | null;
+  fileName: string;
+  page: number;
+  numPages: number;
+  mode: TranslateViewMode;
+  theme: Theme;
+  keepFigureColor: boolean;
+  evalStress: number;
+  translatedBlocks: number;
+  donePages: number;
+  error: string | null;
+}
+
+declare global {
+  interface Window {
+    __REFPIN_EVAL_READY__?: false | RefPinEvalReadyState;
+  }
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  );
+}
+
+interface ParsedEvalQuery {
+  evalPdf: string;
+  mode: TranslateViewMode;
+  theme?: Theme;
+  keepFigureColor?: boolean;
+  page: number;
+  scale?: number;
+  evalStress: number;
+  targetLang: TranslateTargetLang;
+  dockOpen: boolean;
+}
+
+function parseDevEvalQuery(): ParsedEvalQuery | null {
+  if (!import.meta.env.DEV || typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const evalPdf = params.get('evalPdf')?.trim();
+  if (!evalPdf) return null;
+
+  const rawMode = params.get('mode');
+  const mode: TranslateViewMode =
+    rawMode === 'off' || rawMode === 'overlay' || rawMode === 'split' ? rawMode : 'overlay';
+
+  const rawTheme = params.get('theme');
+  const theme: Theme | undefined =
+    rawTheme === 'light' || rawTheme === 'sepia' || rawTheme === 'dark' ? rawTheme : undefined;
+
+  const rawKeepColor = params.get('keepFigureColor');
+  const keepFigureColor =
+    rawKeepColor === 'false' || rawKeepColor === '0'
+      ? false
+      : rawKeepColor === 'true' || rawKeepColor === '1'
+        ? true
+        : undefined;
+
+  const parsedPage = Number(params.get('page'));
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.trunc(parsedPage) : 1;
+
+  const rawScale = params.get('scale');
+  const parsedScale = rawScale ? Number(rawScale) : NaN;
+  const scale = Number.isFinite(parsedScale) && parsedScale >= 0.5 && parsedScale <= 3 ? parsedScale : undefined;
+
+  const rawStress = params.get('evalStress') ?? params.get('stressFactor') ?? params.get('stress');
+  const parsedStress = rawStress ? Number(rawStress) : NaN;
+  const evalStress =
+    Number.isFinite(parsedStress) && parsedStress >= 0.5 && parsedStress <= 2.5
+      ? parsedStress
+      : (DEFAULT_TRANSLATE_PROFILE.stressFactor ?? 1.08);
+
+  const rawLang = params.get('targetLang');
+  const targetLang: TranslateTargetLang = rawLang === 'en' ? 'en' : 'zh-CN';
+
+  const dockOpen = params.get('dock') === 'open';
+
+  return {
+    evalPdf,
+    mode,
+    theme,
+    keepFigureColor,
+    page,
+    scale,
+    evalStress,
+    targetLang,
+    dockOpen,
+  };
+}
+
 export default function App() {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const tabs = useTabsStore((s) => s.tabs);
   const activeTabId = useTabsStore((s) => s.activeTabId);
   const closeTab = useTabsStore((s) => s.closeTab);
@@ -27,15 +140,24 @@ export default function App() {
 
   const translateSettingsOpen = useOverlayStore((s) => s.translateSettingsOpen);
   const setTranslateSettingsOpen = useOverlayStore((s) => s.setTranslateSettingsOpen);
+  const backupOpen = useOverlayStore((s) => s.backupOpen);
+  const setBackupOpen = useOverlayStore((s) => s.setBackupOpen);
+  const shortcutsOpen = useOverlayStore((s) => s.shortcutsOpen);
+  const setShortcutsOpen = useOverlayStore((s) => s.setShortcutsOpen);
+  const lightboxItem = useOverlayStore((s) => s.lightboxItem);
+  const setLightboxItem = useOverlayStore((s) => s.setLightboxItem);
+  const explainRequest = useOverlayStore((s) => s.explainRequest);
+  const setExplainRequest = useOverlayStore((s) => s.setExplainRequest);
   const showToast = useOverlayStore((s) => s.showToast);
 
   const [recent, setRecent] = useState<RecentPaperRecord[]>([]);
+  const [evalTarget, setEvalTarget] = useState<EvalTargetConfig | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     document.documentElement.lang = locale;
-    document.title = activeTab ? `${activeTab.fileName} — RefPin` : 'RefPin · 浮页';
-  }, [locale, activeTab]);
+    document.title = activeTab ? `${activeTab.fileName} — ${t('brand.name')}` : t('brand.name');
+  }, [locale, t, activeTab]);
 
   const refreshRecent = useCallback(async () => {
     try {
@@ -45,7 +167,7 @@ export default function App() {
     }
   }, []);
 
-  // Hydrate preferences, open CLI launch files, or restore previous session tabs
+  // Hydrate preferences, handle DEV ?evalPdf harness, CLI launch files, or restore previous session tabs + activeIndex
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -53,6 +175,60 @@ export default function App() {
     void (async () => {
       await usePreferencesStore.getState().hydrate();
       await refreshRecent();
+      if (!active) return;
+
+      const evalQuery = parseDevEvalQuery();
+      if (evalQuery) {
+        window.__REFPIN_EVAL_READY__ = false;
+        const prefs = usePreferencesStore.getState();
+        if (evalQuery.theme) prefs.setTheme(evalQuery.theme);
+        if (evalQuery.keepFigureColor !== undefined) {
+          prefs.setKeepFigureColor(evalQuery.keepFigureColor);
+        }
+        const evalPreset =
+          TRANSLATE_PRESETS.find((preset) => preset.providerKind === 'deterministic_eval') ?? {
+            providerKind: 'deterministic_eval' as const,
+            apiBaseUrl: 'http://127.0.0.1/eval',
+            model: 'deterministic-eval-v1',
+          };
+        prefs.setTranslateProfile({
+          ...prefs.translateProfile,
+          providerKind: 'deterministic_eval',
+          apiBaseUrl: evalPreset.apiBaseUrl,
+          apiKey: '',
+          model: evalPreset.model,
+          targetLang: evalQuery.targetLang,
+          stressFactor: evalQuery.evalStress,
+        });
+        prefs.setTranslateViewMode(evalQuery.mode);
+        if (!evalQuery.dockOpen) {
+          useLayoutStore.getState().setDockCollapsed(true);
+        }
+
+        const evalPromise = openEvalPdfFromPath(evalQuery.evalPdf, {
+          page: evalQuery.page,
+          scale: evalQuery.scale,
+        });
+        const createdTabId = useTabsStore.getState().activeTabId;
+        if (createdTabId && active) {
+          setEvalTarget({
+            tabId: createdTabId,
+            page: evalQuery.page,
+            mode: evalQuery.mode,
+            evalStress: evalQuery.evalStress,
+          });
+        }
+        const resolvedTabId = await evalPromise;
+        if (resolvedTabId && resolvedTabId !== createdTabId && active) {
+          setEvalTarget({
+            tabId: resolvedTabId,
+            page: evalQuery.page,
+            mode: evalQuery.mode,
+            evalStress: evalQuery.evalStress,
+          });
+        }
+        return;
+      }
 
       const launchFiles = await desktopAdapter.getLaunchFiles();
       if (!active) return;
@@ -62,11 +238,32 @@ export default function App() {
       } else {
         const session = await loadSavedSessionTabs();
         if (!active) return;
-        for (const desc of session.tabs) {
-          if (desc.filePath && desktopAdapter.isDesktop()) {
-            void openPdfFromPath(desc.filePath);
-          } else if (desc.sampleId) {
-            void openSamplePaper(desc.sampleId);
+        if (session.tabs.length > 0) {
+          const isDesktop = desktopAdapter.isDesktop();
+          const restoredIds: Array<string | null> = [];
+
+          for (const desc of session.tabs) {
+            if (desc.filePath && isDesktop) {
+              void openPdfFromPath(desc.filePath, { activate: false, persist: false });
+              const found = useTabsStore.getState().findTabBySource(desc.filePath, null);
+              restoredIds.push(found?.id ?? null);
+            } else if (desc.sampleId) {
+              void openSamplePaper(desc.sampleId, { activate: false, persist: false });
+              const found = useTabsStore.getState().findTabBySource(null, desc.sampleId);
+              restoredIds.push(found?.id ?? null);
+            } else {
+              restoredIds.push(null);
+            }
+          }
+
+          const firstValidId = restoredIds.find((id): id is string => id !== null) ?? null;
+          if (session.activeIndex === -1) {
+            useTabsStore.getState().activateTab(null);
+          } else {
+            const targetId = restoredIds[session.activeIndex] ?? firstValidId;
+            if (targetId) {
+              useTabsStore.getState().activateTab(targetId);
+            }
           }
         }
       }
@@ -98,18 +295,58 @@ export default function App() {
     }
   }, []);
 
-  // Global desktop window shortcuts: Ctrl+O open PDF, Ctrl+W close current tab
+  // Global desktop window shortcuts: Ctrl+O open PDF, Ctrl+W close active tab, Ctrl+K command palette, ? shortcuts
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
-      const key = event.key.toLowerCase();
-      if (key === 'o') {
+      if (event.defaultPrevented) return;
+
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        const key = event.key.toLowerCase();
+        if (!event.shiftKey && key === 'o') {
+          event.preventDefault();
+          void handleOpenLocalPicker();
+          return;
+        }
+        if (!event.shiftKey && key === 'w' && activeTabId) {
+          event.preventDefault();
+          abortTabJob(activeTabId);
+          closeTab(activeTabId);
+          return;
+        }
+        if (!event.shiftKey && key === 'k') {
+          event.preventDefault();
+          const overlay = useOverlayStore.getState();
+          if (activeTabId) {
+            overlay.setPaletteOpen(!overlay.paletteOpen);
+          } else {
+            overlay.setShortcutsOpen(!overlay.shortcutsOpen);
+          }
+          return;
+        }
+        if (event.key === 'Tab') {
+          const { tabs: currentTabs, activeTabId: curId, activateTab } = useTabsStore.getState();
+          if (currentTabs.length > 1) {
+            event.preventDefault();
+            const curIdx = currentTabs.findIndex((item) => item.id === curId);
+            const delta = event.shiftKey ? -1 : 1;
+            const nextIdx =
+              curIdx < 0
+                ? 0
+                : (curIdx + delta + currentTabs.length) % currentTabs.length;
+            activateTab(currentTabs[nextIdx].id);
+          }
+          return;
+        }
+        return;
+      }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isEditableElement(event.target)) return;
+
+      if (event.key === '?') {
         event.preventDefault();
-        void handleOpenLocalPicker();
-      } else if (key === 'w' && activeTabId) {
-        event.preventDefault();
-        abortTabJob(activeTabId);
-        closeTab(activeTabId);
+        const overlay = useOverlayStore.getState();
+        overlay.setShortcutsOpen(!overlay.shortcutsOpen);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -123,7 +360,7 @@ export default function App() {
       } else if (entry.filePath && desktopAdapter.isDesktop()) {
         void openPdfFromPath(entry.filePath);
       } else {
-        showToast('请在本地重新选择该 PDF 文件以恢复进度。');
+        showToast({ key: 'landing.reselectNotice' });
         fileInputRef.current?.click();
       }
     },
@@ -144,7 +381,11 @@ export default function App() {
 
       <div className="relative min-h-0 flex-1">
         {activeTab ? (
-          <PaperWorkspace key={activeTab.id} tab={activeTab} />
+          <PaperWorkspace
+            key={activeTab.id}
+            tab={activeTab}
+            evalTarget={evalTarget?.tabId === activeTab.id ? evalTarget : null}
+          />
         ) : (
           <LandingView
             recent={recent}
@@ -155,6 +396,8 @@ export default function App() {
             onDeleteRecent={(hash) => void handleDeleteRecent(hash)}
             onOpenRemote={openRemotePaperInput}
             onOpenTranslateSettings={() => setTranslateSettingsOpen(true)}
+            onOpenBackup={() => setBackupOpen(true)}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
           />
         )}
       </div>
@@ -175,6 +418,30 @@ export default function App() {
       <TranslateSettingsDialog
         open={translateSettingsOpen}
         onClose={() => setTranslateSettingsOpen(false)}
+      />
+      <BackupDialog
+        open={backupOpen}
+        onClose={() => setBackupOpen(false)}
+        onImported={() => {
+          void refreshRecent();
+          void usePreferencesStore.getState().hydrate();
+        }}
+      />
+      <ShortcutsDialog
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
+      <FigureLightboxDialog
+        item={lightboxItem}
+        onClose={() => setLightboxItem(null)}
+      />
+      <ExplainPopover
+        request={explainRequest}
+        onClose={() => setExplainRequest(null)}
+        onOpenSettings={() => {
+          setExplainRequest(null);
+          setTranslateSettingsOpen(true);
+        }}
       />
       <ToastViewport />
     </div>
