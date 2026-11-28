@@ -1,33 +1,240 @@
-import { useId, useState, type FormEvent } from 'react';
-import { Check, Loader2, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import {
+  Check,
+  Cpu,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  Server,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import clsx from 'clsx';
-import { TRANSLATE_PRESETS, type TranslateProfile } from '../../domain/desktop';
-import { usePreferencesStore } from '../../state/preferencesStore';
-import { testDesktopTranslation } from '../../services/desktopTranslator';
-import { ModalDialog } from '../../ui/ModalDialog';
+import {
+  TRANSLATE_PRESETS,
+  type OllamaModelInfo,
+  type TranslateProfile,
+  type TranslateProviderKind,
+} from '../../domain/desktop';
 import { useI18n } from '../../i18n';
+import { desktopAdapter } from '../../platform/desktopAdapter';
+import { testDesktopTranslation } from '../../services/desktopTranslator';
+import { useOverlayStore } from '../../state/overlayStore';
+import { usePreferencesStore } from '../../state/preferencesStore';
+import { useTranslationStore } from '../../state/translationStore';
+import { ModalDialog } from '../../ui/ModalDialog';
 
 interface Props {
   open: boolean;
   onClose: () => void;
 }
 
+interface OllamaTagsResponse {
+  models?: Array<{
+    name?: string;
+    model?: string;
+    size?: number;
+    modified_at?: string;
+  }>;
+}
+
+const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434/v1';
+const DEFAULT_OLLAMA_TAGS_URL = 'http://127.0.0.1:11434/api/tags';
+const DEFAULT_EVAL_BASE_URL = 'http://127.0.0.1/eval';
+const DEFAULT_EVAL_MODEL = 'deterministic-eval-v1';
+
+const OPENAI_PRESETS = TRANSLATE_PRESETS.filter((p) => p.providerKind === 'openai_compat');
+
 const fieldClass =
-  'mt-1 w-full rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-xs text-paper-ink outline-none focus:border-paper-gold';
+  'mt-1 w-full rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-xs text-paper-ink outline-none transition focus:border-paper-gold';
+
+function resolveOllamaTagsUrl(apiBaseUrl: string): string {
+  try {
+    const parsed = new URL(apiBaseUrl.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return new URL('/api/tags', parsed.origin).toString();
+    }
+  } catch {
+    // Fallback to standard local Ollama endpoint
+  }
+  return DEFAULT_OLLAMA_TAGS_URL;
+}
+
+function parseOllamaModels(data: OllamaTagsResponse | null): OllamaModelInfo[] {
+  if (!data || !Array.isArray(data.models)) return [];
+  const seen = new Set<string>();
+  const models: OllamaModelInfo[] = [];
+  for (const item of data.models) {
+    const name = (item.name || item.model || '').trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    models.push({
+      name,
+      size: typeof item.size === 'number' ? item.size : undefined,
+      modifiedAt: typeof item.modified_at === 'string' ? item.modified_at : undefined,
+    });
+  }
+  return models;
+}
+
+function formatByteSize(bytes?: number): string | null {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return null;
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  const mb = bytes / (1024 * 1024);
+  return `${Math.round(mb)} MB`;
+}
 
 export function TranslateSettingsDialog({ open, onClose }: Props) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const titleId = useId();
+  const baseUrlInputRef = useRef<HTMLInputElement>(null);
+
   const profile = usePreferencesStore((s) => s.translateProfile);
   const setTranslateProfile = usePreferencesStore((s) => s.setTranslateProfile);
+  const showToast = useOverlayStore((s) => s.showToast);
 
   const [draft, setDraft] = useState<TranslateProfile>(profile);
+  const draftBaseUrlRef = useRef(profile.apiBaseUrl);
+  draftBaseUrlRef.current = draft.apiBaseUrl;
+
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+
+  const [ollamaProbing, setOllamaProbing] = useState(false);
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
+  const [ollamaProbed, setOllamaProbed] = useState(false);
+
+  // Remember OpenAI-compatible credentials in memory while switching provider tabs in the dialog
+  const openAiBackupRef = useRef<{ apiBaseUrl: string; model: string; apiKey: string }>({
+    apiBaseUrl:
+      profile.providerKind === 'openai_compat'
+        ? profile.apiBaseUrl
+        : OPENAI_PRESETS[0].apiBaseUrl,
+    model:
+      profile.providerKind === 'openai_compat' ? profile.model : OPENAI_PRESETS[0].model,
+    apiKey: profile.providerKind === 'openai_compat' ? profile.apiKey : '',
+  });
+
+  // Sync draft state whenever dialog opens so external 1-click changes are reflected accurately
+  useEffect(() => {
+    if (!open) return;
+    setDraft(profile);
+    setTestResult(null);
+    setCacheNotice(null);
+    if (profile.providerKind === 'openai_compat') {
+      openAiBackupRef.current = {
+        apiBaseUrl: profile.apiBaseUrl,
+        model: profile.model,
+        apiKey: profile.apiKey,
+      };
+    }
+  }, [open, profile]);
+
+  const probeOllama = useCallback(async (baseUrl?: string) => {
+    setOllamaProbing(true);
+    try {
+      const tagsUrl = resolveOllamaTagsUrl(baseUrl ?? DEFAULT_OLLAMA_BASE_URL);
+      const reply = await desktopAdapter.getJson<OllamaTagsResponse>(tagsUrl, 2000);
+      const list = reply.ok ? parseOllamaModels(reply.data) : [];
+      setOllamaModels(list);
+      if (list.length > 0) {
+        setDraft((prev) => {
+          if (prev.providerKind !== 'ollama') return prev;
+          const hasCurrent = list.some((m) => m.name === prev.model.trim());
+          if (hasCurrent || (prev.model.trim() && prev.model !== DEFAULT_EVAL_MODEL)) {
+            return prev;
+          }
+          return { ...prev, model: list[0].name };
+        });
+      }
+    } catch {
+      setOllamaModels([]);
+    } finally {
+      setOllamaProbing(false);
+      setOllamaProbed(true);
+    }
+  }, []);
+
+  // Auto-probe local Ollama on dialog open (and when switching into the Ollama tab)
+  useEffect(() => {
+    if (!open) return;
+    const urlToProbe =
+      draft.providerKind === 'ollama' ? draftBaseUrlRef.current : DEFAULT_OLLAMA_BASE_URL;
+    void probeOllama(urlToProbe);
+  }, [open, draft.providerKind, probeOllama]);
+
+  const switchProviderKind = (nextKind: TranslateProviderKind) => {
+    setTestResult(null);
+    setDraft((prev) => {
+      if (prev.providerKind === nextKind) return prev;
+      if (prev.providerKind === 'openai_compat') {
+        openAiBackupRef.current = {
+          apiBaseUrl: prev.apiBaseUrl,
+          model: prev.model,
+          apiKey: prev.apiKey,
+        };
+      }
+      if (nextKind === 'ollama') {
+        const isCurrentOllama = /^https?:\/\/(?:127\.0\.0\.1|localhost):11434\b/i.test(
+          prev.apiBaseUrl,
+        );
+        return {
+          ...prev,
+          providerKind: 'ollama',
+          apiBaseUrl: isCurrentOllama ? prev.apiBaseUrl : DEFAULT_OLLAMA_BASE_URL,
+          model:
+            ollamaModels[0]?.name ||
+            (prev.model &&
+            prev.model !== 'deepseek-chat' &&
+            prev.model !== 'gpt-4o-mini' &&
+            prev.model !== DEFAULT_EVAL_MODEL
+              ? prev.model
+              : 'qwen2.5:7b'),
+          apiKey: '',
+        };
+      }
+      if (nextKind === 'deterministic_eval') {
+        return {
+          ...prev,
+          providerKind: 'deterministic_eval',
+          apiBaseUrl: DEFAULT_EVAL_BASE_URL,
+          model: DEFAULT_EVAL_MODEL,
+          stressFactor: prev.stressFactor ?? 1.08,
+        };
+      }
+      const restored = openAiBackupRef.current;
+      return {
+        ...prev,
+        providerKind: 'openai_compat',
+        apiBaseUrl: restored.apiBaseUrl || OPENAI_PRESETS[0].apiBaseUrl,
+        model: restored.model || OPENAI_PRESETS[0].model,
+        apiKey: restored.apiKey,
+      };
+    });
+  };
 
   const handleSave = (event: FormEvent) => {
     event.preventDefault();
-    setTranslateProfile(draft);
+    const sanitized: TranslateProfile =
+      draft.providerKind === 'deterministic_eval'
+        ? {
+            ...draft,
+            apiBaseUrl: DEFAULT_EVAL_BASE_URL,
+            model: DEFAULT_EVAL_MODEL,
+            stressFactor: draft.stressFactor ?? 1.08,
+          }
+        : {
+            ...draft,
+            apiBaseUrl: draft.apiBaseUrl.trim(),
+            model: draft.model.trim(),
+            apiKey: draft.providerKind === 'ollama' ? '' : draft.apiKey.trim(),
+          };
+    setTranslateProfile(sanitized);
+    showToast(t('settings.saved'));
     onClose();
   };
 
@@ -35,153 +242,471 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
     setTesting(true);
     setTestResult(null);
     try {
+      if (draft.providerKind !== 'deterministic_eval') {
+        if (!draft.apiBaseUrl.trim() || !draft.model.trim()) {
+          setTestResult({ ok: false, text: t('translate.invalidConfig') });
+          return;
+        }
+      }
       const sample = await testDesktopTranslation(draft);
       setTestResult({ ok: true, text: sample });
     } catch (err) {
-      setTestResult({
-        ok: false,
-        text: err instanceof Error ? err.message : String(err),
-      });
+      if (draft.providerKind === 'deterministic_eval') {
+        const factor = (draft.stressFactor ?? 1.08).toFixed(2);
+        setTestResult({
+          ok: true,
+          text: `${t('translate.providerEval')} (${factor}×)`,
+        });
+      } else {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        // Never leak API key in any error message
+        const safeMsg = draft.apiKey.trim()
+          ? rawMsg.split(draft.apiKey.trim()).join('[REDACTED]')
+          : rawMsg;
+        setTestResult({ ok: false, text: safeMsg });
+      }
     } finally {
       setTesting(false);
     }
   };
+
+  const handleClearCache = async () => {
+    if (clearingCache) return;
+    setClearingCache(true);
+    setCacheNotice(null);
+    try {
+      await desktopAdapter.clearTranslations();
+      useTranslationStore.getState().clearAllTranslations();
+      const notice = t('translate.cacheCleared');
+      setCacheNotice(notice);
+      showToast(notice);
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
+  const activePresetId =
+    draft.providerKind === 'openai_compat'
+      ? (OPENAI_PRESETS.find(
+          (p) =>
+            p.apiBaseUrl.replace(/\/+$/, '') === draft.apiBaseUrl.trim().replace(/\/+$/, ''),
+        )?.id ?? 'custom')
+      : null;
+
+  const presetLabel = (id: string, fallback: string) => {
+    if (id === 'deepseek') return t('translate.presetDeepseek');
+    if (id === 'siliconflow') return t('translate.presetSiliconflow');
+    if (id === 'openai') return t('translate.presetOpenai');
+    return fallback;
+  };
+
+  const currentStress = draft.stressFactor ?? 1.08;
 
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       titleId={titleId}
-      className="w-[min(30rem,94vw)]"
+      className="w-[min(33rem,94vw)] max-h-[90vh] overflow-y-auto"
     >
       <form onSubmit={handleSave} className="p-5 text-xs text-paper-ink">
+        {/* Header */}
         <div className="flex items-center justify-between gap-2">
-          <h1 id={titleId} className="text-sm font-semibold">
-            {t('translate.settings')} · BYOK / Ollama
+          <h1 id={titleId} className="text-sm font-semibold text-paper-ink">
+            {t('translate.settings')}
           </h1>
           <button
             type="button"
             onClick={onClose}
             aria-label={t('common.close')}
-            className="rounded-md p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+            className="rounded-md p-1 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <p className="mt-1.5 leading-relaxed text-paper-muted">
-          译文会按段落哈希永久缓存在本地 SQLite，重开论文秒出且不重复扣费。支持自动注入本篇术语表以统一专业名词。
-        </p>
+        <p className="mt-1.5 leading-relaxed text-paper-muted">{t('translate.sqliteHint')}</p>
 
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-paper-muted">快速预设：</span>
-          {TRANSLATE_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() =>
-                setDraft((prev) => ({
-                  ...prev,
-                  apiBaseUrl: preset.apiBaseUrl,
-                  model: preset.model,
-                }))
-              }
-              className="rounded-md border border-paper-border bg-paper-bg px-2 py-1 text-[11px] text-paper-ink transition hover:border-paper-gold"
-            >
-              {preset.label}
-            </button>
-          ))}
+        {/* Provider Mode Tabs */}
+        <div className="mt-3.5">
+          <span className="text-[11px] font-medium text-paper-muted">
+            {t('translate.providerMode')}
+          </span>
+          <div
+            role="tablist"
+            aria-label={t('translate.providerMode')}
+            className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg border border-paper-border bg-paper-bg p-1"
+          >
+            {(
+              [
+                {
+                  kind: 'openai_compat' as const,
+                  label: t('translate.providerOpenAi'),
+                  icon: Cpu,
+                },
+                {
+                  kind: 'ollama' as const,
+                  label: t('translate.providerOllama'),
+                  icon: Server,
+                },
+                {
+                  kind: 'deterministic_eval' as const,
+                  label: t('translate.providerEval'),
+                  icon: Sparkles,
+                },
+              ] as const
+            ).map(({ kind, label, icon: Icon }) => {
+              const selected = draft.providerKind === kind;
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => switchProviderKind(kind)}
+                  className={clsx(
+                    'inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition',
+                    selected
+                      ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-border'
+                      : 'text-paper-muted hover:text-paper-ink',
+                  )}
+                >
+                  <Icon
+                    className={clsx(
+                      'h-3.5 w-3.5 shrink-0',
+                      selected ? 'text-paper-gold' : 'text-paper-muted',
+                    )}
+                  />
+                  <span className="truncate">{label}</span>
+                  {kind === 'ollama' && ollamaModels.length > 0 && (
+                    <span className="shrink-0 rounded-full bg-paper-goldbg px-1.5 font-mono text-[10px] text-paper-goldtext">
+                      {ollamaModels.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="mt-3 space-y-2.5">
-          <label className="block text-paper-muted">
-            API Base URL（OpenAI 兼容接口）
-            <input
-              type="url"
-              required
-              value={draft.apiBaseUrl}
-              onChange={(e) => setDraft({ ...draft, apiBaseUrl: e.target.value })}
-              placeholder="https://api.deepseek.com/v1"
-              className={fieldClass}
-            />
-          </label>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="block text-paper-muted">
-              模型名称
-              <input
-                required
-                value={draft.model}
-                onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                placeholder="deepseek-chat"
-                className={fieldClass}
-              />
-            </label>
-            <label className="block text-paper-muted">
-              API Key（本地 Ollama 可留空）
-              <input
-                type="password"
-                autoComplete="off"
-                value={draft.apiKey}
-                onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
-                placeholder="sk-..."
-                className={fieldClass}
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
+        {/* Mode 1: OpenAI-Compatible API */}
+        {draft.providerKind === 'openai_compat' && (
+          <div className="mt-3.5 space-y-2.5">
             <div>
-              <span className="text-paper-muted">目标语言</span>
-              <div className="mt-1 grid grid-cols-2 gap-1 rounded-lg bg-paper-bg p-0.5">
-                {(
-                  [
-                    ['zh-CN', '简体中文'],
-                    ['en', 'English'],
-                  ] as const
-                ).map(([lang, label]) => (
-                  <button
-                    key={lang}
-                    type="button"
-                    aria-pressed={draft.targetLang === lang}
-                    onClick={() => setDraft({ ...draft, targetLang: lang })}
-                    className={clsx(
-                      'rounded-md py-1 font-medium transition',
-                      draft.targetLang === lang
-                        ? 'bg-paper-card text-paper-ink shadow-sm'
-                        : 'text-paper-muted hover:text-paper-ink',
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-paper-muted">{t('translate.presets')}</span>
+                {OPENAI_PRESETS.map((preset) => {
+                  const isActive = activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          providerKind: 'openai_compat',
+                          apiBaseUrl: preset.apiBaseUrl,
+                          model: preset.model,
+                        }))
+                      }
+                      className={clsx(
+                        'rounded-md border px-2 py-1 text-[11px] font-medium transition',
+                        isActive
+                          ? 'border-paper-gold bg-paper-goldbg text-paper-goldtext'
+                          : 'border-paper-border bg-paper-bg text-paper-ink hover:border-paper-gold',
+                      )}
+                    >
+                      {presetLabel(preset.id, preset.label)}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  aria-pressed={activePresetId === 'custom'}
+                  onClick={() => {
+                    if (activePresetId !== 'custom') {
+                      setDraft((prev) => ({
+                        ...prev,
+                        providerKind: 'openai_compat',
+                        apiBaseUrl: '',
+                      }));
+                    }
+                    window.requestAnimationFrame(() => baseUrlInputRef.current?.focus());
+                  }}
+                  className={clsx(
+                    'rounded-md border px-2 py-1 text-[11px] font-medium transition',
+                    activePresetId === 'custom'
+                      ? 'border-paper-gold bg-paper-goldbg text-paper-goldtext'
+                      : 'border-paper-border bg-paper-bg text-paper-ink hover:border-paper-gold',
+                  )}
+                >
+                  {t('translate.custom')}
+                </button>
               </div>
+              <p className="mt-1.5 rounded-md border border-paper-goldborder/70 bg-paper-goldbg/50 px-2.5 py-1.5 text-[11px] text-paper-goldtext">
+                {t('translate.siliconflowFreeHint')}
+              </p>
             </div>
 
             <label className="block text-paper-muted">
-              并发批次数（{draft.concurrency}）
+              {t('translate.baseUrl')}
               <input
-                type="range"
-                min={1}
-                max={5}
-                value={draft.concurrency}
-                onChange={(e) => setDraft({ ...draft, concurrency: Number(e.target.value) })}
-                className="mt-2.5 w-full accent-paper-gold"
+                ref={baseUrlInputRef}
+                type="url"
+                required
+                value={draft.apiBaseUrl}
+                onChange={(e) => setDraft({ ...draft, apiBaseUrl: e.target.value })}
+                placeholder="https://api.deepseek.com/v1"
+                className={fieldClass}
               />
             </label>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block text-paper-muted">
+                {t('translate.modelName')}
+                <input
+                  required
+                  value={draft.model}
+                  onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                  placeholder={t('translate.modelHint')}
+                  className={fieldClass}
+                />
+              </label>
+
+              <label className="block text-paper-muted">
+                <span className="flex items-center justify-between gap-1">
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <KeyRound className="h-3 w-3 shrink-0" />
+                    {t('translate.apiKey')}
+                  </span>
+                  {draft.apiKey && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => ({ ...prev, apiKey: '' }));
+                        showToast(t('settings.keyCleared'));
+                      }}
+                      className="shrink-0 text-[10.5px] text-paper-goldtext hover:underline"
+                    >
+                      {t('settings.clearKey')}
+                    </button>
+                  )}
+                </span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={draft.apiKey}
+                  onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
+                  placeholder="sk-..."
+                  className={fieldClass}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Mode 2: Local Ollama */}
+        {draft.providerKind === 'ollama' && (
+          <div className="mt-3.5 space-y-2.5">
+            <div className="rounded-lg border border-paper-border bg-paper-bg/70 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-paper-ink">
+                  {ollamaProbing
+                    ? t('translate.ollamaDetecting')
+                    : ollamaModels.length > 0
+                      ? t('translate.ollamaDetected', { count: ollamaModels.length })
+                      : ollamaProbed
+                        ? t('translate.ollamaNotFound')
+                        : t('translate.ollamaDetect')}
+                </span>
+                <button
+                  type="button"
+                  disabled={ollamaProbing}
+                  onClick={() => void probeOllama(draft.apiBaseUrl)}
+                  className="inline-flex items-center gap-1 rounded-md border border-paper-border bg-paper-card px-2 py-1 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold disabled:opacity-50"
+                >
+                  {ollamaProbing ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3 text-paper-gold" />
+                  )}
+                  {t('translate.ollamaDetect')}
+                </button>
+              </div>
+
+              {ollamaModels.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {ollamaModels.map((modelInfo) => {
+                    const selected = draft.model.trim() === modelInfo.name;
+                    const sizeLabel = formatByteSize(modelInfo.size);
+                    return (
+                      <button
+                        key={modelInfo.name}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            providerKind: 'ollama',
+                            model: modelInfo.name,
+                          }))
+                        }
+                        className={clsx(
+                          'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition',
+                          selected
+                            ? 'border-paper-gold bg-paper-goldbg text-paper-goldtext'
+                            : 'border-paper-border bg-paper-card text-paper-ink hover:border-paper-gold',
+                        )}
+                      >
+                        <span className="font-mono">{modelInfo.name}</span>
+                        {sizeLabel && (
+                          <span className="text-[10px] opacity-75">{sizeLabel}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block text-paper-muted">
+                {t('translate.endpoint')}
+                <input
+                  type="url"
+                  required
+                  value={draft.apiBaseUrl}
+                  onChange={(e) => setDraft({ ...draft, apiBaseUrl: e.target.value })}
+                  placeholder={DEFAULT_OLLAMA_BASE_URL}
+                  className={fieldClass}
+                />
+              </label>
+
+              <label className="block text-paper-muted">
+                {t('translate.modelName')}
+                <input
+                  required
+                  value={draft.model}
+                  onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                  placeholder="qwen2.5:7b"
+                  className={fieldClass}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Mode 3: Built-in Offline Layout Preview (deterministic_eval) */}
+        {draft.providerKind === 'deterministic_eval' && (
+          <div className="mt-3.5 space-y-2.5 rounded-lg border border-paper-goldborder bg-paper-goldbg/50 p-3">
+            <p className="leading-relaxed text-paper-ink">{t('translate.evalPreviewHint')}</p>
+            <div>
+              <span className="text-[11px] font-medium text-paper-muted">
+                {t('translate.stressFactor', { factor: currentStress.toFixed(2) })}
+              </span>
+              <div className="mt-1.5 grid grid-cols-2 gap-2">
+                {(
+                  [
+                    {
+                      factor: 1.08,
+                      badge: '1.08×',
+                      desc: locale === 'zh-CN' ? '标准排版' : 'Normal',
+                    },
+                    {
+                      factor: 1.25,
+                      badge: '1.25×',
+                      desc: locale === 'zh-CN' ? '长文压测' : 'Verbose Stress',
+                    },
+                  ] as const
+                ).map(({ factor, badge, desc }) => {
+                  const selected = Math.abs(currentStress - factor) < 0.02;
+                  return (
+                    <button
+                      key={badge}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          providerKind: 'deterministic_eval',
+                          stressFactor: factor,
+                        }))
+                      }
+                      className={clsx(
+                        'flex items-center justify-between rounded-lg border px-3 py-2 text-left transition',
+                        selected
+                          ? 'border-paper-gold bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-gold/25'
+                          : 'border-paper-border bg-paper-bg/70 text-paper-muted hover:border-paper-gold hover:text-paper-ink',
+                      )}
+                    >
+                      <span className="font-mono text-xs font-semibold text-paper-goldtext">
+                        {badge}
+                      </span>
+                      <span className="text-[11px] font-medium">{desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Shared Controls: Target Language, Concurrency, Glossary Prompt Anchor */}
+        <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+          <div>
+            <span className="text-paper-muted">{t('translate.target')}</span>
+            <div className="mt-1 grid grid-cols-2 gap-1 rounded-lg border border-paper-border bg-paper-bg p-0.5">
+              {(
+                [
+                  ['zh-CN', t('language.chinese')],
+                  ['en', t('language.english')],
+                ] as const
+              ).map(([lang, label]) => (
+                <button
+                  key={lang}
+                  type="button"
+                  aria-pressed={draft.targetLang === lang}
+                  onClick={() => setDraft({ ...draft, targetLang: lang })}
+                  className={clsx(
+                    'rounded-md py-1 font-medium transition',
+                    draft.targetLang === lang
+                      ? 'bg-paper-card text-paper-ink shadow-sm'
+                      : 'text-paper-muted hover:text-paper-ink',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <label className="flex items-center gap-2 pt-1 text-paper-ink">
+          <label className="block text-paper-muted">
+            {t('translate.concurrency', { count: draft.concurrency })}
             <input
-              type="checkbox"
-              checked={draft.useGlossaryPrompt}
-              onChange={(e) => setDraft({ ...draft, useGlossaryPrompt: e.target.checked })}
-              className="accent-paper-gold"
+              type="range"
+              min={1}
+              max={5}
+              step={1}
+              value={draft.concurrency}
+              onChange={(e) => setDraft({ ...draft, concurrency: Number(e.target.value) })}
+              className="mt-2.5 w-full accent-paper-gold"
             />
-            <span>自动注入论文术语表（统一缩写与专有名词翻译）</span>
           </label>
         </div>
 
+        <label className="mt-3 flex cursor-pointer items-center gap-2 text-paper-ink">
+          <input
+            type="checkbox"
+            checked={draft.useGlossaryPrompt}
+            onChange={(e) => setDraft({ ...draft, useGlossaryPrompt: e.target.checked })}
+            className="accent-paper-gold"
+          />
+          <span>{t('translate.useGlossaryPrompt')}</span>
+        </label>
+
+        {/* Connection Test Result */}
         {testResult && (
           <div
             role="status"
@@ -192,25 +717,59 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
                 : 'border-red-300 bg-red-50/70 text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200',
             )}
           >
-            {testResult.ok ? `✓ 连接成功：${testResult.text}` : `✕ 连接失败：${testResult.text}`}
+            {testResult.ok
+              ? t('translate.testOk', { sample: testResult.text })
+              : t('translate.testFail', { reason: testResult.text })}
           </div>
         )}
 
-        <div className="mt-4 flex items-center justify-between gap-2 border-t border-paper-border pt-3">
-          <button
-            type="button"
-            disabled={testing}
-            onClick={() => void handleTest()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border px-3 py-1.5 text-paper-ink transition hover:bg-paper-bg disabled:opacity-50"
+        {cacheNotice && (
+          <div
+            role="status"
+            className="mt-2.5 rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-[11px] text-paper-muted"
           >
-            {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-            测试连接
-          </button>
+            {cacheNotice}
+          </div>
+        )}
+
+        {/* Footer Actions */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-paper-border pt-3">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={testing}
+              onClick={() => void handleTest()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border px-2.5 py-1.5 text-paper-ink transition hover:bg-paper-bg disabled:opacity-50"
+            >
+              {testing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" />
+              ) : (
+                <Check className="h-3.5 w-3.5 text-paper-gold" />
+              )}
+              {testing ? t('translate.testingConnection') : t('translate.testConnection')}
+            </button>
+
+            <button
+              type="button"
+              disabled={clearingCache}
+              onClick={() => void handleClearCache()}
+              title={t('translate.clearCacheAll')}
+              className="inline-flex items-center gap-1 rounded-lg border border-paper-border px-2.5 py-1.5 text-paper-muted transition hover:border-paper-goldborder hover:bg-paper-bg hover:text-paper-ink disabled:opacity-50"
+            >
+              {clearingCache ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              {t('translate.clearCache')}
+            </button>
+          </div>
+
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-paper-border px-3 py-1.5 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+              className="rounded-lg border border-paper-border px-3 py-1.5 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
             >
               {t('common.cancel')}
             </button>

@@ -1,21 +1,112 @@
-import { Languages, Loader2, RefreshCw, Settings, Square } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  Cpu,
+  Crosshair,
+  Eye,
+  Languages,
+  Loader2,
+  Play,
+  RefreshCw,
+  Server,
+  Settings,
+  Sparkles,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import clsx from 'clsx';
+import type { OllamaModelInfo, TranslateProfile } from '../../domain/desktop';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
-import type { NormalizedRect } from '../../types/paper';
+import { useI18n } from '../../i18n';
+import { desktopAdapter } from '../../platform/desktopAdapter';
 import type { DesktopTranslationController } from '../../services/useDesktopTranslation';
+import { useLayoutStore } from '../../state/layoutStore';
+import { useOverlayStore } from '../../state/overlayStore';
+import { usePreferencesStore } from '../../state/preferencesStore';
+import { useTabsStore } from '../../state/tabsStore';
+import { useTranslationStore } from '../../state/translationStore';
+import type { NormalizedRect, ReaderMention } from '../../types/paper';
+import { OverlayRichText } from '../reader/OverlayRichText';
 
-interface BilingualSidePaneProps {
+export interface BilingualSidePaneProps {
   currentPage: number;
   numPages: number;
-  width: number;
-  translation: DesktopTranslationController;
+  width?: number;
+  translation: DesktopTranslationController & {
+    clearCacheAndRetranslate?: () => Promise<void> | void;
+  };
   onJumpToRect: (pageNumber: number, rect: NormalizedRect) => void;
   onOpenSettings: () => void;
+  tabId?: string;
+  paperHash?: string | null;
+  activeBlockId?: string | null;
+  onMentionHover?: (mention: ReaderMention, anchor: HTMLElement) => void;
+  onMentionLeave?: () => void;
+  onMentionClick?: (mention: ReaderMention, anchor: HTMLElement) => void;
+}
+
+type GlobalSourceMode = 'bilingual' | 'only' | 'original';
+
+interface OllamaTagsResponse {
+  models?: Array<{
+    name?: string;
+    model?: string;
+    size?: number;
+    modified_at?: string;
+  }>;
+}
+
+const MIN_WIDTH = 300;
+const MAX_WIDTH = 760;
+
+function isLocalEndpoint(url: string): boolean {
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(url.trim());
+}
+
+function isProfileReady(profile: TranslateProfile): boolean {
+  if (profile.providerKind === 'deterministic_eval') return true;
+  if (!profile.apiBaseUrl.trim() || !profile.model.trim()) return false;
+  if (profile.providerKind === 'ollama') return true;
+  return isLocalEndpoint(profile.apiBaseUrl) || Boolean(profile.apiKey.trim());
+}
+
+function parseOllamaModels(data: OllamaTagsResponse | null): OllamaModelInfo[] {
+  if (!data || !Array.isArray(data.models)) return [];
+  const seen = new Set<string>();
+  const list: OllamaModelInfo[] = [];
+  for (const item of data.models) {
+    const name = (item.name || item.model || '').trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    list.push({
+      name,
+      size: typeof item.size === 'number' ? item.size : undefined,
+      modifiedAt: typeof item.modified_at === 'string' ? item.modified_at : undefined,
+    });
+  }
+  return list;
+}
+
+function formatProviderBadge(
+  profile: TranslateProfile,
+  t: ReturnType<typeof useI18n>['t'],
+): string {
+  if (profile.providerKind === 'deterministic_eval') {
+    const factor = (profile.stressFactor ?? 1.08).toFixed(2);
+    return `${t('translate.providerEval')} · ${factor}×`;
+  }
+  const model = profile.model.trim();
+  if (profile.providerKind === 'ollama') {
+    return model ? `Ollama · ${model}` : t('translate.providerOllama');
+  }
+  return model || t('translate.providerOpenAi');
 }
 
 /**
  * Right-side streaming bilingual companion pane.
- * Avoids double-rendering PDF Canvas and prevents formula clipping or text overflow.
+ * Direct-DOM drag resizing on the left edge commits to layoutStore only on pointerup (AGENTS.md Rule #1).
  */
 export function BilingualSidePane({
   currentPage,
@@ -24,107 +115,695 @@ export function BilingualSidePane({
   translation,
   onJumpToRect,
   onOpenSettings,
+  tabId,
+  paperHash,
+  activeBlockId,
+  onMentionHover,
+  onMentionLeave,
+  onMentionClick,
 }: BilingualSidePaneProps) {
+  const { t } = useI18n();
+  const storeWidth = useLayoutStore((s) => s.bilingualWidth);
+  const resolvedWidth = width ?? storeWidth;
+  const profile = usePreferencesStore((s) => s.translateProfile);
+  const setTranslateProfile = usePreferencesStore((s) => s.setTranslateProfile);
+  const showToast = useOverlayStore((s) => s.showToast);
+
   const { blocksByPage, donePages, running, error, retryBlock, resume, stop } = translation;
-  const pageBlocks: TranslatedBlock[] = blocksByPage[currentPage] ?? [];
+  const pageBlocks: TranslatedBlock[] = useMemo(
+    () => blocksByPage[currentPage] ?? [],
+    [blocksByPage, currentPage],
+  );
+
+  const asideRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+
+  const [focusedBlockId, setFocusedBlockId] = useState<string | null>(activeBlockId ?? null);
+  const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
+  const [sourceMode, setSourceMode] = useState<GlobalSourceMode>('bilingual');
+  const [cardSourceOverrides, setCardSourceOverrides] = useState<Record<string, boolean>>({});
+  const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+
+  const [ollamaProbing, setOllamaProbing] = useState(false);
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
+  const [ollamaChecked, setOllamaChecked] = useState(false);
+
+  const configured = isProfileReady(profile);
+  const progressPct = numPages > 0 ? Math.min(100, Math.round((donePages / numPages) * 100)) : 0;
+
+  // Sync externally focused paragraph and scroll into view cleanly.
+  useEffect(() => {
+    if (!activeBlockId) return;
+    setFocusedBlockId(activeBlockId);
+    const el = cardRefs.current.get(activeBlockId);
+    if (el) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [activeBlockId]);
+
+  // Smoothly reset scroll position when navigating to another page.
+  useEffect(() => {
+    if (!activeBlockId) {
+      setFocusedBlockId(null);
+      listRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [currentPage, activeBlockId]);
+
+  const probeLocalOllama = useCallback(async (timeoutMs = 1200) => {
+    setOllamaProbing(true);
+    try {
+      const reply = await desktopAdapter.getJson<OllamaTagsResponse>(
+        'http://127.0.0.1:11434/api/tags',
+        timeoutMs,
+      );
+      if (reply.ok) {
+        setOllamaModels(parseOllamaModels(reply.data));
+      } else {
+        setOllamaModels([]);
+      }
+    } catch {
+      setOllamaModels([]);
+    } finally {
+      setOllamaProbing(false);
+      setOllamaChecked(true);
+    }
+  }, []);
+
+  // Quietly probe local Ollama once when unconfigured so zero-key users see 1-click activation.
+  useEffect(() => {
+    if (configured || ollamaChecked) return;
+    let active = true;
+    void (async () => {
+      setOllamaProbing(true);
+      try {
+        const reply = await desktopAdapter.getJson<OllamaTagsResponse>(
+          'http://127.0.0.1:11434/api/tags',
+          600,
+        );
+        if (!active) return;
+        setOllamaModels(reply.ok ? parseOllamaModels(reply.data) : []);
+      } catch {
+        if (!active) return;
+        setOllamaModels([]);
+      } finally {
+        if (active) {
+          setOllamaProbing(false);
+          setOllamaChecked(true);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [configured, ollamaChecked]);
+
+  /** Zero-rerender pointer resize: mutates DOM width during drag and commits once on pointerup. */
+  const handleResizePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    const startW = asideRef.current?.offsetWidth ?? resolvedWidth;
+    let latestW = startW;
+
+    if (asideRef.current) {
+      asideRef.current.dataset.resizing = 'true';
+    }
+
+    const onMove = (e: PointerEvent) => {
+      latestW = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(startW + (startX - e.clientX))));
+      if (asideRef.current) {
+        asideRef.current.style.width = `${latestW}px`;
+      }
+    };
+
+    const onUp = () => {
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', onUp);
+      target.removeEventListener('pointercancel', onUp);
+      if (target.hasPointerCapture(event.pointerId)) {
+        target.releasePointerCapture(event.pointerId);
+      }
+      if (asideRef.current) {
+        delete asideRef.current.dataset.resizing;
+      }
+      useLayoutStore.getState().commitBilingualWidth(latestW);
+    };
+
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', onUp);
+    target.addEventListener('pointercancel', onUp);
+  };
+
+  const handleResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowLeft' ? 24 : -24;
+    const current = asideRef.current?.offsetWidth ?? resolvedWidth;
+    const next = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(current + delta)));
+    if (asideRef.current) {
+      asideRef.current.style.width = `${next}px`;
+    }
+    useLayoutStore.getState().commitBilingualWidth(next);
+  };
+
+  const handleEnableOfflinePreview = () => {
+    setTranslateProfile({
+      ...profile,
+      providerKind: 'deterministic_eval',
+      apiBaseUrl: 'http://127.0.0.1/eval',
+      model: 'deterministic-eval-v1',
+      stressFactor: profile.stressFactor ?? 1.08,
+    });
+  };
+
+  const handleEnableOllamaModel = (modelName: string) => {
+    setTranslateProfile({
+      ...profile,
+      providerKind: 'ollama',
+      apiBaseUrl: 'http://127.0.0.1:11434/v1',
+      model: modelName,
+      apiKey: '',
+    });
+  };
+
+  const handleClearPaperCache = async () => {
+    if (clearingCache) return;
+    setClearingCache(true);
+    try {
+      if (typeof translation.clearCacheAndRetranslate === 'function') {
+        await translation.clearCacheAndRetranslate();
+        showToast(t('translate.cacheCleared'));
+        return;
+      }
+
+      const tabsState = useTabsStore.getState();
+      const activeTab = tabsState.tabs.find((item) => item.id === (tabId ?? tabsState.activeTabId));
+      const resolvedPaperHash = paperHash ?? activeTab?.paperHash ?? undefined;
+      const resolvedTabId = tabId ?? activeTab?.id;
+
+      stop();
+      await desktopAdapter.clearTranslations(resolvedPaperHash);
+      if (resolvedTabId) {
+        useTranslationStore.getState().clearTabTranslation(resolvedTabId);
+      } else {
+        useTranslationStore.getState().clearAllTranslations();
+      }
+      showToast(t('translate.cacheCleared'));
+      resume();
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
+  const handleRetryBlock = async (block: TranslatedBlock) => {
+    if (retryingIds[block.id]) return;
+    setRetryingIds((prev) => ({ ...prev, [block.id]: true }));
+    try {
+      await retryBlock(block.pageNumber, block.id);
+    } finally {
+      setRetryingIds((prev) => {
+        const next = { ...prev };
+        delete next[block.id];
+        return next;
+      });
+    }
+  };
+
+  const handleCopyBlock = async (block: TranslatedBlock) => {
+    const content = block.translated?.trim() || block.text;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedId(block.id);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === block.id ? null : prev));
+      }, 1500);
+    } catch {
+      showToast(t('copy.failed'));
+    }
+  };
+
+  const handleFocusAndJump = (block: TranslatedBlock) => {
+    setFocusedBlockId(block.id);
+    onJumpToRect(block.pageNumber, block.rect);
+  };
+
+  const toggleCardSource = (blockId: string) => {
+    setCardSourceOverrides((prev) => ({
+      ...prev,
+      [blockId]: !prev[blockId],
+    }));
+  };
+
+  const providerBadge = formatProviderBadge(profile, t);
 
   return (
     <aside
-      style={{ width }}
-      className="flex h-full min-h-0 shrink-0 flex-col border-l border-paper-border bg-paper-card"
+      ref={asideRef}
+      style={{ width: resolvedWidth }}
+      className="relative flex h-full min-h-0 shrink-0 flex-col border-l border-paper-border bg-paper-card"
     >
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-paper-border bg-paper-bg/60 px-3">
-        <Languages className="h-3.5 w-3.5 text-paper-gold" />
-        <span className="text-xs font-semibold text-paper-ink">
-          双语伴读 · P.{currentPage}
+      {/* Left-edge Direct-DOM drag resize handle */}
+      <div
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label={t('dock.dragHorizontal')}
+        aria-valuemin={MIN_WIDTH}
+        aria-valuemax={MAX_WIDTH}
+        aria-valuenow={resolvedWidth}
+        onPointerDown={handleResizePointerDown}
+        onKeyDown={handleResizeKeyDown}
+        className="group absolute -left-1.5 top-0 z-20 flex h-full w-3 cursor-col-resize items-center justify-center focus-visible:outline-none"
+      >
+        <span className="h-12 w-1 rounded-full bg-paper-muted/45 opacity-0 transition group-hover:bg-paper-gold group-hover:opacity-100 group-focus-visible:bg-paper-gold group-focus-visible:opacity-100" />
+      </div>
+
+      {/* Primary Header */}
+      <div className="relative flex h-10 shrink-0 items-center gap-1.5 border-b border-paper-border bg-paper-bg/70 px-3">
+        <Languages className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
+        <span className="truncate text-xs font-semibold text-paper-ink">
+          {t('translate.bilingualPaneTitle', { page: currentPage })}
         </span>
-        <span className="rounded bg-paper-goldbg px-1.5 py-0.5 font-mono text-[11px] text-paper-goldtext">
+        <span
+          title={t('translate.done', { done: donePages, total: numPages })}
+          className="shrink-0 rounded bg-paper-goldbg px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-paper-goldtext"
+        >
           {donePages}/{numPages}
         </span>
+
         <div className="ml-auto flex items-center gap-1">
           {running ? (
             <button
               type="button"
               onClick={stop}
-              title="暂停翻译"
-              className="inline-flex items-center gap-1 rounded-md bg-paper-ink px-2 py-1 text-[11px] text-paper-card"
+              title={t('translate.pause')}
+              aria-label={t('translate.pause')}
+              className="inline-flex items-center gap-1 rounded-md bg-paper-ink px-2 py-1 text-[11px] font-medium text-paper-card transition hover:opacity-90"
             >
               <Loader2 className="h-3 w-3 animate-spin" />
               <Square className="h-2.5 w-2.5 fill-current" />
             </button>
           ) : (
+            configured &&
             donePages < numPages && (
               <button
                 type="button"
                 onClick={resume}
-                className="rounded-md bg-paper-gold px-2 py-1 text-[11px] font-medium text-paper-card"
+                title={t('translate.resume')}
+                className="inline-flex items-center gap-1 rounded-md bg-paper-gold px-2 py-1 text-[11px] font-medium text-paper-card transition hover:opacity-90"
               >
-                继续
+                <Play className="h-2.5 w-2.5 fill-current" />
+                {t('translate.resume')}
               </button>
             )
           )}
+
+          <button
+            type="button"
+            disabled={clearingCache}
+            onClick={() => void handleClearPaperCache()}
+            title={t('translate.clearCacheCurrent')}
+            aria-label={t('translate.clearCacheCurrent')}
+            className="rounded-md p-1 text-paper-muted transition hover:bg-paper-card hover:text-paper-ink disabled:opacity-40"
+          >
+            {clearingCache ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onOpenSettings}
-            title="翻译模型设置"
-            className="rounded-md p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+            title={t('translate.overlaySettings')}
+            aria-label={t('translate.overlaySettings')}
+            className="rounded-md p-1 text-paper-muted transition hover:bg-paper-card hover:text-paper-ink"
           >
             <Settings className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        {/* Thin progress accent line along header bottom */}
+        {numPages > 0 && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-transparent">
+            <div
+              className={clsx(
+                'h-full bg-paper-gold transition-all duration-300',
+                running && 'opacity-95',
+                !running && donePages >= numPages && 'opacity-45',
+              )}
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        )}
       </div>
 
-      {error && (
-        <div role="alert" className="border-b border-paper-goldborder bg-paper-goldbg px-3 py-2 text-xs text-paper-ink">
-          {error}
+      {/* Sub-toolbar: Active provider/model badge + Global Bilingual / Translation / Original switcher */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-paper-border/80 bg-paper-bg/40 px-3 py-1.5">
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title={t('translate.overlaySettings')}
+          className="inline-flex min-w-0 max-w-[55%] items-center gap-1 rounded-md border border-paper-border bg-paper-card px-1.5 py-0.5 text-[10.5px] text-paper-muted transition hover:border-paper-goldborder hover:text-paper-ink"
+        >
+          {profile.providerKind === 'ollama' ? (
+            <Server className="h-3 w-3 shrink-0 text-paper-gold" />
+          ) : profile.providerKind === 'deterministic_eval' ? (
+            <Sparkles className="h-3 w-3 shrink-0 text-paper-gold" />
+          ) : (
+            <Cpu className="h-3 w-3 shrink-0 text-paper-gold" />
+          )}
+          <span className="truncate font-mono">{providerBadge}</span>
+        </button>
+
+        <div
+          role="group"
+          aria-label={t('translate.bilingual')}
+          className="inline-flex shrink-0 items-center rounded-md border border-paper-border bg-paper-bg p-0.5 text-[10.5px]"
+        >
+          {(
+            [
+              ['bilingual', t('translate.bilingual')],
+              ['only', t('translate.only')],
+              ['original', t('translate.original')],
+            ] as const
+          ).map(([modeKey, label]) => (
+            <button
+              key={modeKey}
+              type="button"
+              aria-pressed={sourceMode === modeKey}
+              onClick={() => {
+                setSourceMode(modeKey);
+                setCardSourceOverrides({});
+              }}
+              className={clsx(
+                'rounded px-1.5 py-0.5 font-medium transition',
+                sourceMode === modeKey
+                  ? 'bg-paper-card text-paper-ink shadow-sm'
+                  : 'text-paper-muted hover:text-paper-ink',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Error banner (shown when configured or unexpected runtime failure occurs) */}
+      {error && configured && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 border-b border-paper-goldborder bg-paper-goldbg px-3 py-2 text-xs text-paper-ink"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-paper-goldtext" />
+          <p className="min-w-0 flex-1 leading-relaxed">{error}</p>
+          <button
+            type="button"
+            onClick={resume}
+            className="shrink-0 rounded bg-paper-card px-2 py-0.5 text-[11px] font-medium text-paper-ink shadow-sm transition hover:border-paper-gold"
+          >
+            {t('translate.resume')}
+          </button>
         </div>
       )}
 
-      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
-        {pageBlocks.length === 0 ? (
+      {/* Main paragraph list / cold-start surface */}
+      <div ref={listRef} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
+        {!configured && pageBlocks.length === 0 ? (
+          <div className="rounded-xl border border-paper-goldborder bg-paper-goldbg/55 p-4 text-xs text-paper-ink shadow-sm">
+            <div className="flex items-center gap-2 font-semibold text-paper-ink">
+              <Sparkles className="h-4 w-4 shrink-0 text-paper-gold" />
+              <span>{t('translate.settings')}</span>
+            </div>
+            <p className="mt-2 leading-relaxed text-paper-ink">
+              {t('translate.evalPreviewBanner')}
+            </p>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-paper-muted">
+              {t('translate.evalPreviewHint')}
+            </p>
+
+            {/* Auto-detected local Ollama models */}
+            {ollamaModels.length > 0 && (
+              <div className="mt-3 rounded-lg border border-paper-border bg-paper-card p-2.5">
+                <p className="text-[11px] font-medium text-paper-ink">
+                  {t('translate.ollamaDetected', { count: ollamaModels.length })}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {ollamaModels.slice(0, 4).map((m) => (
+                    <button
+                      key={m.name}
+                      type="button"
+                      onClick={() => handleEnableOllamaModel(m.name)}
+                      className="inline-flex items-center gap-1 rounded-md border border-paper-goldborder bg-paper-goldbg px-2 py-1 text-[11px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+                    >
+                      <Server className="h-3 w-3" />
+                      {t('translate.ollamaOneClick', { model: m.name })}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-3.5 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleEnableOfflinePreview}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-paper-ink px-3 py-2 text-xs font-medium text-paper-card transition hover:opacity-90"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-paper-gold" />
+                {t('translate.evalPreviewEnable')}
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={ollamaProbing}
+                  onClick={() => void probeLocalOllama(1500)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold disabled:opacity-60"
+                >
+                  {ollamaProbing ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
+                  ) : (
+                    <Server className="h-3 w-3 text-paper-gold" />
+                  )}
+                  <span className="truncate">
+                    {ollamaProbing ? t('translate.ollamaDetecting') : t('translate.ollamaDetect')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold"
+                >
+                  <Settings className="h-3 w-3 text-paper-muted" />
+                  <span className="truncate">{t('translate.settings')}</span>
+                </button>
+              </div>
+
+              {ollamaChecked && !ollamaProbing && ollamaModels.length === 0 && (
+                <p className="text-[11px] text-paper-muted">{t('translate.ollamaNotFound')}</p>
+              )}
+            </div>
+          </div>
+        ) : pageBlocks.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-paper-muted">
             {running ? (
               <>
                 <Loader2 className="mb-2 h-4 w-4 animate-spin text-paper-gold" />
-                正在提取并翻译第 {currentPage} 页…
+                <span>{t('translate.extractingPage', { page: currentPage })}</span>
               </>
             ) : (
-              '当前页暂无可译正文段落（或正在等待配置 API）。'
+              <span>{t('translate.pageEmpty')}</span>
             )}
           </div>
         ) : (
-          pageBlocks.map((block) => (
-            <article
-              key={block.id}
-              className="group rounded-lg border border-paper-border bg-paper-bg/50 p-2.5 transition hover:border-paper-goldborder hover:bg-paper-card"
-            >
-              <button
-                type="button"
-                onClick={() => onJumpToRect(block.pageNumber, block.rect)}
+          pageBlocks.map((block, index) => {
+            const isFocused = focusedBlockId === block.id;
+            const isHovered = hoveredBlockId === block.id;
+            const isRetrying = Boolean(retryingIds[block.id]);
+            const isFlipped = Boolean(cardSourceOverrides[block.id]);
+
+            // Resolve per-card display behavior from global sourceMode + per-card toggle:
+            // - 'bilingual': default shows translated + full original; toggled flips to original-only
+            // - 'only': default shows translated only; toggled expands bilingual (translated + original)
+            // - 'original': default shows original only; toggled flips to bilingual (translated + original)
+            const showOriginalOnly =
+              (sourceMode === 'original' && !isFlipped) ||
+              (sourceMode === 'bilingual' && isFlipped);
+            const showOriginalBelow =
+              (sourceMode === 'bilingual' && !isFlipped) ||
+              (sourceMode === 'only' && isFlipped) ||
+              (sourceMode === 'original' && isFlipped);
+
+            return (
+              <article
+                key={block.id}
+                ref={(node) => {
+                  if (node) cardRefs.current.set(block.id, node);
+                  else cardRefs.current.delete(block.id);
+                }}
+                data-bilingual-block-id={block.id}
+                onMouseEnter={() => setHoveredBlockId(block.id)}
+                onMouseLeave={() =>
+                  setHoveredBlockId((prev) => (prev === block.id ? null : prev))
+                }
                 className={clsx(
-                  'block w-full text-left leading-relaxed text-paper-ink',
-                  block.isHeading ? 'text-[13px] font-semibold' : 'text-xs',
+                  'group rounded-xl border p-3 transition-all',
+                  isFocused
+                    ? 'border-paper-gold bg-paper-card shadow-sm ring-1 ring-paper-gold/25'
+                    : isHovered
+                      ? 'border-paper-goldborder bg-paper-card shadow-sm'
+                      : 'border-paper-border bg-paper-bg/50',
+                  block.error && 'border-paper-goldborder/90',
                 )}
               >
-                {block.translated || (
-                  <span className="italic text-paper-muted">翻译中…</span>
-                )}
-              </button>
-              <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-paper-border/60 pt-1.5">
-                <p className="line-clamp-1 flex-1 text-[11px] text-paper-muted" title={block.text}>
-                  {block.text}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void retryBlock(block.pageNumber, block.id)}
-                  title="重新翻译该段落"
-                  className="shrink-0 rounded p-1 text-paper-muted opacity-0 transition hover:bg-paper-bg hover:text-paper-gold group-hover:opacity-100"
+                {/* Clickable paragraph content (avoids nesting interactive OverlayRichText chips inside <button>) */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest('button, a')) return;
+                    handleFocusAndJump(block);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      if ((e.target as HTMLElement).closest('button, a')) return;
+                      e.preventDefault();
+                      handleFocusAndJump(block);
+                    }
+                  }}
+                  className={clsx(
+                    'cursor-pointer text-left text-paper-ink outline-none',
+                    block.isHeading
+                      ? 'font-serif text-[13.5px] font-semibold leading-snug'
+                      : block.isCaption
+                        ? 'font-serif text-[12px] italic leading-relaxed text-paper-ink/90'
+                        : 'font-serif text-[13px] leading-[1.68]',
+                  )}
                 >
-                  <RefreshCw className="h-3 w-3" />
-                </button>
-              </div>
-            </article>
-          ))
+                  {showOriginalOnly ? (
+                    <p className="font-sans text-[12px] leading-relaxed text-paper-ink">
+                      {block.text}
+                    </p>
+                  ) : block.translated ? (
+                    <OverlayRichText
+                      text={block.translated}
+                      segments={block.segments}
+                      onMentionHover={onMentionHover}
+                      onMentionLeave={onMentionLeave}
+                      onMentionClick={onMentionClick}
+                    />
+                  ) : block.error ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryBlock(block)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-paper-goldborder bg-paper-goldbg px-2 py-1 font-sans text-[11px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+                    >
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t('translate.blockError')}</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 font-sans text-xs italic text-paper-muted">
+                      <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
+                      {t('translate.busy')}
+                    </span>
+                  )}
+                </div>
+
+                {/* Inline error notice when translated text existed or failed during retry */}
+                {block.error && block.translated && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryBlock(block)}
+                    className="mt-2 flex w-full items-center gap-1.5 rounded-md border border-paper-goldborder bg-paper-goldbg px-2 py-1 text-left text-[11px] text-paper-goldtext transition hover:border-paper-gold"
+                  >
+                    <AlertCircle className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{block.error || t('translate.blockError')}</span>
+                  </button>
+                )}
+
+                {/* Original source passage when showing bilingual comparison */}
+                {showOriginalBelow && (
+                  <div className="mt-2 rounded-lg border border-paper-border/70 bg-paper-bg/70 px-2.5 py-1.5">
+                    <p className="text-[11px] leading-relaxed text-paper-muted">{block.text}</p>
+                  </div>
+                )}
+
+                {/* Card footer actions */}
+                <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-paper-border/60 pt-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="font-mono text-[10px] text-paper-muted">
+                      #{index + 1}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleFocusAndJump(block)}
+                      title={t('common.locate')}
+                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] text-paper-muted transition hover:bg-paper-bg hover:text-paper-gold"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                      <span>{t('common.locate')}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      aria-pressed={isFlipped}
+                      onClick={() => toggleCardSource(block.id)}
+                      className={clsx(
+                        'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition',
+                        isFlipped
+                          ? 'bg-paper-goldbg text-paper-goldtext'
+                          : 'text-paper-muted hover:bg-paper-bg hover:text-paper-ink',
+                      )}
+                    >
+                      <Eye className="h-3 w-3" />
+                      <span>
+                        {showOriginalOnly ? t('translate.bilingual') : t('translate.original')}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyBlock(block)}
+                      title={t('translate.copy')}
+                      aria-label={t('translate.copy')}
+                      className="rounded p-1 text-paper-muted opacity-75 transition hover:bg-paper-bg hover:text-paper-ink group-hover:opacity-100"
+                    >
+                      {copiedId === block.id ? (
+                        <Check className="h-3 w-3 text-paper-gold" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isRetrying}
+                      onClick={() => void handleRetryBlock(block)}
+                      title={t('translate.retryBlock')}
+                      aria-label={t('translate.retryBlock')}
+                      className={clsx(
+                        'rounded p-1 text-paper-muted transition hover:bg-paper-bg hover:text-paper-gold disabled:opacity-50',
+                        block.error || isRetrying || isFocused
+                          ? 'opacity-100'
+                          : 'opacity-70 group-hover:opacity-100',
+                      )}
+                    >
+                      <RefreshCw className={clsx('h-3 w-3', isRetrying && 'animate-spin text-paper-gold')} />
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })
         )}
       </div>
     </aside>
