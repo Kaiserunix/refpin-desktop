@@ -12,6 +12,23 @@ const LINE_TOLERANCE = 0.007;
 const COLUMN_GAP = 0.018;
 /** 双栏页里真正跨越中缝的最小间距（CJK 双栏中缝实测约 0.013） */
 const MIDLINE_GAP = 0.012;
+/** 单栏同字体正文的宽松字距容差（避免 $d_k, d_v$ 等行内公式字距把单栏行撕裂） */
+const SINGLE_COL_PROSE_GAP = 0.028;
+/** 数学字体名称匹配 */
+const MATH_FONT_RE = /(?:CMMI|CMSY|CMEX|MSAM|MSBM|Symbol|Math|MTMI|MTEX|MTSY|EUFM|EUSM|CambriaMath|STIX)/i;
+/** CMap PUA、数学字母数字符号块与核心数学运算符（须在 NFKC 之前检测） */
+const MATH_OR_PUA_GLYPH_RE =
+  /[\uE000-\uF8FF\u2200-\u22FF\u27C0-\u27EF\u2980-\u29FF\u2A00-\u2AFF\u{1D400}-\u{1D7FF}]/u;
+
+/**
+ * 归一化康熙部首/兼容汉字与连字（如 sample-zh.pdf），
+ * 同时保留 Unicode 上标数字（¹⁴ 等，供引用检测器识别）与中文全角标点。
+ */
+function normalizePdfText(raw: string): string {
+  return raw.replace(/[^\u00B2\u00B3\u00B9\u2070-\u207F\uFF01-\uFF5E\u3000-\u303F]+/g, (segment) =>
+    segment.normalize('NFKC'),
+  );
+}
 
 function getPublicAssetUrl(subpath: string): string {
   const path = import.meta.env.BASE_URL + subpath;
@@ -89,6 +106,8 @@ export interface TextBox {
   baseline: number;
   /** OCR 已分词时，可抑制中文词间和括号内的虚假空格。 */
   joinPrevious?: boolean;
+  /** NFKC 之前检测到的数学字体、数学符号或 CMap PUA 标记。 */
+  hasMathFontOrPua?: boolean;
 }
 
 /**
@@ -207,6 +226,7 @@ function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | nul
   const centerX = rect.x + rect.width / 2;
   const column: TextLine['column'] =
     rect.width > 0.62 ? 'full' : centerX < 0.5 ? 'left' : 'right';
+  const hasMathFontOrPua = boxes.some((box) => Boolean(box.hasMathFontOrPua));
 
   return {
     pageNumber,
@@ -215,6 +235,7 @@ function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | nul
     baseline: rect.y,
     column,
     chars,
+    hasMathFontOrPua,
   };
 }
 
@@ -232,10 +253,44 @@ export function textLinesFromRow(boxes: TextBox[], pageNumber: number, twoColumn
   for (let i = 1; i < boxes.length; i++) {
     const prev = boxes[i - 1], current = boxes[i];
     const gap = current.x - (prev.x + prev.width);
-    const threshold = Math.max(COLUMN_GAP, prev.height * 1.6);
-    // 双栏页的窄中缝也可能小于常规阈值。
-    const crossesMidline = twoColumnPage && prev.x + prev.width < 0.5 && current.x > 0.49 && gap > MIDLINE_GAP;
-    if (gap > threshold || crossesMidline) flush(i);
+    const maxH = Math.max(prev.height, current.height, 1e-6);
+    const minH = Math.min(prev.height, current.height);
+    const fontRatio = minH / maxH;
+    const baselineDiff = Math.abs(current.baseline - prev.baseline);
+
+    // 保留紧贴正文的引用上标数字（如 "Evidence14"）
+    const raisedNumber =
+      /^\d/.test(current.text) &&
+      gap < prev.height * 0.4 &&
+      current.height < prev.height * 0.8 &&
+      current.baseline < prev.baseline - prev.height * 0.12;
+
+    // 拆分非上标坐标轴刻度粘连（如 "detectors-0.4"、"price0.25"）
+    const axisTickSplit =
+      !raisedNumber &&
+      ((fontRatio < 0.85 && gap > Math.max(0.008, prev.height * 0.65)) ||
+        (baselineDiff > 0.28 * maxH && gap > 0.006));
+
+    const sameFontProse = fontRatio >= 0.88 && baselineDiff <= maxH * 0.2;
+    const baseThreshold = Math.max(COLUMN_GAP, prev.height * 1.6);
+    const bridgesCenterGutter = prev.x + prev.width <= 0.498 && current.x >= 0.495;
+    const bridgesMidlineCols =
+      prev.x + prev.width <= 0.505 &&
+      current.x >= 0.485 &&
+      prev.width >= 0.08 &&
+      current.width >= 0.08;
+    // 单栏宽容字距仅用于行内数学变量/短记号（如 $d_k, d_v$），绝不跨中缝桥接两栏或合并表格列
+    const hasShortMathToken = Math.min(prev.width, current.width) < 0.055;
+    const threshold =
+      !twoColumnPage && sameFontProse && hasShortMathToken && !bridgesCenterGutter && !bridgesMidlineCols
+        ? Math.max(SINGLE_COL_PROSE_GAP, baseThreshold)
+        : baseThreshold;
+    // 双栏页的窄中缝（以及半页图文页的中缝）也可能小于常规阈值。
+    const crossesMidline =
+      (twoColumnPage && prev.x + prev.width < 0.5 && current.x > 0.49 && gap > MIDLINE_GAP) ||
+      (bridgesMidlineCols && gap > Math.max(MIDLINE_GAP, 0.015)) ||
+      (bridgesCenterGutter && gap > Math.max(COLUMN_GAP, 0.02));
+    if (axisTickSplit || gap > threshold || crossesMidline) flush(i);
   }
   flush(boxes.length);
   return lines;
@@ -252,6 +307,7 @@ export async function extractPageLines(
 ): Promise<TextLine[]> {
   const viewport = page.getViewport({ scale: 1 });
   const content = await page.getTextContent();
+  const styles = (content as { styles?: Record<string, { fontFamily?: string }> }).styles;
   const boxes: TextBox[] = [];
 
   for (const raw of content.items) {
@@ -260,17 +316,31 @@ export async function extractPageLines(
     if (!item.str || !item.str.trim()) continue;
 
     const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+    // 过滤 90° 侧边 arXiv 水印、旋转坐标轴标签与热力图斜体标注
+    if (Math.abs(tx[1]) > 0.15 * Math.max(1e-6, Math.abs(tx[0]))) continue;
+
+    const fontName = 'fontName' in item && typeof item.fontName === 'string' ? item.fontName : '';
+    const fontFamily = fontName && styles?.[fontName]?.fontFamily ? styles[fontName].fontFamily : '';
+    const hasMathFontOrPua =
+      MATH_OR_PUA_GLYPH_RE.test(item.str) ||
+      MATH_FONT_RE.test(fontName) ||
+      MATH_FONT_RE.test(fontFamily);
+
+    const normalized = normalizePdfText(item.str);
+    if (!normalized.trim()) continue;
+
     const fontHeight = Math.hypot(tx[2], tx[3]) || item.height || 8;
     const left = tx[4];
     const baselineY = tx[5] / viewport.height;
 
     boxes.push({
-      text: item.str,
+      text: normalized,
       x: left / viewport.width,
       y: baselineY - fontHeight / viewport.height,
       width: (item.width * viewport.scale) / viewport.width,
       height: fontHeight / viewport.height,
       baseline: baselineY,
+      hasMathFontOrPua,
     });
   }
 
@@ -281,25 +351,67 @@ export async function extractPageLines(
   boxes.sort((a, b) => a.y - b.y || a.x - b.x);
   const twoColumnPage = looksTwoColumn(boxes);
 
-  // 1) 按基线聚类成“同一视觉行”
-  const groups: TextBox[][] = [];
+  // 1) 按基线与字号兼容性聚类成“同一视觉行”，避免上一行下标掉进下一行正文
+  interface RowGroup {
+    boxes: TextBox[];
+    top: number;
+    height: number;
+    baseline: number;
+  }
+  const groups: RowGroup[] = [];
   for (const box of boxes) {
-    let placed = false;
+    let bestIdx = -1;
+    let bestBaselineDiff = Infinity;
     for (let i = groups.length - 1; i >= 0; i -= 1) {
       const group = groups[i];
-      const diff = Math.abs(group[0].y - box.y);
-      if (diff <= LINE_TOLERANCE) {
-        group.push(box);
-        placed = true;
-        break;
+      if (group.top < box.y - Math.max(LINE_TOLERANCE * 1.6, group.height * 0.85)) break;
+
+      const topDiff = Math.abs(group.top - box.y);
+      const baseDiff = Math.abs(group.baseline - box.baseline);
+      const maxH = Math.max(group.height, box.height, 1e-6);
+      const minH = Math.min(group.height, box.height);
+
+      let compatible = false;
+      if (minH / maxH >= 0.85) {
+        compatible = topDiff <= LINE_TOLERANCE && baseDiff <= Math.max(LINE_TOLERANCE, maxH * 0.55);
+      } else if (box.height < group.height * 0.85) {
+        // 小字号上标或下标：允许归入其宿主行
+        const withinSubTop =
+          box.y >= group.top - group.height * 0.35 &&
+          box.y <= group.top + Math.max(LINE_TOLERANCE * 1.35, group.height * 0.72);
+        const withinSubBase =
+          box.baseline >= group.baseline - group.height * 0.65 &&
+          box.baseline <= group.baseline + group.height * 0.42;
+        compatible = (topDiff <= LINE_TOLERANCE || withinSubTop) && withinSubBase;
+      } else {
+        // 先出现的小字号上标（如 Evidence14 中 y 稍小的 "14"）与随后到达的正文基线兼容
+        const withinHostBase =
+          group.baseline >= box.baseline - box.height * 0.65 &&
+          group.baseline <= box.baseline + box.height * 0.42;
+        compatible = topDiff <= LINE_TOLERANCE && withinHostBase;
       }
-      if (group[0].y < box.y - LINE_TOLERANCE) break;
+
+      if (compatible && baseDiff < bestBaselineDiff) {
+        bestBaselineDiff = baseDiff;
+        bestIdx = i;
+      }
     }
-    if (!placed) groups.push([box]);
+
+    if (bestIdx >= 0) {
+      const group = groups[bestIdx];
+      group.boxes.push(box);
+      if (box.height > group.height * 1.12) {
+        group.top = box.y;
+        group.height = box.height;
+        group.baseline = box.baseline;
+      }
+    } else {
+      groups.push({ boxes: [box], top: box.y, height: box.height, baseline: box.baseline });
+    }
   }
 
   // 2) 同一行内按水平大间距断成不同栏 / 文本块
-  const lines = groups.flatMap(group => textLinesFromRow(group, pageNumber, twoColumnPage));
+  const lines = groups.flatMap((group) => textLinesFromRow(group.boxes, pageNumber, twoColumnPage));
 
   return lines.sort((a, b) => a.baseline - b.baseline || a.rect.x - b.rect.x);
 }

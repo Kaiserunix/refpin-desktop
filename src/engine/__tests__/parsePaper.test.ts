@@ -37,6 +37,10 @@ describe('reader parse lifecycle (multi-tab store)', () => {
     expect(reader.citationsByPage).toEqual(evaluation.citationsByPage);
     expect(reader.referencesMap).toEqual(evaluation.referencesMap);
     expect(reader.referencesMap['ref-3']).toBeDefined();
+    expect(reader.docIsTwoCol).toBe(false);
+    expect(reader.refRange).toMatchObject({ startPage: 2, endPage: 2 });
+    expect(reader.zonesByPage?.[1]).toMatchObject({ pageNumber: 1, isTwoCol: false });
+    expect(reader.zonesByPage?.[2]).toMatchObject({ pageNumber: 2, isTwoCol: false });
     expect(
       reader.citationsByPage[1].map((c) => [c.id, c.rawText, c.targetKeys, c.nativeDest?.pageNumber]),
     ).toEqual([

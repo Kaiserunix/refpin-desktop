@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getDocument, type PDFPageProxy } from 'pdfjs-dist';
-import { computePdfFingerprint, extractPageLines, loadPdfDocument, loadReaderPdf } from '../pdfLoader';
+import {
+  computePdfFingerprint,
+  extractPageLines,
+  loadPdfDocument,
+  loadReaderPdf,
+  textLinesFromRow,
+} from '../pdfLoader';
 import { detectCitations } from '../citationDetector';
 import { annotationDoc } from './fixtures';
 
@@ -24,6 +30,106 @@ it('retains font size and true baseline across separately positioned PDF citatio
     referencesMap: { 'ref-14': { key: 'ref-14', index: 14, pageNumber: 3, rawText: 'Work.' } },
   });
   expect(result[1].map(c => [c.rawText, c.targetKeys])).toEqual([['14', ['ref-14']]]);
+});
+
+describe('extractPageLines geometry and normalization hardening', () => {
+  const mockPage = (items: object[], styles?: Record<string, { fontFamily?: string }>) =>
+    ({
+      getViewport: () => ({ width: 1000, height: 1000, scale: 1, transform: [1, 0, 0, 1, 0, 0] }),
+      getTextContent: async () => ({ items, styles }),
+    }) as unknown as PDFPageProxy;
+
+  it('filters 90-degree rotated margin stamps while keeping horizontal body text and column rules unchanged', async () => {
+    const page = mockPage([
+      // 90-degree rotated arXiv stamp: tx = [0, -12, 12, 0, 52, 680]
+      { str: 'arXiv:1512.03385v1 [cs.CV] 10 Dec 2015', width: 220, transform: [0, -12, 12, 0, 52, 680] },
+      // Horizontal right-column body line
+      { str: 'such degradation is not caused by overfitting', width: 320, transform: [10, 0, 0, 10, 510, 680] },
+    ]);
+    const lines = await extractPageLines(page, 1);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toBe('such degradation is not caused by overfitting');
+    // TextLine.column rule remains unchanged (width <= 0.62 && centerX >= 0.5 -> 'right')
+    expect(lines[0].column).toBe('right');
+  });
+
+  it('records hasMathFontOrPua before NFKC normalization and normalizes Kangxi radicals while preserving superscripts', async () => {
+    const page = mockPage(
+      [
+        // Kangxi radical '⼀' (U+2F00) + ligature 'ﬁ' + Unicode superscript '¹⁴'
+        { str: '⼀个ﬁ测试¹⁴', width: 120, transform: [12, 0, 0, 12, 100, 120], fontName: 'g_f1' },
+        // Mathematical italic '𝑁' (U+1D441) gets NFKC'd to 'N', but hasMathFontOrPua must stay true
+        { str: '𝑁 = 4', width: 60, transform: [12, 0, 0, 12, 350, 220], fontName: 'g_f2' },
+        // CMap PUA glyph + CMMI font name
+        { str: '\uE001x', width: 40, transform: [12, 0, 0, 12, 350, 320], fontName: 'CMMI10' },
+      ],
+      { g_f1: { fontFamily: 'sans-serif' }, g_f2: { fontFamily: 'serif' } },
+    );
+    const lines = await extractPageLines(page, 1);
+    expect(lines[0].text).toBe('一个fi测试¹⁴');
+    expect(lines[0].hasMathFontOrPua).toBe(false);
+    expect(lines[1].text).toBe('N = 4');
+    expect(lines[1].hasMathFontOrPua).toBe(true);
+    expect(lines[2].hasMathFontOrPua).toBe(true);
+  });
+
+  it('splits non-superscript axis-tick glue while preserving superscript citations and 1-col math kerning', () => {
+    // Axis tick with smaller font and wide gap ("price" + "0.25")
+    const tickSplit = textLinesFromRow(
+      [
+        { text: 'Incremental residential price', x: 0.14, y: 0.25, width: 0.17, height: 0.012, baseline: 0.262 },
+        { text: '0.25', x: 0.322, y: 0.254, width: 0.022, height: 0.008, baseline: 0.262 },
+      ],
+      10,
+      false,
+    );
+    expect(tickSplit.map((l) => l.text)).toEqual(['Incremental residential price', '0.25']);
+
+    // Baseline jump split across gap > 0.006
+    const baseSplit = textLinesFromRow(
+      [
+        { text: 'detectors', x: 0.1, y: 0.79, width: 0.08, height: 0.012, baseline: 0.802 },
+        { text: '-0.4', x: 0.188, y: 0.783, width: 0.02, height: 0.009, baseline: 0.792 },
+      ],
+      2,
+      false,
+    );
+    expect(baseSplit.map((l) => l.text)).toEqual(['detectors', '-0.4']);
+
+    // Same-font 1-col inline math kerning gap stays unified (e.g., around $d_k$)
+    const mathMerge = textLinesFromRow(
+      [
+        { text: 'dimension', x: 0.17, y: 0.4, width: 0.09, height: 0.012, baseline: 0.412 },
+        { text: 'dk', x: 0.284, y: 0.4, width: 0.018, height: 0.012, baseline: 0.412 },
+        { text: 'and values', x: 0.322, y: 0.4, width: 0.09, height: 0.012, baseline: 0.412 },
+      ],
+      4,
+      false,
+    );
+    expect(mathMerge.map((l) => l.text)).toEqual(['dimension dk and values']);
+
+    // Never bridges a 2-column center gutter even when twoColumnPage is false
+    const gutterSplit = textLinesFromRow(
+      [
+        { text: 'Left: the', x: 0.42, y: 0.796, width: 0.048, height: 0.011, baseline: 0.807 },
+        { text: '18-layer plain net is of a similar form', x: 0.505, y: 0.795, width: 0.38, height: 0.011, baseline: 0.806 },
+      ],
+      4,
+      false,
+    );
+    expect(gutterSplit).toHaveLength(2);
+  });
+
+  it('assigns subscript boxes to their parent line rather than the following body line', async () => {
+    const page = mockPage([
+      { str: '6.9', width: 20, transform: [12, 0, 0, 12, 300, 788] },
+      { str: '−0.4', width: 18, transform: [8.4, 0, 0, 8.4, 322, 791.5] },
+      { str: 'amount and inverted (to account for the detectors', width: 312, transform: [12, 0, 0, 12, 85, 802] },
+    ]);
+    const lines = await extractPageLines(page, 2);
+    expect(lines.some((l) => l.text.includes('detectors−0.4') || l.text.includes('detectors-0.4'))).toBe(false);
+    expect(lines.some((l) => l.text.includes('amount and inverted'))).toBe(true);
+  });
 });
 
 describe('PDF fingerprint', () => {

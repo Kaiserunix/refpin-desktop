@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { extractAssets, recropPageRegion } from '../assetExtractor';
+import { parseCaptionLabel } from '../captionLabel';
 import { textLine } from './fixtures';
 
 const rect = { x: 0, y: 0, width: 0.5, height: 0.25 };
@@ -121,5 +122,128 @@ describe('structured PDF assets', () => {
     expect(y + height).toBeGreaterThanOrEqual(0.172);
     expect(y + height).toBeLessThan(0.24);
     expect(assets['sec-3.2'].cropRect.height).toBeCloseTo(0.25, 2);
+  });
+});
+
+describe('caption labels, CVPR bottom tables, and half-page column clamp', () => {
+  it('supports Roman numerals, no-dot captions, and (continued) while rejecting inline prose references', () => {
+    expect(parseCaptionLabel('TABLE I. Source parameters for GW150914.')).toMatchObject({
+      kind: 'table',
+      number: 'I',
+      label: 'Table I',
+    });
+    expect(parseCaptionLabel('FIG. IV: Detector strain spectra.')).toMatchObject({
+      kind: 'figure',
+      number: 'IV',
+      label: 'Figure IV',
+    });
+    expect(parseCaptionLabel('Fig 7. Topological signatures: persistence encodes peak isolation.')).toMatchObject({
+      kind: 'figure',
+      number: '7',
+      label: 'Figure 7',
+    });
+    expect(parseCaptionLabel('Table 6. (continued) (b) The nine PTI descriptors.')).toMatchObject({
+      kind: 'table',
+      number: '6',
+      label: 'Table 6',
+      continued: true,
+    });
+
+    // Inline prose references must NEVER hijack captions
+    expect(parseCaptionLabel('Fig. 3) that measures gravitational-wave strain as a difference')).toBeNull();
+    expect(parseCaptionLabel('Fig. 6 (middle) shows the behaviors of ResNets.')).toBeNull();
+    expect(parseCaptionLabel('Table 13 compares the localization results.')).toBeNull();
+    expect(parseCaptionLabel('Table 2 maps each component to the shape information captured.')).toBeNull();
+    expect(parseCaptionLabel('Fig. 4 shows the search results.')).toBeNull();
+    expect(parseCaptionLabel('Table I in Section 2 discusses parameters.')).toBeNull();
+  });
+
+  function setupBoxCanvas(boxes: Array<{ x0: number; x1: number; y0: number; y1: number; rules?: number[] }>) {
+    const toDataURL = vi.fn((type: string) => `data:${type};base64,AA==`);
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        toDataURL,
+        getContext: () => ({
+          getImageData: (_x: number, _y: number, width: number, height: number) => {
+            const data = new Uint8ClampedArray(width * height * 4).fill(255);
+            const paint = (x0: number, x1: number, y0: number, y1: number) => {
+              const px0 = Math.max(0, Math.floor(x0 * width));
+              const px1 = Math.min(width - 1, Math.ceil(x1 * width));
+              const py0 = Math.max(0, Math.floor(y0 * height));
+              const py1 = Math.min(height - 1, Math.ceil(y1 * height));
+              for (let y = py0; y <= py1; y += 1) {
+                for (let x = px0; x <= px1; x += 1) {
+                  const o = (y * width + x) * 4;
+                  data[o] = 0;
+                  data[o + 1] = 0;
+                  data[o + 2] = 0;
+                }
+              }
+            };
+            for (const b of boxes) {
+              paint(b.x0, b.x1, b.y0, b.y1);
+              for (const r of b.rules ?? []) paint(b.x0, b.x1, r, r + 0.002);
+            }
+            return { width, height, data };
+          },
+          drawImage: vi.fn(),
+        }),
+      }),
+    });
+    const getViewport = vi.fn(({ scale }: { scale: number }) => ({ width: scale * 300, height: scale * 400 }));
+    const render = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }));
+    const doc = { getPage: async () => ({ getViewport, render }) } as unknown as PDFDocumentProxy;
+    return { doc };
+  }
+
+  it('rescues CVPR bottom-captioned tables by scanning upward when table ink and rules lie above the caption', async () => {
+    const { doc } = setupBoxCanvas([
+      { x0: 0.08, x1: 0.45, y0: 0.12, y1: 0.25, rules: [0.12, 0.16, 0.25] },
+    ]);
+    const lines = [
+      textLine('Table 2. Top-1 error on ImageNet validation.', { x: 0.08, y: 0.27, width: 0.38 }),
+      textLine('We evaluate our models on standard benchmarks.', { x: 0.08, y: 0.30, width: 0.38 }),
+      textLine('All training hyperparameters follow standard setups.', { x: 0.08, y: 0.32, width: 0.38 }),
+      ...[0.12, 0.14, 0.16, 0.18].map((y) =>
+        textLine('Right column prose paragraph line continues here.', { x: 0.51, y, width: 0.39 }),
+      ),
+    ];
+    const assets = await extractAssets(doc, { 1: lines });
+    expect(assets['tab-2']).toBeDefined();
+    expect(assets['tab-2'].cropRect.y).toBeLessThan(0.15);
+    expect(assets['tab-2'].cropRect.y + assets['tab-2'].cropRect.height).toBeLessThanOrEqual(0.28);
+  });
+
+  it('clamps half-page figures to their own half when the opposite half contains aligned body prose (ResNet p4)', async () => {
+    const { doc } = setupBoxCanvas([
+      // Left half diagram ink + right half prose ink
+      { x0: 0.08, x1: 0.44, y0: 0.10, y1: 0.74 },
+      { x0: 0.51, x1: 0.90, y0: 0.10, y1: 0.74 },
+    ]);
+    const lines = [
+      textLine('Figure 3. Example network architectures for ImageNet.', { x: 0.08, y: 0.80, width: 0.36 }),
+      ...[0.10, 0.12, 0.14, 0.16, 0.18].map((y) =>
+        textLine('Residual Network. Based on the above plain network we add.', { x: 0.505, y, width: 0.39 }),
+      ),
+    ];
+    const assets = await extractAssets(doc, { 1: lines });
+    expect(assets['fig-3']).toBeDefined();
+    expect(assets['fig-3'].cropRect.x + assets['fig-3'].cropRect.width).toBeLessThanOrEqual(0.505);
+  });
+
+  it('collects long multi-line captions (>5 lines) without breaking on opposite-column text', async () => {
+    const { doc } = setupBoxCanvas([{ x0: 0.08, x1: 0.90, y0: 0.12, y1: 0.50 }]);
+    const captionLines = Array.from({ length: 10 }, (_, idx) =>
+      textLine(idx === 0 ? 'FIG. 1. First row shows strain data.' : `Continuation line ${idx + 1} of the caption.`, {
+        x: 0.08,
+        y: 0.55 + idx * 0.015,
+        width: 0.82,
+      }),
+    );
+    const assets = await extractAssets(doc, { 1: captionLines });
+    expect(assets['fig-1']).toBeDefined();
+    expect(assets['fig-1'].caption).toContain('Continuation line 10');
   });
 });

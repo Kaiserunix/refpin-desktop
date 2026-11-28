@@ -1,7 +1,23 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type {
+  NormalizedRect,
+  PageLayoutZones,
+  PaperAsset,
+  ProtectedZone,
+  RefRange,
+  RichSegment,
+} from '../types/paper';
+import { parseCaptionLabel } from './captionLabel';
+import {
+  collectPageCaptions,
+  detectPageLayoutZones,
+  ensureDocLayoutPrior,
+  isSkipProtectedZoneKind,
+  type PageCaptionSpan,
+} from './layoutZones';
 import { extractPageLines } from './pdfLoader';
 import type { TextLine } from './types';
-import type { NormalizedRect, PageLayoutZones, RefRange, RichSegment } from '../types/paper';
+import { isInsideRefRange } from './utils';
 
 export interface PdfParagraphBlock {
   id: string;
@@ -27,9 +43,28 @@ export interface ExtractPageBlocksOptions {
   layoutZones?: PageLayoutZones;
   zonesByPage?: Record<number, PageLayoutZones>;
   lines?: TextLine[];
+  assetsMap?: Record<string, PaperAsset>;
 }
 
-type ParagraphLine = Pick<TextLine, 'text' | 'rect'>;
+type ParagraphLine = Pick<TextLine, 'text' | 'rect'> & Partial<Pick<TextLine, 'hasMathFontOrPua'>>;
+
+const SLOT_CLEARANCE = 0.003;
+const MAX_BODY_LINES = 22;
+const SOFT_BODY_LINES = 16;
+
+function rectArea(r: NormalizedRect): number {
+  return Math.max(0, r.width) * Math.max(0, r.height);
+}
+
+function overlapArea(a: NormalizedRect, b: NormalizedRect): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+function horizontalOverlap(a: NormalizedRect, b: NormalizedRect): number {
+  return Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+}
 
 function mergeLinesToText(lines: ParagraphLine[]): string {
   let acc = '';
@@ -81,27 +116,70 @@ function looksLikePageNoise(text: string, y: number): boolean {
   const trimmed = text.trim();
   if (!trimmed) return true;
   if (trimmed.length <= 3 && /^\d+$/.test(trimmed)) return true;
-  if (y < 0.04 || y > 0.96) {
-    if (trimmed.length < 52) return true;
+  if (y < 0.048 || y > 0.955) {
+    if (trimmed.length < 72) return true;
   }
   return false;
 }
 
-function isHeadingText(text: string): boolean {
-  if (text.length > 100) return false;
-  return /^(?:\d+(?:\.\d+)*\.?\s+[A-Z\u4e00-\u9fa5]|Abstract|Introduction|Conclusion|Conclusions|Discussion|Related Work|Background|Method|Methodology|Experiments|Results|Evaluation|Limitations|Acknowledgments?|References|Appendix|摘要|引言|结论|参考文献)\b/i.test(
-    text,
-  );
+const NUMBERED_HEADING_RE =
+  /^(?:\d{1,2}(?:\.\d{1,2})*\.?\s+[A-Z\u4e00-\u9fa5]|[A-Z](?:\.\d+)+\.?\s+[A-Z\u4e00-\u9fa5]|[A-Z]\.\s+[A-Z][a-z])/;
+const NAMED_HEADING_RE =
+  /^(?:(?:[IVX]+\.?\s+)?(?:Abstract|Introduction|Conclusion|Conclusions|Discussion|Related Work|Background|Methods?|Methodology|Experiments?|Results?|Evaluation|Limitations|Acknowledgments?|Acknowledgements?|References|Appendix(?:\s+[A-Z0-9.]+)?|Supplementary(?:\s+[A-Z][a-zA-Z]+)*|ABSTRACT|INTRODUCTION|CONCLUSION|CONCLUSIONS|DISCUSSION|RELATED WORK|BACKGROUND|METHODS?|METHODOLOGY|EXPERIMENTS?|RESULTS?|EVALUATION|LIMITATIONS|ACKNOWLEDGMENTS?|ACKNOWLEDGEMENTS?|REFERENCES|APPENDIX)|(?:摘要|引言|绪论|相关工作|背景|方法|实验|结果|讨论|结论|局限性|致谢|参考文献|附录))(?:\s*[:：])?$/;
+
+/**
+ * 严格区分大小写的章节标题识别：
+ * - 修复原先末尾 `\b` 导致 `"3.4 Embeddings"` 失败的问题；
+ * - 拒绝小写表头 `"method"` 与句中 `"background equivalent..."`。
+ */
+export function isHeadingText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 100) return false;
+  if (/[,;，；]$/.test(trimmed)) return false;
+  if (NAMED_HEADING_RE.test(trimmed)) return true;
+  if (NUMBERED_HEADING_RE.test(trimmed)) {
+    // 排除像 "10.5% accuracy was observed." 这类句末带句号的完整正文句
+    if (/[.!?。！？]$/.test(trimmed) && trimmed.split(/\s+/).length > 8) return false;
+    return true;
+  }
+  return false;
 }
 
-function isCaptionText(text: string): boolean {
-  return /^(?:Fig(?:ure)?\.?\s*\d|Tab(?:le)?\.?\s*\d|Algorithm\s*\d|图\s*\d|表\s*\d)/i.test(
-    text,
-  );
+export function isCaptionText(text: string): boolean {
+  const trimmed = text.trim();
+  if (parseCaptionLabel(trimmed) !== null) return true;
+  return /^(?:Algorithm\s*\d+|算法\s*\d+)(?:\s*[:：.．—–-]|\s+[A-Z\u4e00-\u9fa5])/.test(trimmed);
+}
+
+/** 识别超大型合作组作者名单（如 LIGO p11-13）与编号机构清单（p14-16）。 */
+const CONSORTIUM_AUTHOR_PAIR_RE = /\b[A-Z]\.\s+(?:[A-Z]\.\s+)?[A-Z][A-Za-z'’\-]+,\s*\d{1,3}\b/g;
+const AFFILIATION_LINE_RE =
+  /^\d{1,3}\s+(?:[A-Z][A-Za-z'’\-]+(?:,\s*)?){1,8}.*(?:University|Institute|Observatory|Laboratory|Department|Center|Centre|College|School|Academy|National|Max Planck|INFN|CNRS|LIGO|NASA|CERN|Council|Hospital|Faculty|USA|Germany|Italy|France|United Kingdom|UK|Japan|Australia|Poland|Spain|Canada|India|China|Korea|Brazil|Russia|Netherlands|Belgium|Switzerland|Hungary|Sweden)\b/;
+
+function isConsortiumAuthorOrAffiliationBlock(text: string, lines: ParagraphLine[], pageNumber: number): boolean {
+  if (pageNumber <= 1) return false;
+  const authorPairs = text.match(CONSORTIUM_AUTHOR_PAIR_RE);
+  if (authorPairs && authorPairs.length >= 6) return true;
+  const affHits = lines.filter((l) => AFFILIATION_LINE_RE.test(l.text.trim())).length;
+  if (affHits >= 2 && affHits / Math.max(1, lines.length) >= 0.45) return true;
+  return false;
+}
+
+function isAffiliationRosterPage(lines: TextLine[], pageNumber: number): boolean {
+  if (pageNumber <= 1 || lines.length < 4) return false;
+  const affHits = lines.filter((l) => AFFILIATION_LINE_RE.test(l.text.trim())).length;
+  return affHits >= 4 && affHits / lines.length >= 0.35;
+}
+
+interface OverlaySkipContext {
+  colLeft?: number;
+  hasProtectedZones?: boolean;
+  insideProtectedZone?: boolean;
 }
 
 /**
- * 过滤插图内标注文字、纯数学公式行、数据表格行，避免原位译文盖住图表和公式。
+ * 过滤插图内标注文字、纯数学公式行、数据表格行，避免原位译文盖住图表和公式；
+ * 同时在处于所有保护区之外且左对齐正文栏边界时，挽救合法短正文行（如 "the matrix of outputs as:"）。
  */
 function shouldSkipBlockForOverlay(
   text: string,
@@ -110,18 +188,15 @@ function shouldSkipBlockForOverlay(
   isHeading: boolean,
   isCaption: boolean,
   pageNumber: number,
+  ctx?: OverlaySkipContext,
 ): boolean {
   if (isCaption) return false;
+  if (ctx?.insideProtectedZone) return true;
   if (isHeading) return false;
 
   // 第 1 页顶部标题允许覆盖
   if (pageNumber === 1 && rect.y < 0.24 && text.length >= 16) return false;
 
-  // 过短的孤立单行极可能是插图内部节点标签（如 "Multi-Head", "Add & Norm", "Nx"）或公式编号
-  if (lineCount === 1 && text.length < 28) return true;
-  if (rect.width < 0.16 && lineCount <= 2) return true;
-
-  // 统计字母/汉字占比与数字占比，排除纯公式和纯数值表
   const nonSpace = text.replace(/\s+/g, '');
   if (nonSpace.length < 8) return true;
 
@@ -143,7 +218,49 @@ function shouldSkipBlockForOverlay(
   if (digitRatio > 0.3 && words.length < 8) return true;
   if (letterRatio < 0.42) return true;
 
+  // 当保护区已启用，挽救左对齐正文栏边界上的合法短正文行与 Nature 无编号小节标题
+  const alignedWithMargin =
+    ctx?.colLeft !== undefined && Math.abs(rect.x - ctx.colLeft) <= 0.025;
+  const isRescuableBodyLine =
+    ctx?.hasProtectedZones &&
+    alignedWithMargin &&
+    text.length >= 12 &&
+    words.length >= 2 &&
+    letterRatio >= 0.52 &&
+    mathRatio <= 0.12 &&
+    digitRatio <= 0.3;
+
+  if (isRescuableBodyLine) return false;
+
+  // 过短的孤立单行极可能是插图内部节点标签（如 "Multi-Head", "Add & Norm", "Nx"）或公式编号
+  if (lineCount === 1 && text.length < 28) return true;
+  if (rect.width < 0.16 && lineCount <= 2) return true;
+
   return false;
+}
+
+interface GroupInternalOptions {
+  column?: 'left' | 'right' | 'full';
+  hasProtectedZones?: boolean;
+  skipZones?: ProtectedZone[];
+  captionLines?: Set<ParagraphLine>;
+}
+
+function estimateColumnMetrics(lines: ParagraphLine[]) {
+  const body = lines.filter((l) => l.rect.y > 0.05 && l.rect.y < 0.94 && l.rect.width >= 0.14);
+  const xs = body.map((l) => l.rect.x).sort((a, b) => a - b);
+  const widths = body.map((l) => l.rect.width).sort((a, b) => a - b);
+  const colLeft = xs.length ? xs[Math.floor(xs.length * 0.25)] : undefined;
+  const colWidth = widths.length ? widths[Math.floor(widths.length * 0.8)] : 0.4;
+
+  const gaps: number[] = [];
+  for (let i = 1; i < lines.length; i += 1) {
+    const g = lines[i].rect.y - (lines[i - 1].rect.y + lines[i - 1].rect.height);
+    if (g > 0.0005 && g < 0.015) gaps.push(g);
+  }
+  gaps.sort((a, b) => a - b);
+  const medianGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0;
+  return { colLeft, colWidth, medianGap };
 }
 
 export function groupParagraphBlocks(
@@ -151,27 +268,55 @@ export function groupParagraphBlocks(
   pageNumber: number,
   prefix: string,
   forExplanation = false,
+  internalOpts?: GroupInternalOptions,
 ): PdfParagraphBlock[] {
   const blocks: PdfParagraphBlock[] = [];
   if (lines.length === 0) return blocks;
 
   // 解释使用已有的阅读顺序（含 OCR），翻译层传入的是单栏原始文本行。
-  const sorted = forExplanation ? lines : [...lines].sort((a, b) => a.rect.y - b.rect.y);
+  const sorted = forExplanation ? lines : [...lines].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
+  const { colLeft, colWidth, medianGap } = estimateColumnMetrics(sorted);
+  const skipZones = internalOpts?.skipZones ?? [];
+  const captionLines = internalOpts?.captionLines;
+  const columnTag = internalOpts?.column;
+
   let bucket: ParagraphLine[] = [];
+  let bucketIsCaption = false;
   let idx = 0;
 
   const flush = () => {
     if (bucket.length === 0) return;
-    const text = mergeLinesToText(bucket);
-    const rect = unionRects(bucket);
-    const lineCount = bucket.length;
+    const currentLines = bucket;
+    const wasCaptionBucket = bucketIsCaption;
+    const text = mergeLinesToText(currentLines);
+    const rect = unionRects(currentLines);
+    const lineCount = currentLines.length;
     bucket = [];
+    bucketIsCaption = false;
 
     if (!text) return;
-    const heading = isHeadingText(text) || (pageNumber === 1 && idx === 0 && rect.y < 0.18 && lineCount <= 3);
-    const caption = isCaptionText(text);
+    if (!forExplanation && isConsortiumAuthorOrAffiliationBlock(text, currentLines, pageNumber)) {
+      return;
+    }
 
-    if (!forExplanation && shouldSkipBlockForOverlay(text, rect, lineCount, heading, caption, pageNumber)) {
+    const bArea = Math.max(1e-6, rectArea(rect));
+    const insideProtectedZone = skipZones.some(
+      (z) => overlapArea(rect, z.rect) / bArea > 0.25,
+    );
+    const caption = wasCaptionBucket || isCaptionText(text);
+    const heading =
+      !caption &&
+      !insideProtectedZone &&
+      (isHeadingText(text) || (pageNumber === 1 && idx === 0 && rect.y < 0.18 && lineCount <= 3));
+
+    if (
+      !forExplanation &&
+      shouldSkipBlockForOverlay(text, rect, lineCount, heading, caption, pageNumber, {
+        colLeft,
+        hasProtectedZones: internalOpts?.hasProtectedZones,
+        insideProtectedZone,
+      })
+    ) {
       return;
     }
 
@@ -184,14 +329,18 @@ export function groupParagraphBlocks(
       lineCount,
       isHeading: heading,
       isCaption: caption,
+      ...(columnTag ? { column: columnTag } : {}),
     });
   };
 
   for (const line of sorted) {
     if (looksLikePageNoise(line.text, line.rect.y)) continue;
 
+    const lineIsMarkedCaption = Boolean(captionLines?.has(line));
+
     if (bucket.length === 0) {
       bucket.push(line);
+      bucketIsCaption = lineIsMarkedCaption || isCaptionText(line.text.trim());
       continue;
     }
 
@@ -200,34 +349,88 @@ export function groupParagraphBlocks(
     const gap = line.rect.y - (prev.rect.y + prev.rect.height);
     const lineText = line.text.trim();
     const prevText = prev.text.trim();
+    const prevEndedSentence = /[.!?。！？"”’)\]]$/.test(prevText);
+
+    // 若已精确标记同一 caption 的连续行，绝不中途拆碎（保护 PRL/Bio 长图注）
+    if (bucketIsCaption && lineIsMarkedCaption && !isCaptionText(lineText)) {
+      if (gap <= Math.max(0.018, avgHeight * 1.25) && bucket.length < MAX_BODY_LINES) {
+        bucket.push(line);
+        continue;
+      }
+    }
 
     const heightJump =
       Math.abs(line.rect.height - prev.rect.height) > Math.min(line.rect.height, prev.rect.height) * 0.32;
-    const indentShift = line.rect.x - prev.rect.x > 0.016 && /[.!?。！？:]$/.test(prevText);
+
+    // \parskip=0pt 首行缩进切段（>= 0.009）：修复 ResNet p10 等 38 行巨块
+    const firstLineIndent =
+      !bucketIsCaption &&
+      prevEndedSentence &&
+      ((colLeft !== undefined &&
+        line.rect.x - colLeft >= 0.009 &&
+        prev.rect.x - colLeft < 0.007) ||
+        line.rect.x - prev.rect.x >= 0.009);
+
+    // 自适应段间距（如 CVPR \vspace 0.5em 段前小留白）
+    const paragraphGapJump =
+      !bucketIsCaption &&
+      medianGap > 0 &&
+      prevEndedSentence &&
+      gap > Math.max(medianGap * 1.48, medianGap + 0.0038);
+
+    // 句末短行 + 新行回左边界（处理无缩进无段距的齐头分段，如 topological-pk p23）
     const prevEndedShort =
-      /[.!?。！？]$/.test(prevText) &&
-      prev.rect.width < Math.max(line.rect.width, 0.32) * 0.72 &&
-      gap > avgHeight * 0.28;
-    const startsSpecial = isHeadingText(lineText) || isCaptionText(lineText);
-    const prevWasSpecial = bucket.length === 1 && isHeadingText(prevText);
+      !bucketIsCaption &&
+      /[.!?。！？"”’]$/.test(prevText) &&
+      ((prev.rect.width < Math.max(line.rect.width, 0.32) * 0.72 && gap > avgHeight * 0.28) ||
+        (colWidth >= 0.32 &&
+          prev.rect.width < colWidth * 0.72 &&
+          colLeft !== undefined &&
+          Math.abs(line.rect.x - colLeft) <= 0.015));
+
+    // 正文折行产生的 "Table 1. ERCOT..." 不打断当前段落
+    const isWrappedCaptionFalsePositive =
+      !bucketIsCaption &&
+      isCaptionText(lineText) &&
+      !lineIsMarkedCaption &&
+      gap <= avgHeight * 0.55 &&
+      !heightJump &&
+      !/[.!?。！？:]$/.test(prevText);
+
+    const startsSpecial =
+      (!isWrappedCaptionFalsePositive && (isCaptionText(lineText) || lineIsMarkedCaption)) ||
+      (!bucketIsCaption && isHeadingText(lineText));
+    const prevWasSpecial = bucket.length === 1 && !bucketIsCaption && isHeadingText(prevText);
+    const captionBoundary = bucketIsCaption !== lineIsMarkedCaption && captionLines !== undefined;
     const xDisjoint =
       line.rect.x > prev.rect.x + prev.rect.width + 0.02 ||
       prev.rect.x > line.rect.x + line.rect.width + 0.02;
+
+    // 巨块安全上限（16 行后遇句末切分，硬上限 22 行）
+    const hitSizeCap =
+      !bucketIsCaption &&
+      ((bucket.length >= SOFT_BODY_LINES && prevEndedSentence) || bucket.length >= MAX_BODY_LINES);
 
     if (
       (forExplanation && line.rect.y + avgHeight * 0.5 < prev.rect.y) ||
       gap > avgHeight * 0.85 ||
       heightJump ||
-      indentShift ||
+      firstLineIndent ||
+      paragraphGapJump ||
       prevEndedShort ||
       startsSpecial ||
       prevWasSpecial ||
-      xDisjoint
+      captionBoundary ||
+      xDisjoint ||
+      hitSizeCap
     ) {
       flush();
     }
 
     bucket.push(line);
+    if (bucket.length === 1) {
+      bucketIsCaption = lineIsMarkedCaption || (!isWrappedCaptionFalsePositive && isCaptionText(lineText));
+    }
   }
 
   flush();
@@ -235,42 +438,224 @@ export function groupParagraphBlocks(
 }
 
 /**
- * 提取单页 PDF 可原位覆盖翻译的正文段落块（带精确归一化坐标），
- * 自动避开插图、表格与独立公式，保留原始论文版面。
+ * 为每个段落块计算严格不向下越界侵入下一段落或图表/表格/公式保护区的 safeSlotRect。
+ */
+export function attachSafeSlotRects(
+  blocks: PdfParagraphBlock[],
+  protectedZones: ProtectedZone[],
+): PdfParagraphBlock[] {
+  const obstacleZones = protectedZones.filter((z) => isSkipProtectedZoneKind(z.kind));
+
+  for (const block of blocks) {
+    const bBottom = block.rect.y + block.rect.height;
+    let nextObstacleY = 0.975;
+
+    for (const other of blocks) {
+      if (other === block) continue;
+      if (other.rect.y < bBottom - 0.002) continue;
+      if (horizontalOverlap(block.rect, other.rect) <= 0.01) continue;
+      if (other.rect.y < nextObstacleY) nextObstacleY = other.rect.y;
+    }
+
+    for (const zone of obstacleZones) {
+      if (zone.rect.y < bBottom - 0.004) continue;
+      if (horizontalOverlap(block.rect, zone.rect) <= 0.01) continue;
+      if (zone.rect.y < nextObstacleY) nextObstacleY = zone.rect.y;
+    }
+
+    const targetBottom = nextObstacleY - SLOT_CLEARANCE;
+    const clampedBottom =
+      targetBottom >= bBottom
+        ? targetBottom
+        : Math.max(block.rect.y + 0.01, Math.min(bBottom, nextObstacleY - 0.002));
+
+    block.safeSlotRect = {
+      x: block.rect.x,
+      y: block.rect.y,
+      width: block.rect.width,
+      height: Math.max(0.01, Math.min(1 - block.rect.y, clampedBottom - block.rect.y)),
+    };
+  }
+
+  return blocks;
+}
+
+function isLineInProtectedZone(line: TextLine, skipZones: ProtectedZone[]): boolean {
+  const area = Math.max(1e-6, rectArea(line.rect));
+  const cx = line.rect.x + line.rect.width / 2;
+  const cy = line.rect.y + line.rect.height / 2;
+  for (const zone of skipZones) {
+    if (overlapArea(line.rect, zone.rect) / area > 0.3) return true;
+    if (
+      cx >= zone.rect.x - 0.002 &&
+      cx <= zone.rect.x + zone.rect.width + 0.002 &&
+      cy >= zone.rect.y - 0.002 &&
+      cy <= zone.rect.y + zone.rect.height + 0.002
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSpanningFullLine(line: TextLine): boolean {
+  if (line.rect.width > 0.56 || line.column === 'full') return true;
+  const center = line.rect.x + line.rect.width / 2;
+  return (
+    Math.abs(center - 0.5) < 0.08 &&
+    line.rect.x < 0.42 &&
+    line.rect.x + line.rect.width > 0.58
+  );
+}
+
+/**
+ * 提取单页 PDF 可原位覆盖翻译的正文段落块（带精确归一化坐标与 safeSlotRect），
+ * 自动避开插图、图表、表格、独立公式、参考文献区与合作组作者名单，保留原始论文版面。
  */
 export async function extractPdfPageBlocks(
   pdfDoc: PDFDocumentProxy,
   pageNumber: number,
   signal?: AbortSignal,
-  _opts?: ExtractPageBlocksOptions,
+  opts?: ExtractPageBlocksOptions,
 ): Promise<PdfParagraphBlock[]> {
   signal?.throwIfAborted();
+
+  // 无需等待 parsePaper 完成：按需拉取 WeakMap 缓存的极速文档先验
+  const needPrior = opts?.docIsTwoCol === undefined || opts?.refRange === undefined;
+  const prior = needPrior ? await ensureDocLayoutPrior(pdfDoc) : undefined;
+  signal?.throwIfAborted();
+
+  const effectiveRefRange =
+    opts?.refRange !== undefined
+      ? opts.refRange
+      : prior?.refRange ?? prior?.unheadedRefRange ?? null;
+  const docIsTwoCol = opts?.docIsTwoCol ?? prior?.isTwoCol;
+
   const page = await pdfDoc.getPage(pageNumber);
   signal?.throwIfAborted();
-  const lines = await extractPageLines(page, pageNumber);
+
+  const lines =
+    opts?.lines ??
+    prior?.linesByPage[pageNumber] ??
+    (await extractPageLines(page, pageNumber));
   signal?.throwIfAborted();
   if (lines.length === 0) return [];
 
-  const leftLines = lines.filter((l) => l.column === 'left');
-  const rightLines = lines.filter((l) => l.column === 'right');
-  const fullLines = lines.filter((l) => l.column === 'full');
+  // 整页编号机构名录（如 LIGO p14-16）直接跳过
+  if (isAffiliationRosterPage(lines, pageNumber)) return [];
 
-  const isTwoCol = leftLines.length >= 4 && rightLines.length >= 4;
-  if (!isTwoCol) {
-    return groupParagraphBlocks(lines, pageNumber, 'all');
+  const layoutZones =
+    opts?.layoutZones ??
+    opts?.zonesByPage?.[pageNumber] ??
+    (await detectPageLayoutZones(page, lines, {
+      docIsTwoCol,
+      refRange: effectiveRefRange,
+      assetsMap: opts?.assetsMap,
+      captions: prior?.captionsByPage[pageNumber],
+    }));
+  signal?.throwIfAborted();
+
+  const skipZones = layoutZones.zones.filter((z) => isSkipProtectedZoneKind(z.kind));
+  const captions: PageCaptionSpan[] =
+    prior?.captionsByPage[pageNumber] ??
+    collectPageCaptions(lines, pageNumber, layoutZones.isTwoCol, effectiveRefRange);
+  const captionLineSet = new Set<ParagraphLine>(captions.flatMap((c) => c.lines));
+
+  // 过滤参考文献区间 + 图表/表格/公式/页眉页脚保护区（图注行强制保留）
+  const activeLines = lines.filter((line) => {
+    const cy = line.rect.y + line.rect.height / 2;
+    if (isInsideRefRange(pageNumber, cy, effectiveRefRange ?? undefined)) return false;
+    if (captionLineSet.has(line)) return true;
+    return !isLineInProtectedZone(line, skipZones);
+  });
+
+  if (activeLines.length === 0) return [];
+
+  const commonOpts: GroupInternalOptions = {
+    hasProtectedZones: true,
+    skipZones,
+    captionLines: captionLineSet,
+  };
+
+  let blocks: PdfParagraphBlock[];
+  if (!layoutZones.isTwoCol) {
+    blocks = groupParagraphBlocks(activeLines, pageNumber, 'all', false, {
+      ...commonOpts,
+      column: 'full',
+    });
+  } else {
+    // 按通栏行（标题、跨栏图注）切分纵向带，保持双栏自然阅读顺序且不跨图合并
+    const sorted = [...activeLines].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
+    const fullLines = sorted.filter(isSpanningFullLine);
+    const colLines = sorted.filter((l) => !isSpanningFullLine(l));
+    const leftLines = colLines.filter((l) => l.rect.x + l.rect.width / 2 < 0.5);
+    const rightLines = colLines.filter((l) => l.rect.x + l.rect.width / 2 >= 0.5);
+
+    if (fullLines.length === 0) {
+      blocks = [
+        ...groupParagraphBlocks(leftLines, pageNumber, 'left', false, { ...commonOpts, column: 'left' }),
+        ...groupParagraphBlocks(rightLines, pageNumber, 'right', false, { ...commonOpts, column: 'right' }),
+      ];
+    } else {
+      // 把相邻的通栏行聚成通栏带（顶部摘要/中间跨栏图注/底部通栏）
+      const fullBands: Array<{ top: number; bottom: number; lines: TextLine[] }> = [];
+      for (const fl of fullLines) {
+        const last = fullBands[fullBands.length - 1];
+        const hasColBetween =
+          last &&
+          colLines.some((c) => {
+            const cy = c.rect.y + c.rect.height / 2;
+            return cy > last.bottom + 0.002 && cy < fl.rect.y - 0.002;
+          });
+        if (last && !hasColBetween && fl.rect.y - last.bottom <= 0.04) {
+          last.lines.push(fl);
+          last.bottom = Math.max(last.bottom, fl.rect.y + fl.rect.height);
+        } else {
+          fullBands.push({ top: fl.rect.y, bottom: fl.rect.y + fl.rect.height, lines: [fl] });
+        }
+      }
+
+      blocks = [];
+      let cursorY = -Infinity;
+      let bandIdx = 0;
+
+      const emitCols = (fromY: number, toY: number, suffix: string) => {
+        const lSlice = leftLines.filter((l) => l.rect.y >= fromY && l.rect.y < toY);
+        const rSlice = rightLines.filter((l) => l.rect.y >= fromY && l.rect.y < toY);
+        if (lSlice.length) {
+          blocks.push(
+            ...groupParagraphBlocks(lSlice, pageNumber, suffix ? `left${suffix}` : 'left', false, {
+              ...commonOpts,
+              column: 'left',
+            }),
+          );
+        }
+        if (rSlice.length) {
+          blocks.push(
+            ...groupParagraphBlocks(rSlice, pageNumber, suffix ? `right${suffix}` : 'right', false, {
+              ...commonOpts,
+              column: 'right',
+            }),
+          );
+        }
+      };
+
+      for (let i = 0; i < fullBands.length; i += 1) {
+        const fb = fullBands[i];
+        emitCols(cursorY, fb.top, bandIdx === 0 ? '' : `-${bandIdx}`);
+        const prefix = i === 0 && cursorY === -Infinity && fb.top < 0.35 ? 'top' : i === fullBands.length - 1 ? 'bot' : `mid-${i}`;
+        blocks.push(
+          ...groupParagraphBlocks(fb.lines, pageNumber, prefix, false, {
+            ...commonOpts,
+            column: 'full',
+          }),
+        );
+        cursorY = fb.bottom;
+        bandIdx += 1;
+      }
+      emitCols(cursorY, Infinity, bandIdx === 0 ? '' : `-${bandIdx}`);
+    }
   }
 
-  const colTop = Math.min(
-    ...leftLines.map((l) => l.rect.y),
-    ...rightLines.map((l) => l.rect.y),
-  );
-  const topFull = fullLines.filter((l) => l.rect.y < colTop + 0.01);
-  const bottomFull = fullLines.filter((l) => l.rect.y >= colTop + 0.01);
-
-  return [
-    ...groupParagraphBlocks(topFull, pageNumber, 'top'),
-    ...groupParagraphBlocks(leftLines, pageNumber, 'left'),
-    ...groupParagraphBlocks(rightLines, pageNumber, 'right'),
-    ...groupParagraphBlocks(bottomFull, pageNumber, 'bot'),
-  ];
+  return attachSafeSlotRects(blocks, layoutZones.zones);
 }

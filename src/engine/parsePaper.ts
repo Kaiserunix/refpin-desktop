@@ -15,6 +15,11 @@ import { parseGlossary, type GlossaryResult } from './glossaryParser';
 import type { LinesByPage, RefRange, TextLine } from './types';
 import { extractPdfOutline } from './outlineParser';
 import { cachePageLines } from './pageLinesCache';
+import {
+  detectPageLayoutZones,
+  resetLayoutZonesCache,
+  seedDocLayoutPrior,
+} from './layoutZones';
 
 export interface ParsePaperResult extends GlossaryResult {
   backlinksMap: ReturnType<typeof buildBacklinksMap>;
@@ -62,8 +67,32 @@ function scannedPaper(doc: PDFDocumentProxy, pages: number[], linesByPage: Lines
         refRange = refs.refRange;
         linesByPage = all;
         cachePageLines(doc, changed, true);
-        result = { ...result, ...glossary, assetsMap, referencesMap: refs.referencesMap, citationsByPage,
-          isImageOnly: false, backlinksMap: buildBacklinksMap(citationsByPage, glossary.glossaryMentionsByPage) };
+        const prior = seedDocLayoutPrior(doc, all, refs.refRange ?? null);
+        const zonesByPage: Record<number, PageLayoutZones> = { ...(result.zonesByPage ?? {}) };
+        try {
+          const pdfPage = await doc.getPage(page);
+          signal.throwIfAborted();
+          zonesByPage[page] = await detectPageLayoutZones(pdfPage, lines, {
+            docIsTwoCol: prior.isTwoCol,
+            refRange: refs.refRange ?? prior.unheadedRefRange ?? null,
+            assetsMap,
+            captions: prior.captionsByPage[page],
+          });
+        } catch {
+          signal.throwIfAborted();
+        }
+        result = {
+          ...result,
+          ...glossary,
+          assetsMap,
+          referencesMap: refs.referencesMap,
+          citationsByPage,
+          isImageOnly: false,
+          refRange: refs.refRange ?? prior.unheadedRefRange ?? null,
+          docIsTwoCol: prior.isTwoCol,
+          zonesByPage,
+          backlinksMap: buildBacklinksMap(citationsByPage, glossary.glossaryMentionsByPage),
+        };
       }
       pending.delete(page);
       return result;
@@ -120,16 +149,37 @@ export async function parsePaper(
 ): Promise<ParsePaperResult> {
   signal?.throwIfAborted();
   resetAssetCache(doc);
+  resetLayoutZonesCache(doc);
   const { linesByPage, referencesMap, refRange, citationsByPage, scannedPages } = await parsePaperCitations(doc, {
     onProgress, signal, onLines: lines => cachePageLines(doc, lines),
   });
+  const prior = seedDocLayoutPrior(doc, linesByPage, refRange ?? null);
+  const effectiveRefRange = refRange ?? prior.unheadedRefRange ?? null;
   const glossary = parseGlossary(linesByPage, { refRange, citationsByPage, signal });
 
   const assetsMap = await extractAssets(doc, linesByPage, {
     refRange,
     signal,
-    onProgress: (percent) => onProgress(40 + Math.round(percent * 0.58)),
+    onProgress: (percent) => onProgress(40 + Math.round(percent * 0.54)),
   });
+
+  signal?.throwIfAborted();
+  const zonesByPage: Record<number, PageLayoutZones> = {};
+  for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
+    signal?.throwIfAborted();
+    try {
+      const page = await doc.getPage(pageNumber);
+      signal?.throwIfAborted();
+      zonesByPage[pageNumber] = await detectPageLayoutZones(page, linesByPage[pageNumber] ?? [], {
+        docIsTwoCol: prior.isTwoCol,
+        refRange: effectiveRefRange,
+        assetsMap,
+        captions: prior.captionsByPage[pageNumber],
+      });
+    } catch {
+      signal?.throwIfAborted();
+    }
+  }
 
   signal?.throwIfAborted();
   const outline = await extractPdfOutline(doc, signal);
@@ -137,13 +187,16 @@ export async function parsePaper(
   const isImageOnly = doc.numPages > 0 && Object.values(linesByPage).every((lines) => !lines.length);
   onProgress(100);
 
-  const result = {
+  const result: ParsePaperResult = {
     backlinksMap: buildBacklinksMap(citationsByPage, glossary.glossaryMentionsByPage),
     outline,
     assetsMap,
     referencesMap,
     citationsByPage,
     isImageOnly,
+    refRange: effectiveRefRange,
+    docIsTwoCol: prior.isTwoCol,
+    zonesByPage,
     ...glossary,
   };
   if (scannedPages.length) onScannedPages?.(scannedPaper(doc, scannedPages, linesByPage, result, refRange));
