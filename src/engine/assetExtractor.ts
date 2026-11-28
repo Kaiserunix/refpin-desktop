@@ -240,11 +240,18 @@ function overlapsBand(left: number, right: number, line: TextLine): boolean {
 
 /**
  * 判断一行是否像“正文段落”。
- * 图表内部的标签、表格单元格都是短行且不从栏位左边界开始，
- * 不能拿它们当裁切边界，否则 Table 1 会被表头行截断。
+ * 图表内部的标签、表格单元格、坐标轴刻度行不能拿来当裁切边界，
+ * 否则 Table 1 或 Figure 6 会被表头/坐标刻度截断。
  */
 function isParagraphLine(line: TextLine, isTwoCol: boolean): boolean {
   if (line.rect.width < 0.22) return false;
+  const trimmed = line.text.trim();
+  const nonSpace = trimmed.replace(/\s+/g, '');
+  if (nonSpace.length < 8) return false;
+  const letters = (nonSpace.match(/[A-Za-z\u4e00-\u9fa5]/g) || []).length;
+  const words = trimmed.split(/\s+/).filter((w) => /[A-Za-z\u4e00-\u9fa5]{2,}/.test(w));
+  // 排除坐标轴数字刻度行与短标签（如 "0  1  2  3  4  5  6"）
+  if (letters / nonSpace.length < 0.45 && words.length < 3) return false;
   if (line.column === 'full') return true;
   const [colLeft] = columnRange(line, isTwoCol);
   return Math.abs(line.rect.x - colLeft) < 0.09;
@@ -263,6 +270,109 @@ function columnRange(line: TextLine, isTwoCol: boolean): [number, number] {
   if (roughlyCentered) return [0.03, 0.97];
   if (line.column === 'left' || center < 0.5) return [0.03, 0.48];
   return [0.51, 0.97];
+}
+
+/** 统计指定半页内左对齐正文段落行数，供半页分栏夹紧守卫使用（修复 ResNet p4 fig-3）。 */
+function countAlignedHalfProse(pageLines: TextLine[], half: 'left' | 'right', exclude: Set<TextLine>): number {
+  const candidates = pageLines.filter((l) => {
+    if (exclude.has(l) || l.rect.width < 0.22) return false;
+    const right = l.rect.x + l.rect.width;
+    if (half === 'left') return right <= 0.505;
+    return l.rect.x >= 0.495;
+  });
+  if (candidates.length < 3) return 0;
+  let best = 0;
+  for (const anchor of candidates) {
+    let count = 0;
+    for (const other of candidates) {
+      if (Math.abs(other.rect.x - anchor.rect.x) <= 0.03) count += 1;
+    }
+    if (count > best) best = count;
+  }
+  return best;
+}
+
+function captionColumnBand(
+  group: TextLine[],
+  pageLines: TextLine[],
+  isTwoCol: boolean,
+): [number, number] {
+  const gLeft = Math.min(...group.map((l) => l.rect.x));
+  const gRight = Math.max(...group.map((l) => l.rect.x + l.rect.width));
+  const exclude = new Set(group);
+
+  // 半页分栏夹紧守卫：若 caption 完整落在左半页或右半页，且对侧半页存在 >= 3 行左对齐正文，则严格锁定在当前半页
+  if (gLeft >= 0.01 && gRight <= 0.502 && countAlignedHalfProse(pageLines, 'right', exclude) >= 3) {
+    return [0.02, 0.49];
+  }
+  if (gLeft >= 0.498 && gRight <= 0.99 && countAlignedHalfProse(pageLines, 'left', exclude) >= 3) {
+    return [0.51, 0.98];
+  }
+
+  const bars = group.map((item) => columnRange(item, isTwoCol));
+  return [Math.min(...bars.map((bar) => bar[0])), Math.max(...bars.map((bar) => bar[1]))];
+}
+
+/** 检测位图带内是否存在长水平表格横线（区分真实表格与普通正文段落）。 */
+function countHorizontalRulesInBand(
+  bitmap: PageBitmap,
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number,
+): number {
+  const startX = Math.max(0, x0);
+  const endX = Math.min(bitmap.width, x1);
+  const span = endX - startX;
+  if (span < 40) return 0;
+  const minRun = span * 0.35;
+  let rules = 0;
+  let lastRuleY = -10;
+  for (let y = Math.max(0, y0); y <= Math.min(bitmap.height - 1, y1); y += 1) {
+    let run = 0;
+    let found = false;
+    for (let x = startX; x < endX; x += 2) {
+      run = pixelIsDark(bitmap.image, x, y) ? run + 2 : 0;
+      if (run >= minRun) {
+        found = true;
+        break;
+      }
+    }
+    if (found) {
+      if (y - lastRuleY >= 4) rules += 1;
+      lastRuleY = y;
+    }
+  }
+  return rules;
+}
+
+/** 判断扫描带内容是否主要由正文段落构成（用于避免 CVPR 底部标题表格误选下方正文）。 */
+function bandLooksLikeProse(
+  pageLines: TextLine[],
+  captionLines: Set<TextLine>,
+  leftNorm: number,
+  rightNorm: number,
+  topNorm: number,
+  bottomNorm: number,
+): boolean {
+  const bandW = Math.max(0.1, rightNorm - leftNorm);
+  const inside = pageLines.filter((l) => {
+    if (captionLines.has(l)) return false;
+    const cy = l.rect.y + l.rect.height / 2;
+    return cy >= topNorm && cy <= bottomNorm && overlapsBand(leftNorm, rightNorm, l);
+  });
+  if (inside.length < 2) return false;
+  let proseCount = 0;
+  for (const l of inside) {
+    const trimmed = l.text.trim();
+    const nonSpace = trimmed.replace(/\s+/g, '');
+    if (!nonSpace) continue;
+    const letters = (nonSpace.match(/[A-Za-z\u4e00-\u9fa5]/g) || []).length;
+    if (l.rect.width >= bandW * 0.65 && letters / nonSpace.length >= 0.72) {
+      proseCount += 1;
+    }
+  }
+  return proseCount >= 2 && proseCount / inside.length >= 0.6;
 }
 
 function collectCaptions(
@@ -297,19 +407,36 @@ function collectCaptions(
           : `tab-${normalizeNumber(parsed.number)}`;
       if (seen.has(key)) continue;
 
-      // 合并 caption 描述行（长 caption 可能跨 4 行）
+      // 合并多行 caption（PRL / 生物医学长图注可达 15-22 行；跳过双栏页中同 Y 的对侧栏文本行）
       const group: TextLine[] = [line];
       let cursor = i + 1;
-      while (cursor < ordered.length && group.length < 5) {
+      while (cursor < ordered.length && group.length < 22) {
         const next = ordered[cursor];
         const prev = group[group.length - 1];
         const gap = next.rect.y - (prev.rect.y + prev.rect.height);
+        const maxGap = Math.max(0.014, prev.rect.height * 0.95);
+        if (gap > maxGap) break;
+        if (gap < -0.002 || !sameColumn(line, next)) {
+          cursor += 1;
+          continue;
+        }
+        const fontJumpedUp = next.rect.height > line.rect.height * 1.18;
+        const xOk = Math.abs(next.rect.x - line.rect.x) <= 0.028;
+        // 若该 Y 行在当前栏带内已有多个水平单元格（如 Table 1 下的 "Quantity ... Range"），则已进入表体
+        const hasRowSibling = ordered.some(
+          (other) =>
+            other !== next &&
+            Math.abs(other.rect.y - next.rect.y) <= 0.006 &&
+            sameColumn(line, other) &&
+            (other.rect.x > next.rect.x + next.rect.width + 0.02 ||
+              next.rect.x > other.rect.x + other.rect.width + 0.02),
+        );
         if (
-          gap < -0.002 ||
-          gap > 0.016 ||
-          Math.abs(next.rect.x - line.rect.x) > 0.03 ||
-          !sameColumn(prev, next) ||
-          parseCaptionLabel(next.text)
+          fontJumpedUp ||
+          !xOk ||
+          hasRowSibling ||
+          parseCaptionLabel(next.text) ||
+          parseStructureHeading(next.text)
         ) {
           break;
         }
@@ -320,9 +447,7 @@ function collectCaptions(
 
       const top = Math.min(...group.map((item) => item.rect.y));
       const bottom = Math.max(...group.map((item) => item.rect.y + item.rect.height));
-      const bars = group.map((item) => columnRange(item, isTwoCol));
-      const left = Math.min(...bars.map((bar) => bar[0]));
-      const right = Math.max(...bars.map((bar) => bar[1]));
+      const [left, right] = captionColumnBand(group, ordered, isTwoCol);
 
       captions.push({
         key,
@@ -500,12 +625,29 @@ export async function extractAssets(
       const pageLines = linesByPage[pageNumber] ?? [];
       const pageIsTwoCol = isTwoColumnPage(pageLines);
 
-      // 同一栏（用扩展后的 caption 栏带）的正文段落
+      // 同一栏（用扩展后的 caption 栏带）的正文段落；排除同行多单元格表格行（防表格自截断）
+      const isTableCellRow = (line: TextLine) =>
+        pageLines.some(
+          (other) =>
+            other !== line &&
+            overlapsBand(caption.left, caption.right, other) &&
+            Math.abs(other.rect.y - line.rect.y) <= 0.006 &&
+            (other.rect.x > line.rect.x + line.rect.width + 0.015 ||
+              line.rect.x > other.rect.x + other.rect.width + 0.015),
+        );
+      const captionStartX = caption.lines[0].rect.x;
+      const isIndentedTableRow = (line: TextLine) =>
+        caption.kind === 'table' &&
+        !pageIsTwoCol &&
+        captionStartX < 0.22 &&
+        line.rect.x - captionStartX >= 0.035;
       const above = pageLines
         .filter(
           (line) =>
             !captionLines.has(line) &&
             isParagraphLine(line, pageIsTwoCol) &&
+            !isTableCellRow(line) &&
+            !isIndentedTableRow(line) &&
             overlapsBand(caption.left, caption.right, line) &&
             line.rect.y + line.rect.height <= caption.top - 0.002,
         )
@@ -515,6 +657,8 @@ export async function extractAssets(
           (line) =>
             !captionLines.has(line) &&
             isParagraphLine(line, pageIsTwoCol) &&
+            !isTableCellRow(line) &&
+            !isIndentedTableRow(line) &&
             overlapsBand(caption.left, caption.right, line) &&
             line.rect.y >= caption.bottom + 0.002,
         )
@@ -556,69 +700,129 @@ export async function extractAssets(
       const captionTopPx = Math.floor(caption.top * bitmap.height);
       const captionBottomPx = Math.ceil(caption.bottom * bitmap.height);
 
-      let band: { top: number; bottom: number } | null = null;
-      let direction: 'up' | 'down' | null = null;
+      interface EvaluatedBand {
+        direction: 'up' | 'down';
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+        rules: number;
+        isProse: boolean;
+        gapPx: number;
+      }
+
+      const evaluateDirection = (dir: 'up' | 'down'): EvaluatedBand | null => {
+        const raw =
+          dir === 'up'
+            ? scanContentBand(bitmap, x0, x1, captionTopPx - 4, Math.floor(limitTop * bitmap.height))
+            : scanContentBand(bitmap, x0, x1, captionBottomPx + 4, Math.ceil(limitBottom * bitmap.height));
+        if (!raw) return null;
+        let y0 = raw.top;
+        let y1 = raw.bottom;
+        if (dir === 'up') y1 = Math.min(y1, captionTopPx - 2);
+        if (dir === 'down') y0 = Math.max(y0, captionBottomPx + 2);
+        if (y1 <= y0) return null;
+
+        const horizontal = trimHorizontal(bitmap, x0, x1, y0, y1);
+        const left = Math.max(0, (horizontal?.left ?? x0) - PAD_PX);
+        const right = Math.min(bitmap.width, (horizontal?.right ?? x1) + PAD_PX);
+        const top = Math.max(0, y0 - PAD_PX);
+        const bottom = Math.min(bitmap.height, y1 + PAD_PX);
+        const width = right - left;
+        const height = bottom - top;
+        if (width < 40 || height < 30) return null;
+
+        const rules = countHorizontalRulesInBand(bitmap, left, right, y0, y1);
+        const isProse = bandLooksLikeProse(
+          pageLines,
+          captionLines,
+          left / bitmap.width,
+          right / bitmap.width,
+          y0 / bitmap.height,
+          y1 / bitmap.height,
+        );
+        const gapPx = dir === 'up' ? Math.max(0, captionTopPx - y1) : Math.max(0, y0 - captionBottomPx);
+        return { direction: dir, left, right, top, bottom, width, height, rules, isProse, gapPx };
+      };
+
+      let chosen: EvaluatedBand | null = null;
+      let targetPageNumber = pageNumber;
+      let targetBitmap = bitmap;
 
       if (caption.kind === 'figure') {
-        band = scanContentBand(
-          bitmap,
-          x0,
-          x1,
-          captionTopPx - 4,
-          Math.floor(limitTop * bitmap.height),
-        );
-        if (band) direction = 'up';
-        if (!band) {
-          band = scanContentBand(
-            bitmap,
-            x0,
-            x1,
-            captionBottomPx + 4,
-            Math.ceil(limitBottom * bitmap.height),
+        const up = evaluateDirection('up');
+        const down = !up || up.isProse ? evaluateDirection('down') : null;
+        if (up && (!up.isProse || !down || down.isProse)) {
+          chosen = up;
+        } else if (down) {
+          chosen = down;
+        } else if (
+          caption.top < 0.14 &&
+          pageNumber > 1 &&
+          (linesByPage[pageNumber - 1]?.length ?? 0) <= 2
+        ) {
+          // 跨页整页插图兜底（如 topological-pk p19 整页图 + p20 顶部 Fig 7. 标题）
+          const prevBitmap = await getPageBitmap(doc, pageNumber - 1, RENDER_SCALE, signal);
+          signal?.throwIfAborted();
+          const prevBand = scanContentBand(
+            prevBitmap,
+            Math.floor(0.03 * prevBitmap.width),
+            Math.ceil(0.97 * prevBitmap.width),
+            Math.floor(0.96 * prevBitmap.height),
+            Math.floor(0.04 * prevBitmap.height),
           );
-          if (band) direction = 'down';
+          if (prevBand) {
+            const horiz = trimHorizontal(
+              prevBitmap,
+              Math.floor(0.03 * prevBitmap.width),
+              Math.ceil(0.97 * prevBitmap.width),
+              prevBand.top,
+              prevBand.bottom,
+            );
+            const left = Math.max(0, (horiz?.left ?? Math.floor(0.03 * prevBitmap.width)) - PAD_PX);
+            const right = Math.min(prevBitmap.width, (horiz?.right ?? Math.ceil(0.97 * prevBitmap.width)) + PAD_PX);
+            const top = Math.max(0, prevBand.top - PAD_PX);
+            const bottom = Math.min(prevBitmap.height, prevBand.bottom + PAD_PX);
+            if (right - left >= 40 && bottom - top >= 30) {
+              targetPageNumber = pageNumber - 1;
+              targetBitmap = prevBitmap;
+              chosen = {
+                direction: 'up',
+                left,
+                right,
+                top,
+                bottom,
+                width: right - left,
+                height: bottom - top,
+                rules: 0,
+                isProse: false,
+                gapPx: 0,
+              };
+            }
+          }
         }
       } else {
-        band = scanContentBand(
-          bitmap,
-          x0,
-          x1,
-          captionBottomPx + 4,
-          Math.ceil(limitBottom * bitmap.height),
-        );
-        if (band) direction = 'down';
-        if (!band) {
-          band = scanContentBand(
-            bitmap,
-            x0,
-            x1,
-            captionTopPx - 4,
-            Math.floor(limitTop * bitmap.height),
-          );
-          if (band) direction = 'up';
+        // 表格支持顶部标题（NeurIPS / PRL / Bio 向下）与底部标题（CVPR 向上，如 ResNet Tables 1-14）
+        const down = evaluateDirection('down');
+        const up = evaluateDirection('up');
+        if (!down) {
+          chosen = up;
+        } else if (!up) {
+          chosen = down;
+        } else {
+          // 优先选择带水平表格规则且非正文段落的一侧；若两侧均无/均有规则，则避开正文并优先紧邻侧
+          const score = (b: EvaluatedBand) =>
+            (b.rules >= 2 ? 40 : b.rules === 1 ? 12 : 0) -
+            (b.isProse ? 50 : 0) -
+            (b.gapPx > 90 ? 15 : 0) +
+            (b.direction === 'down' ? 4 : 0);
+          chosen = score(up) > score(down) ? up : down;
         }
       }
 
-      if (!band || !direction) {
-        report();
-        continue;
-      }
-
-      let y0 = band.top;
-      let y1 = band.bottom;
-      // 只按实际命中的扫描方向截断，反向兜底时不能误伤
-      if (direction === 'up') y1 = Math.min(y1, captionTopPx - 2);
-      if (direction === 'down') y0 = Math.max(y0, captionBottomPx + 2);
-
-      const horizontal = trimHorizontal(bitmap, x0, x1, y0, y1);
-      const left = Math.max(0, (horizontal?.left ?? x0) - PAD_PX);
-      const right = Math.min(bitmap.width, (horizontal?.right ?? x1) + PAD_PX);
-      const top = Math.max(0, y0 - PAD_PX);
-      const bottom = Math.min(bitmap.height, y1 + PAD_PX);
-
-      const width = right - left;
-      const height = bottom - top;
-      if (width < 40 || height < 30) {
+      if (!chosen) {
         report();
         continue;
       }
@@ -628,14 +832,14 @@ export async function extractAssets(
         kind: caption.kind,
         label: caption.label,
         caption: caption.text,
-        pageNumber,
+        pageNumber: targetPageNumber,
         cropRect: clampRect({
-          x: left / bitmap.width,
-          y: top / bitmap.height,
-          width: width / bitmap.width,
-          height: height / bitmap.height,
+          x: chosen.left / targetBitmap.width,
+          y: chosen.top / targetBitmap.height,
+          width: chosen.width / targetBitmap.width,
+          height: chosen.height / targetBitmap.height,
         }),
-        imageUrl: cropToDataUrl(bitmap, left, top, width, height),
+        imageUrl: cropToDataUrl(targetBitmap, chosen.left, chosen.top, chosen.width, chosen.height),
       };
     } catch {
       signal?.throwIfAborted();
