@@ -1,0 +1,218 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --paper-bg-rgb: 247 246 243;
+  --paper-card-rgb: 255 255 255;
+  --paper-border-rgb: 231 229 228;
+  --paper-ink-rgb: 28 25 23;
+  --paper-muted-rgb: 120 113 108;
+  --paper-gold-rgb: 217 119 6;
+  --paper-goldsoft-rgb: 254 243 199;
+  --paper-goldbg-rgb: 255 251 235;
+  --paper-goldborder-rgb: 253 230 138;
+  --paper-goldtext-rgb: 180 83 9;
+  --paper-bg: rgb(var(--paper-bg-rgb));
+  --paper-ink: rgb(var(--paper-ink-rgb));
+  --paper-gold: rgb(var(--paper-gold-rgb));
+  --scrollbar-thumb: rgb(var(--paper-muted-rgb) / 48%);
+  --scrollbar-track: transparent;
+  --pdf-filter: none;
+}
+
+:root[data-theme='sepia'] {
+  color-scheme: light;
+  --paper-bg-rgb: 241 236 225;
+  --paper-card-rgb: 251 247 238;
+  --paper-border-rgb: 223 214 197;
+  --paper-ink-rgb: 41 35 30;
+  --paper-muted-rgb: 110 100 89;
+  --paper-gold-rgb: 194 106 5;
+  --paper-goldsoft-rgb: 242 226 189;
+  --paper-goldbg-rgb: 248 238 216;
+  --paper-goldborder-rgb: 223 198 147;
+  --paper-goldtext-rgb: 133 76 20;
+  --pdf-filter: sepia(0.24) brightness(0.98) contrast(0.97);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --paper-bg-rgb: 20 20 19;
+  --paper-card-rgb: 30 29 27;
+  --paper-border-rgb: 46 44 41;
+  --paper-ink-rgb: 236 233 226;
+  --paper-muted-rgb: 156 150 142;
+  --paper-gold-rgb: 245 158 11;
+  --paper-goldsoft-rgb: 73 53 30;
+  --paper-goldbg-rgb: 48 39 28;
+  --paper-goldborder-rgb: 96 70 37;
+  --paper-goldtext-rgb: 241 189 114;
+  --pdf-filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
+}
+
+.pdf-image {
+  filter: var(--pdf-filter);
+}
+
+[data-ink='amber'] { --highlight-ink: 217 119 6; }
+[data-ink='green'] { --highlight-ink: 52 156 101; }
+[data-ink='blue'] { --highlight-ink: 66 134 204; }
+[data-ink='rose'] { --highlight-ink: 211 97 129; }
+
+.highlight-swatch {
+  background-color: rgb(var(--highlight-ink) / 46%);
+  border: 1px solid rgb(var(--highlight-ink) / 80%);
+}
+.pdf-highlight {
+  background-color: rgb(var(--highlight-ink) / 33%);
+}
+:root[data-theme='dark'] .pdf-highlight {
+  background-color: rgb(var(--highlight-ink) / 44%);
+}
+
+.original-color-control {
+  display: none;
+}
+:root:is([data-theme='dark'], [data-theme='sepia']) .original-color-control {
+  display: inline-flex;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  background: var(--paper-bg);
+  color: var(--paper-ink);
+  font-family: Inter, 'Segoe UI Variable', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC',
+    -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Native modal dialog scroll containment (prevents page scroll underneath) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Standard scrollbars with gated WebKit fallback */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border: 2px solid var(--paper-bg);
+    border-radius: 999px;
+  }
+}
+
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+select:focus-visible,
+[role='switch']:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid rgb(var(--paper-gold-rgb));
+  outline-offset: 2px;
+}
+
+@keyframes citationFlash {
+  0% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+  12% {
+    opacity: 1;
+  }
+  60% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+.citation-flash {
+  animation: citationFlash 1.8s ease-out forwards;
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in-up {
+  animation: fadeInUp 0.14s ease-out;
+}
+
+/* PDF.js transparent text selection layer */
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  text-align: initial;
+  line-height: 1;
+  transform-origin: 0 0;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  user-select: text;
+}
+.textLayer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+}
+.textLayer span.markedContent {
+  top: 0;
+  height: 0;
+}
+.textLayer [role='img'] {
+  user-select: none;
+}
+.textLayer ::selection {
+  background: rgb(var(--paper-gold-rgb) / 30%);
+}
+.textLayer br::selection {
+  background: transparent;
+}
+.textLayer[data-main-rotation='90'] { transform: rotate(90deg) translateY(-100%); }
+.textLayer[data-main-rotation='180'] { transform: rotate(180deg) translate(-100%, -100%); }
+.textLayer[data-main-rotation='270'] { transform: rotate(270deg) translateX(-100%); }
+.hiddenCanvasElement {
+  position: absolute;
+  visibility: hidden;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+}
