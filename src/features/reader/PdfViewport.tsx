@@ -11,18 +11,24 @@ import {
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { SearchMatch } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
+import { useI18n } from '../../i18n';
+import { usePreferencesStore } from '../../state/preferencesStore';
+import { clampScale } from '../../state/tabsStore';
 import type {
   GlossaryMention,
   Highlight,
   InlineCitation,
   NormalizedRect,
+  PageLayoutZones,
   ReaderMention,
 } from '../../types/paper';
-import { clampScale } from '../../state/tabsStore';
 import { PdfPageSheet, type FlashHighlight } from './PdfPageSheet';
+import { ReadingRuler } from './ReadingRuler';
+import { SnipOverlay } from './SnipOverlay';
 
 const NO_CITATIONS: InlineCitation[] = [];
 const NO_GLOSSARY: GlossaryMention[] = [];
+const NOOP = () => {};
 
 export interface PdfViewportHandle {
   scrollToPosition: (
@@ -33,9 +39,10 @@ export interface PdfViewportHandle {
   ) => { scrollTop: number; scrollLeft: number } | undefined;
   getScrollTop: () => number;
   getFitWidthScale: () => number | undefined;
+  getContainerElement?: () => HTMLDivElement | null;
 }
 
-interface PdfViewportProps {
+export interface PdfViewportProps {
   pdfDoc: PDFDocumentProxy;
   scale: number;
   initialPage: number;
@@ -47,12 +54,21 @@ interface PdfViewportProps {
   activeMatch?: SearchMatch;
   showTranslationOverlay: boolean;
   translatedBlocksByPage?: Record<number, TranslatedBlock[]>;
+  zonesByPage?: Record<number, PageLayoutZones>;
+  keepFigureColor?: boolean;
+  peekOriginal?: boolean;
+  snipMode?: boolean;
+  readingRulerEnabled?: boolean;
   onPageChange: (page: number) => void;
   onScaleChange: (scale: number) => void;
   onScrollTopChange: (top: number) => void;
   onMentionHover: (mention: ReaderMention, anchor: HTMLElement) => void;
   onMentionLeave: () => void;
   onMentionClick: (mention: ReaderMention, anchor: HTMLElement) => void;
+  onHighlightClick?: (highlight: Highlight, anchor: HTMLElement) => void;
+  onRetryBlock?: (pageNumber: number, blockId: string) => void;
+  onSnip?: (pageNumber: number, rect: NormalizedRect) => void;
+  onCancelSnip?: () => void;
 }
 
 export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(function PdfViewport(
@@ -68,19 +84,33 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     activeMatch,
     showTranslationOverlay,
     translatedBlocksByPage,
+    zonesByPage,
+    keepFigureColor,
+    peekOriginal,
+    snipMode = false,
+    readingRulerEnabled,
     onPageChange,
     onScaleChange,
     onScrollTopChange,
     onMentionHover,
     onMentionLeave,
     onMentionClick,
+    onHighlightClick,
+    onRetryBlock,
+    onSnip,
+    onCancelSnip,
   },
   ref,
 ) {
+  const { t } = useI18n();
+  const prefRulerEnabled = usePreferencesStore((s) => s.readingRulerEnabled);
+  const rulerActive = readingRulerEnabled ?? prefRulerEnabled;
+
   const scrollRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState<Array<{ width: number; height: number }> | null>(null);
   const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1, 2]));
   const [flash, setFlash] = useState<FlashHighlight | null>(null);
+  const [altPeeking, setAltPeeking] = useState(false);
   const flashTimer = useRef<number | null>(null);
   const didInitialScroll = useRef(false);
   const lastPageRef = useRef(0);
@@ -98,6 +128,37 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     for (const m of searchMatches) (byPage[m.pageNumber] ??= []).push(m);
     return byPage;
   }, [searchMatches]);
+
+  // Global Alt-hold X-Ray Original Peek listener (active only in overlay mode)
+  useEffect(() => {
+    if (!showTranslationOverlay) {
+      setAltPeeking(false);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (!e.repeat) setAltPeeking(true);
+      } else if (e.altKey) {
+        // Cancel peek when Alt is used as a chord modifier (e.g. Alt+ArrowLeft history)
+        setAltPeeking(false);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltPeeking(false);
+    };
+    const resetPeek = () => setAltPeeking(false);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', resetPeek);
+    document.addEventListener('visibilitychange', resetPeek);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', resetPeek);
+      document.removeEventListener('visibilitychange', resetPeek);
+    };
+  }, [showTranslationOverlay]);
 
   useEffect(() => {
     let cancelled = false;
@@ -204,6 +265,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     () => ({
       scrollToPosition,
       getScrollTop: () => scrollRef.current?.scrollTop ?? 0,
+      getContainerElement: () => scrollRef.current,
       getFitWidthScale: () => {
         const w = scrollRef.current?.clientWidth ?? 0;
         if (!dims?.length || w <= 0) return undefined;
@@ -249,14 +311,15 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     detectCurrentPage();
   }, [dims, initialPage, initialScrollTop, detectCurrentPage]);
 
+  // High-FPS rAF-batched scroll reporting (zero React state set on every scroll pixel)
   const rafRef = useRef<number | null>(null);
   const handleScroll = () => {
-    if (didInitialScroll.current && scrollRef.current) {
-      onScrollTopChange(scrollRef.current.scrollTop);
-    }
     if (rafRef.current !== null) return;
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = null;
+      if (didInitialScroll.current && scrollRef.current) {
+        onScrollTopChange(scrollRef.current.scrollTop);
+      }
       detectCurrentPage();
     });
   };
@@ -269,45 +332,65 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     [],
   );
 
+  const effectivePeekOriginal = Boolean(peekOriginal || (showTranslationOverlay && altPeeking));
+
   return (
-    <div
-      ref={scrollRef}
-      data-pdf-viewer
-      onScroll={handleScroll}
-      className="relative h-full w-full overflow-auto bg-paper-bg"
-    >
-      {!dims ? (
-        <div className="flex h-full items-center justify-center text-xs text-paper-muted">
-          正在渲染页面…
-        </div>
-      ) : (
-        <div data-page-list className="flex w-max min-w-full flex-col items-center gap-6 px-6 py-7">
-          {dims.map((dim, idx) => {
-            const pageNumber = idx + 1;
-            return (
-              <PdfPageSheet
-                key={pageNumber}
-                pdfDoc={pdfDoc}
-                pageNumber={pageNumber}
-                scale={scale}
-                isVisible={visiblePages.has(pageNumber)}
-                pageWidth={dim.width * scale}
-                pageHeight={dim.height * scale}
-                citations={citationsByPage[pageNumber] ?? NO_CITATIONS}
-                glossaryMentions={glossaryMentionsByPage[pageNumber] ?? NO_GLOSSARY}
-                highlights={pageHighlights[pageNumber]}
-                searchMatches={pageMatches[pageNumber]}
-                activeMatchId={activeMatch?.pageNumber === pageNumber ? activeMatch.id : undefined}
-                flash={flash?.pageNumber === pageNumber ? flash : null}
-                showTranslationOverlay={showTranslationOverlay}
-                translatedBlocks={translatedBlocksByPage?.[pageNumber]}
-                onMentionHover={onMentionHover}
-                onMentionLeave={onMentionLeave}
-                onMentionClick={onMentionClick}
-              />
-            );
-          })}
-        </div>
+    <div className="relative h-full w-full overflow-hidden bg-paper-bg">
+      <div
+        ref={scrollRef}
+        data-pdf-viewer
+        onScroll={handleScroll}
+        className="relative h-full w-full overflow-auto bg-paper-bg"
+      >
+        {!dims ? (
+          <div className="flex h-full items-center justify-center text-xs text-paper-muted">
+            {t('reader.renderingPages')}
+          </div>
+        ) : (
+          <div data-page-list className="flex w-max min-w-full flex-col items-center gap-6 px-6 py-7">
+            {dims.map((dim, idx) => {
+              const pageNumber = idx + 1;
+              return (
+                <PdfPageSheet
+                  key={pageNumber}
+                  pdfDoc={pdfDoc}
+                  pageNumber={pageNumber}
+                  scale={scale}
+                  isVisible={visiblePages.has(pageNumber)}
+                  pageWidth={dim.width * scale}
+                  pageHeight={dim.height * scale}
+                  citations={citationsByPage[pageNumber] ?? NO_CITATIONS}
+                  glossaryMentions={glossaryMentionsByPage[pageNumber] ?? NO_GLOSSARY}
+                  highlights={pageHighlights[pageNumber]}
+                  searchMatches={pageMatches[pageNumber]}
+                  activeMatchId={activeMatch?.pageNumber === pageNumber ? activeMatch.id : undefined}
+                  flash={flash?.pageNumber === pageNumber ? flash : null}
+                  showTranslationOverlay={showTranslationOverlay}
+                  translatedBlocks={translatedBlocksByPage?.[pageNumber]}
+                  figureRects={zonesByPage?.[pageNumber]?.figureRects}
+                  keepFigureColor={keepFigureColor}
+                  peekOriginal={effectivePeekOriginal}
+                  onMentionHover={onMentionHover}
+                  onMentionLeave={onMentionLeave}
+                  onMentionClick={onMentionClick}
+                  onHighlightClick={onHighlightClick}
+                  onRetryBlock={onRetryBlock}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <ReadingRuler enabled={rulerActive} containerRef={scrollRef} />
+
+      {snipMode && onSnip && (
+        <SnipOverlay
+          active={snipMode}
+          containerRef={scrollRef}
+          onSnip={onSnip}
+          onCancel={onCancelSnip ?? NOOP}
+        />
       )}
     </div>
   );

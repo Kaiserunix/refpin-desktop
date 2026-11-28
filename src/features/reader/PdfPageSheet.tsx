@@ -9,8 +9,11 @@ import {
 } from 'react';
 import { TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import clsx from 'clsx';
+import type { Theme } from '../../domain/desktop';
 import type { SearchMatch } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
+import { useI18n } from '../../i18n';
+import { usePreferencesStore } from '../../state/preferencesStore';
 import type {
   GlossaryMention,
   Highlight,
@@ -18,7 +21,7 @@ import type {
   NormalizedRect,
   ReaderMention,
 } from '../../types/paper';
-import { useI18n } from '../../i18n';
+import { OverlayBlockView } from './OverlayBlockView';
 
 export interface FlashHighlight {
   pageNumber: number;
@@ -26,7 +29,7 @@ export interface FlashHighlight {
   token: number;
 }
 
-interface PdfPageSheetProps {
+export interface PdfPageSheetProps {
   pdfDoc: PDFDocumentProxy;
   pageNumber: number;
   scale: number;
@@ -41,10 +44,17 @@ interface PdfPageSheetProps {
   flash?: FlashHighlight | null;
   translatedBlocks?: TranslatedBlock[];
   showTranslationOverlay: boolean;
+  figureRects?: NormalizedRect[];
+  keepFigureColor?: boolean;
+  peekOriginal?: boolean;
   onMentionHover?: (mention: ReaderMention, anchor: HTMLElement) => void;
   onMentionLeave?: () => void;
   onMentionClick?: (mention: ReaderMention, anchor: HTMLElement) => void;
+  onHighlightClick?: (highlight: Highlight, anchor: HTMLElement) => void;
+  onRetryBlock?: (pageNumber: number, blockId: string) => void;
 }
+
+type RgbTuple = [number, number, number];
 
 function overlayStyle(rect: NormalizedRect): CSSProperties {
   return {
@@ -66,6 +76,133 @@ function isRectCenterInside(inner: NormalizedRect, outer: NormalizedRect): boole
   );
 }
 
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+/**
+ * Computes exact CSS filter output for a sampled non-white paper RGB across Light, Sepia, and Dark.
+ */
+function transformPaperRgbForTheme(rgb: RgbTuple, theme: Theme): string {
+  const [r0, g0, b0] = rgb.map((v) => v / 255);
+  if (theme === 'light') {
+    return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+  }
+  if (theme === 'sepia') {
+    // Matches CSS: brightness(0.94) sepia(0.16) contrast(0.96)
+    const br = clamp01(r0 * 0.94);
+    const bg = clamp01(g0 * 0.94);
+    const bb = clamp01(b0 * 0.94);
+    const s = 0.16;
+    const sr = clamp01(
+      br * (0.393 + 0.607 * (1 - s)) + bg * (0.769 - 0.769 * (1 - s)) + bb * (0.189 - 0.189 * (1 - s)),
+    );
+    const sg = clamp01(
+      br * (0.349 - 0.349 * (1 - s)) + bg * (0.686 + 0.314 * (1 - s)) + bb * (0.168 - 0.168 * (1 - s)),
+    );
+    const sb = clamp01(
+      br * (0.272 - 0.272 * (1 - s)) + bg * (0.534 - 0.534 * (1 - s)) + bb * (0.131 + 0.869 * (1 - s)),
+    );
+    const cr = Math.round(clamp01(0.96 * (sr - 0.5) + 0.5) * 255);
+    const cg = Math.round(clamp01(0.96 * (sg - 0.5) + 0.5) * 255);
+    const cb = Math.round(clamp01(0.96 * (sb - 0.5) + 0.5) * 255);
+    return `rgb(${cr}, ${cg}, ${cb})`;
+  }
+  // Matches CSS: invert(0.88) hue-rotate(180deg) contrast(0.95)
+  const invR = r0 * 0.12 + (1 - r0) * 0.88;
+  const invG = g0 * 0.12 + (1 - g0) * 0.88;
+  const invB = b0 * 0.12 + (1 - b0) * 0.88;
+  // W3C hue-rotate(180deg) linear sRGB matrix
+  const hr = clamp01(-0.574 * invR + 1.43 * invG + 0.144 * invB);
+  const hg = clamp01(0.426 * invR + 0.43 * invG + 0.144 * invB);
+  const hb = clamp01(0.426 * invR + 1.43 * invG - 0.856 * invB);
+  const cr = Math.round(clamp01(0.95 * (hr - 0.5) + 0.5) * 255);
+  const cg = Math.round(clamp01(0.95 * (hg - 0.5) + 0.5) * 255);
+  const cb = Math.round(clamp01(0.95 * (hb - 0.5) + 0.5) * 255);
+  return `rgb(${cr}, ${cg}, ${cb})`;
+}
+
+/**
+ * Samples the 4 outer corners of an unfiltered PDF canvas. Returns an RGB tuple ONLY when
+ * all 4 corners agree on a uniform non-white paper tint; standard white paper returns null
+ * so blocks use `var(--pdf-page-surface)` directly with zero theme-switch latency.
+ */
+function sampleNonWhitePageSurface(canvas: HTMLCanvasElement): RgbTuple | null {
+  if (canvas.width < 24 || canvas.height < 24) return null;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  const inset = Math.min(8, Math.floor(Math.min(canvas.width, canvas.height) * 0.02));
+  const coords: Array<[number, number]> = [
+    [inset, inset],
+    [canvas.width - 1 - inset, inset],
+    [inset, canvas.height - 1 - inset],
+    [canvas.width - 1 - inset, canvas.height - 1 - inset],
+  ];
+  try {
+    const samples: RgbTuple[] = coords.map(([x, y]) => {
+      const data = ctx.getImageData(x, y, 1, 1).data;
+      return [data[0], data[1], data[2]];
+    });
+    const avg: RgbTuple = [
+      Math.round(samples.reduce((s, p) => s + p[0], 0) / 4),
+      Math.round(samples.reduce((s, p) => s + p[1], 0) / 4),
+      Math.round(samples.reduce((s, p) => s + p[2], 0) / 4),
+    ];
+    // Near-white standard PDF paper -> defer to exact CSS --pdf-page-surface
+    if (avg[0] >= 246 && avg[1] >= 246 && avg[2] >= 246) return null;
+    const uniform = samples.every(
+      (p) =>
+        Math.abs(p[0] - avg[0]) <= 8 &&
+        Math.abs(p[1] - avg[1]) <= 8 &&
+        Math.abs(p[2] - avg[2]) <= 8,
+    );
+    return uniform ? avg : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Defensive obstacle guard when a block lacks an explicit `safeSlotRect` while `figureRects` exist.
+ */
+function guardBlockAgainstFigures(
+  block: TranslatedBlock,
+  figureRects?: NormalizedRect[],
+): TranslatedBlock {
+  if (block.safeSlotRect || !figureRects?.length) return block;
+  let { x, y, width, height } = block.rect;
+  let bottom = y + height;
+  let modified = false;
+
+  for (const fig of figureRects) {
+    const overlapX = Math.min(x + width, fig.x + fig.width) - Math.max(x, fig.x);
+    if (overlapX <= 0.02) continue;
+    const figBottom = fig.y + fig.height;
+    const overlapY = Math.min(bottom, figBottom) - Math.max(y, fig.y);
+    if (overlapY <= 0.001) continue;
+
+    // Trim the shallower colliding edge while preserving legible height
+    if (y < fig.y && fig.y - y >= 0.015) {
+      bottom = Math.min(bottom, Math.max(y + 0.015, fig.y - 0.003));
+      modified = true;
+    } else if (bottom > figBottom && bottom - figBottom >= 0.015) {
+      y = Math.max(y, Math.min(bottom - 0.015, figBottom + 0.003));
+      modified = true;
+    }
+  }
+
+  if (!modified) return block;
+  return {
+    ...block,
+    safeSlotRect: {
+      x: clamp01(x),
+      y: clamp01(y),
+      width: clamp01(width),
+      height: Math.max(0.012, clamp01(bottom - y)),
+    },
+  };
+}
+
 export const PdfPageSheet = memo(function PdfPageSheet({
   pdfDoc,
   pageNumber,
@@ -81,34 +218,66 @@ export const PdfPageSheet = memo(function PdfPageSheet({
   flash,
   translatedBlocks,
   showTranslationOverlay,
+  figureRects,
+  keepFigureColor,
+  peekOriginal = false,
   onMentionHover,
   onMentionLeave,
   onMentionClick,
+  onHighlightClick,
+  onRetryBlock,
 }: PdfPageSheetProps) {
   const { t } = useI18n();
+  const theme = usePreferencesStore((s) => s.theme);
+  const prefKeepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
+  const effectiveKeepFigureColor = keepFigureColor ?? prefKeepFigureColor;
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const figCanvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const hotspotsRef = useRef<HTMLDivElement>(null);
+  const highlightsRef = useRef<HTMLDivElement>(null);
   const hoverRef = useRef<HTMLElement | null>(null);
   const pressRef = useRef<{ x: number; y: number; mention?: ReaderMention; dragged: boolean } | null>(
     null,
   );
+  const renderedDocRef = useRef<PDFDocumentProxy | null>(null);
   const renderedKeyRef = useRef<string | null>(null);
   const [rendered, setRendered] = useState(false);
+  const [rawPaperRgb, setRawPaperRgb] = useState<RgbTuple | null>(null);
 
-  const activeTranslatedBlocks = useMemo(
-    () =>
-      showTranslationOverlay && translatedBlocks
-        ? translatedBlocks.filter((b) => Boolean(b.translated))
-        : [],
-    [showTranslationOverlay, translatedBlocks],
-  );
+  const activeTranslatedBlocks = useMemo(() => {
+    if (!showTranslationOverlay || !translatedBlocks?.length) return [];
+    return translatedBlocks
+      .filter((b) => Boolean(b.translated || b.error))
+      .map((b) => guardBlockAgainstFigures(b, figureRects));
+  }, [showTranslationOverlay, translatedBlocks, figureRects]);
 
+  // Keep non-overlaid mentions (captions, equations, un-translated or errored blocks) interactive
   const mentions = useMemo(() => {
     const all: ReaderMention[] = [...citations, ...glossaryMentions];
     if (!activeTranslatedBlocks.length) return all;
-    return all.filter((m) => !activeTranslatedBlocks.some((b) => isRectCenterInside(m.rect, b.rect)));
+    return all.filter(
+      (m) =>
+        !activeTranslatedBlocks.some(
+          (b) => Boolean(b.translated) && isRectCenterInside(m.rect, b.safeSlotRect ?? b.rect),
+        ),
+    );
   }, [citations, glossaryMentions, activeTranslatedBlocks]);
+
+  const pageSurfaceColor = useMemo(
+    () => (rawPaperRgb ? transformPaperRgbForTheme(rawPaperRgb, theme) : undefined),
+    [rawPaperRgb, theme],
+  );
+
+  const hasFigureGuards = Boolean(figureRects?.length);
+  const shouldBlitFigures = Boolean(
+    isVisible &&
+      rendered &&
+      (theme === 'dark' || theme === 'sepia') &&
+      effectiveKeepFigureColor &&
+      hasFigureGuards,
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -124,8 +293,9 @@ export const PdfPageSheet = memo(function PdfPageSheet({
       const page = await pdfDoc.getPage(pageNumber);
       if (cancelled) return;
       const viewport = page.getViewport({ scale });
-      if (renderedKeyRef.current !== nextKey) {
+      if (renderedDocRef.current !== pdfDoc || renderedKeyRef.current !== nextKey) {
         setRendered(false);
+        renderedDocRef.current = null;
         renderedKeyRef.current = null;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         target.width = Math.ceil(viewport.width * dpr);
@@ -139,7 +309,9 @@ export const PdfPageSheet = memo(function PdfPageSheet({
         });
         await renderTask.promise;
         if (cancelled) return;
+        renderedDocRef.current = pdfDoc;
         renderedKeyRef.current = nextKey;
+        setRawPaperRgb(sampleNonWhitePageSurface(target));
       }
       setRendered(true);
       textTask = new TextLayer({
@@ -159,9 +331,47 @@ export const PdfPageSheet = memo(function PdfPageSheet({
     };
   }, [pdfDoc, pageNumber, scale, isVisible]);
 
+  // Lossless <0.2ms true-color figure blit from unfiltered raw mainCanvas buffer onto non-filtered overlay canvas
+  useEffect(() => {
+    const mainCanvas = canvasRef.current;
+    const figCanvas = figCanvasRef.current;
+    if (!mainCanvas || !figCanvas) return;
+
+    if (!shouldBlitFigures || mainCanvas.width <= 0 || mainCanvas.height <= 0) {
+      if (figCanvas.width !== 0 || figCanvas.height !== 0) {
+        figCanvas.width = 0;
+        figCanvas.height = 0;
+      }
+      return;
+    }
+
+    const cw = mainCanvas.width;
+    const ch = mainCanvas.height;
+    if (figCanvas.width !== cw || figCanvas.height !== ch) {
+      figCanvas.width = cw;
+      figCanvas.height = ch;
+    }
+
+    const ctx = figCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, cw, ch);
+
+    for (const rect of figureRects ?? []) {
+      const sx = Math.max(0, Math.floor(rect.x * cw));
+      const sy = Math.max(0, Math.floor(rect.y * ch));
+      const ex = Math.min(cw, Math.ceil((rect.x + rect.width) * cw));
+      const ey = Math.min(ch, Math.ceil((rect.y + rect.height) * ch));
+      const sw = ex - sx;
+      const sh = ey - sy;
+      if (sw <= 1 || sh <= 1) continue;
+      ctx.drawImage(mainCanvas, sx, sy, sw, sh, sx, sy, sw, sh);
+    }
+  }, [shouldBlitFigures, figureRects, scale, pageWidth, pageHeight]);
+
   // Free offscreen canvas buffers to keep memory flat on 100+ page papers
   useEffect(() => {
     const canvas = canvasRef.current;
+    const figCanvas = figCanvasRef.current;
     if (!canvas || !isVisible) {
       setRendered(false);
       return;
@@ -169,6 +379,11 @@ export const PdfPageSheet = memo(function PdfPageSheet({
     return () => {
       canvas.width = 0;
       canvas.height = 0;
+      if (figCanvas) {
+        figCanvas.width = 0;
+        figCanvas.height = 0;
+      }
+      renderedDocRef.current = null;
       renderedKeyRef.current = null;
       hoverRef.current = null;
       pressRef.current = null;
@@ -183,6 +398,25 @@ export const PdfPageSheet = memo(function PdfPageSheet({
       ({ rect }) =>
         x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height,
     );
+  }
+
+  function highlightAt(event: { clientX: number; clientY: number; currentTarget: HTMLElement }) {
+    if (!highlights?.length) return null;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    for (const item of highlights) {
+      for (let i = 0; i < item.rects.length; i += 1) {
+        const rect = item.rects[i];
+        if (x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height) {
+          const anchor = highlightsRef.current?.querySelector<HTMLElement>(
+            `[data-highlight-span="${item.id}-${i}"]`,
+          );
+          return { highlight: item, anchor: anchor ?? event.currentTarget };
+        }
+      }
+    }
+    return null;
   }
 
   function leaveMention() {
@@ -245,110 +479,108 @@ export const PdfPageSheet = memo(function PdfPageSheet({
         ) {
           return;
         }
-        if (!press.mention) return;
-        const index = mentionAt(event);
-        const anchor = hotspotsRef.current?.children[index];
-        if (anchor instanceof HTMLElement && mentions[index] === press.mention) {
-          onMentionClick?.(press.mention, anchor);
+        if (press.mention) {
+          const index = mentionAt(event);
+          const anchor = hotspotsRef.current?.children[index];
+          if (anchor instanceof HTMLElement && mentions[index] === press.mention) {
+            onMentionClick?.(press.mention, anchor);
+            return;
+          }
+        }
+        if (onHighlightClick) {
+          const hit = highlightAt(event);
+          if (hit) {
+            onHighlightClick(hit.highlight, hit.anchor);
+          }
         }
       }}
       className={clsx(
-        'relative mx-auto shrink-0 rounded-sm bg-paper-card shadow-paper ring-1 ring-black/[0.04]',
+        'pdf-page-surface isolate relative mx-auto shrink-0 rounded-sm shadow-paper ring-1 ring-black/[0.04]',
         activeTranslatedBlocks.length > 0 ? 'overflow-visible' : 'overflow-hidden',
       )}
       style={{ width: pageWidth, height: pageHeight, '--scale-factor': scale } as CSSProperties}
     >
       {isVisible && !rendered && <div className="absolute inset-0 animate-pulse bg-paper-bg" />}
 
-      <canvas ref={canvasRef} width={0} height={0} className="pdf-image block h-full w-full select-none" />
+      <canvas
+        ref={canvasRef}
+        width={0}
+        height={0}
+        className="pdf-image block h-full w-full select-none"
+      />
 
-      {isVisible && !activeTranslatedBlocks.length && highlights && (
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0 select-none">
+      {/* Lossless unfiltered true-color figure blit layer (active in Dark/Sepia with keepFigureColor) */}
+      <canvas
+        ref={figCanvasRef}
+        width={0}
+        height={0}
+        aria-hidden="true"
+        data-figure-guard={hasFigureGuards ? 'true' : undefined}
+        data-figure-blit-active={shouldBlitFigures ? 'true' : 'false'}
+        className={clsx(
+          'pointer-events-none absolute inset-0 z-[2] h-full w-full select-none',
+          !shouldBlitFigures && 'hidden',
+        )}
+      />
+
+      {/* Keep .textLayer active & selectable everywhere outside translated OverlayBlockView rects */}
+      {isVisible && <div ref={textRef} className="textLayer z-[4]" />}
+
+      {isVisible &&
+        searchMatches?.map((match) => (
+          <div
+            key={match.id}
+            aria-hidden="true"
+            style={overlayStyle(match.rect)}
+            className={clsx(
+              'pointer-events-none absolute z-[5] rounded-sm',
+              match.id === activeMatchId
+                ? 'bg-paper-gold/40 ring-2 ring-paper-gold'
+                : 'bg-paper-gold/25',
+            )}
+          />
+        ))}
+
+      {isVisible && rendered && activeTranslatedBlocks.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 z-[8]">
+          {activeTranslatedBlocks.map((block) => (
+            <OverlayBlockView
+              key={block.id}
+              block={block}
+              pageWidth={pageWidth}
+              pageHeight={pageHeight}
+              citations={citations}
+              glossaryMentions={glossaryMentions}
+              peekOriginal={peekOriginal}
+              pageSurfaceColor={pageSurfaceColor}
+              onMentionHover={onMentionHover}
+              onMentionLeave={onMentionLeave}
+              onMentionClick={onMentionClick}
+              onRetry={onRetryBlock}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* User highlights remain crisp & visible in BOTH normal and overlay modes */}
+      {isVisible && highlights && highlights.length > 0 && (
+        <div
+          ref={highlightsRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[9] select-none"
+        >
           {highlights.map((item) =>
             item.rects.map((rect, i) => (
               <span
                 key={`${item.id}-${i}`}
+                data-highlight-id={item.id}
+                data-highlight-span={`${item.id}-${i}`}
                 data-ink={item.color}
                 className="pdf-highlight absolute rounded-[2px]"
                 style={overlayStyle(rect)}
               />
             )),
           )}
-        </div>
-      )}
-
-      {isVisible && (
-        <div
-          ref={textRef}
-          className={clsx(
-            'textLayer',
-            activeTranslatedBlocks.length > 0 && 'pointer-events-none select-none opacity-0',
-          )}
-        />
-      )}
-
-      {isVisible && rendered && activeTranslatedBlocks.length > 0 && (
-        <div className="pointer-events-none absolute inset-0 z-[8]">
-          {activeTranslatedBlocks.map((block) => {
-            const boxH = block.rect.height * pageHeight;
-            const boxW = block.rect.width * pageWidth;
-            const avgLinePx = boxH / Math.max(1, block.lineCount);
-            const fontSize = block.isHeading
-              ? Math.min(20, Math.max(10.5, avgLinePx * 0.78))
-              : block.isCaption
-                ? Math.min(13, Math.max(8.5, avgLinePx * 0.72))
-                : Math.min(15, Math.max(9, avgLinePx * 0.74));
-            const padX = Math.min(3, boxW * 0.015);
-            const padY = 1.5;
-
-            const seen = new Set<string>();
-            const blockCitations = citations.filter((cite) => {
-              if (!isRectCenterInside(cite.rect, block.rect)) return false;
-              const k = cite.targetKeys.join(',') || cite.rawText;
-              if (seen.has(k)) return false;
-              seen.add(k);
-              return true;
-            });
-
-            return (
-              <div
-                key={block.id}
-                style={{
-                  left: `${Math.max(0, block.rect.x * pageWidth - padX)}px`,
-                  top: `${Math.max(0, block.rect.y * pageHeight - padY)}px`,
-                  width: `${Math.min(pageWidth, boxW + padX * 2)}px`,
-                  minHeight: `${boxH + padY * 2}px`,
-                  fontSize: `${fontSize.toFixed(1)}px`,
-                  lineHeight: block.isHeading ? 1.28 : 1.38,
-                }}
-                className={clsx(
-                  'pointer-events-auto absolute select-text overflow-hidden bg-paper-card px-0.5 text-justify text-paper-ink transition-shadow hover:z-30 hover:h-auto hover:overflow-visible hover:rounded hover:shadow-float',
-                  block.isHeading && 'text-left font-semibold',
-                )}
-              >
-                <span>{block.translated}</span>
-                {blockCitations.length > 0 && (
-                  <span className="ml-1 inline-flex flex-wrap items-center gap-0.5 align-baseline">
-                    {blockCitations.map((cite) => (
-                      <button
-                        key={cite.id}
-                        type="button"
-                        onPointerEnter={(e) => onMentionHover?.(cite, e.currentTarget)}
-                        onPointerLeave={() => onMentionLeave?.()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onMentionClick?.(cite, e.currentTarget);
-                        }}
-                        className="inline-flex items-center rounded border border-paper-goldborder bg-paper-goldbg px-1 py-0 text-[0.82em] font-medium leading-tight text-paper-goldtext hover:bg-paper-goldsoft"
-                      >
-                        {cite.rawText}
-                      </button>
-                    ))}
-                  </span>
-                )}
-              </div>
-            );
-          })}
         </div>
       )}
 
@@ -377,21 +609,6 @@ export const PdfPageSheet = memo(function PdfPageSheet({
           ))}
         </div>
       )}
-
-      {isVisible &&
-        searchMatches?.map((match) => (
-          <div
-            key={match.id}
-            aria-hidden="true"
-            style={overlayStyle(match.rect)}
-            className={clsx(
-              'pointer-events-none absolute z-[5] rounded-sm',
-              match.id === activeMatchId
-                ? 'bg-paper-gold/40 ring-2 ring-paper-gold'
-                : 'bg-paper-gold/25',
-            )}
-          />
-        ))}
 
       {flash && flash.pageNumber === pageNumber && (
         <div

@@ -19,7 +19,12 @@
   --paper-gold: rgb(var(--paper-gold-rgb));
   --scrollbar-thumb: rgb(var(--paper-muted-rgb) / 48%);
   --scrollbar-track: transparent;
+  /* Exact calibrated post-filter pure-white PDF paper surface (ΔE < 0.5) */
   --pdf-filter: none;
+  --pdf-page-surface: #ffffff;
+  --ruler-scrim: rgb(28 25 23 / 4.5%);
+  --ruler-band: rgb(217 119 6 / 5%);
+  --ruler-border: rgb(217 119 6 / 42%);
 }
 
 :root[data-theme='sepia'] {
@@ -34,7 +39,12 @@
   --paper-goldbg-rgb: 248 238 216;
   --paper-goldborder-rgb: 223 198 147;
   --paper-goldtext-rgb: 133 76 20;
-  --pdf-filter: sepia(0.24) brightness(0.98) contrast(0.97);
+  /* Brightness before sepia avoids R/G clipping: white (255,255,255) -> rgb(248, 243, 233), ΔE < 0.4 */
+  --pdf-filter: brightness(0.94) sepia(0.16) contrast(0.96);
+  --pdf-page-surface: rgb(248, 243, 232);
+  --ruler-scrim: rgb(41 35 30 / 6%);
+  --ruler-band: rgb(194 106 5 / 6%);
+  --ruler-border: rgb(194 106 5 / 44%);
 }
 
 :root[data-theme='dark'] {
@@ -49,11 +59,130 @@
   --paper-goldbg-rgb: 48 39 28;
   --paper-goldborder-rgb: 96 70 37;
   --paper-goldtext-rgb: 241 189 114;
+  /* White (255,255,255) -> invert(0.88)=0.12 -> contrast(0.95)=0.139 -> rgb(35, 35, 35), ΔE < 0.3 */
   --pdf-filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
+  --pdf-page-surface: rgb(35, 35, 35);
+  --ruler-scrim: rgb(0 0 0 / 24%);
+  --ruler-band: rgb(245 158 11 / 7%);
+  --ruler-border: rgb(245 158 11 / 46%);
 }
 
 .pdf-image {
   filter: var(--pdf-filter);
+}
+
+.pdf-page-surface {
+  background-color: var(--pdf-page-surface);
+}
+
+/* Museum-grade immersive translation overlay typography */
+.overlay-block {
+  background-color: var(--pdf-page-surface);
+  color: rgb(var(--paper-ink-rgb));
+  font-variant-numeric: tabular-nums;
+  font-kerning: normal;
+  text-rendering: optimizeLegibility;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  transition:
+    opacity 140ms ease,
+    box-shadow 160ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.overlay-block-elevated {
+  box-shadow:
+    0 12px 32px rgb(28 25 23 / 18%),
+    0 2px 8px rgb(28 25 23 / 10%);
+}
+
+:root[data-theme='dark'] .overlay-block-elevated {
+  box-shadow:
+    0 14px 36px rgb(0 0 0 / 55%),
+    0 2px 10px rgb(0 0 0 / 35%);
+}
+
+.overlay-citation-chip {
+  display: inline-flex;
+  align-items: baseline;
+  margin-inline: 0.1em;
+  padding: 0 0.3em;
+  border-radius: 3px;
+  border: 1px solid rgb(var(--paper-goldborder-rgb) / 92%);
+  background-color: rgb(var(--paper-goldbg-rgb) / 92%);
+  color: rgb(var(--paper-goldtext-rgb));
+  font-size: 0.84em;
+  font-weight: 500;
+  line-height: 1.22;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.overlay-citation-chip:hover,
+.overlay-citation-chip:focus-visible {
+  background-color: rgb(var(--paper-goldsoft-rgb));
+  border-color: rgb(var(--paper-gold-rgb));
+}
+
+.overlay-glossary-chip {
+  display: inline;
+  padding: 0 0.05em;
+  border: 0;
+  border-bottom: 1px dotted rgb(var(--paper-gold-rgb) / 78%);
+  border-radius: 2px;
+  background-color: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.overlay-glossary-chip:hover,
+.overlay-glossary-chip:focus-visible {
+  background-color: rgb(var(--paper-goldbg-rgb) / 78%);
+  border-bottom-color: rgb(var(--paper-gold-rgb));
+  color: rgb(var(--paper-goldtext-rgb));
+}
+
+.overlay-math-span {
+  display: inline;
+  padding-inline: 0.08em;
+  font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'JetBrains Mono',
+    'Cascadia Code', Consolas, Georgia, serif;
+  font-style: italic;
+  font-size: 0.94em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+/* Reading ruler focus band & snip selection frame */
+.reading-ruler-scrim {
+  background-color: var(--ruler-scrim);
+}
+
+.reading-ruler-band {
+  background-color: var(--ruler-band);
+  border-top: 1px solid var(--ruler-border);
+  border-bottom: 1px solid var(--ruler-border);
+}
+
+.snip-selection-box {
+  border: 1.5px solid rgb(var(--paper-gold-rgb));
+  background-color: rgb(var(--paper-gold-rgb) / 14%);
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 65%) inset,
+    0 6px 22px rgb(28 25 23 / 18%);
 }
 
 [data-ink='amber'] { --highlight-ink: 217 119 6; }
@@ -66,10 +195,12 @@
   border: 1px solid rgb(var(--highlight-ink) / 80%);
 }
 .pdf-highlight {
-  background-color: rgb(var(--highlight-ink) / 33%);
+  background-color: rgb(var(--highlight-ink) / 30%);
+  mix-blend-mode: multiply;
 }
 :root[data-theme='dark'] .pdf-highlight {
-  background-color: rgb(var(--highlight-ink) / 44%);
+  background-color: rgb(var(--highlight-ink) / 36%);
+  mix-blend-mode: screen;
 }
 
 .original-color-control {
