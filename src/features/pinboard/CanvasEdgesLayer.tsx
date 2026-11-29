@@ -280,6 +280,7 @@ export const CanvasEdgesLayer = forwardRef<CanvasEdgesLayerHandle, CanvasEdgesLa
             height: EDGE_SVG_SIZE,
             overflow: 'visible',
             pointerEvents: 'none',
+            zIndex: 2,
           }}
           aria-hidden="true"
         >

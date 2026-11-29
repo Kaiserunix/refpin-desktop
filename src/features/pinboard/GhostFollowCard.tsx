@@ -34,6 +34,7 @@ export function GhostFollowCard({
   const { t } = useI18n();
   const autoSyncEnabled = usePreferencesStore((s) => s.autoSyncEnabled);
   const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
+  const theme = usePreferencesStore((s) => s.theme);
 
   const [assetIdx, setAssetIdx] = useState(0);
   const [dismissedPages, setDismissedPages] = useState<ReadonlySet<string>>(() => new Set());
@@ -162,6 +163,11 @@ export function GhostFollowCard({
     return null;
   }
 
+  const useFigureMatte = keepFigureColor && activeAsset.kind === 'figure';
+  const showCaption = Boolean(
+    activeAsset.caption && activeAsset.caption.trim() !== activeAsset.label.trim(),
+  );
+
   return (
     <div
       data-ghost-follow="true"
@@ -217,26 +223,31 @@ export function GhostFollowCard({
 
       {activeAsset.imageUrl && (
         <div
+          data-figure-matte={useFigureMatte ? 'true' : 'false'}
           className={clsx(
             'mb-1.5 overflow-hidden rounded-md border border-[color:var(--hairline)] p-1',
-            keepFigureColor ? 'bg-[#fbfaf7]' : 'bg-paper-bg',
+            useFigureMatte
+              ? theme === 'dark'
+                ? 'bg-[#e8e3da]'
+                : 'bg-[#fbfaf7]'
+              : 'bg-paper-bg',
           )}
         >
           <img
             src={activeAsset.imageUrl}
             alt={activeAsset.label}
             draggable={false}
-            style={keepFigureColor ? { filter: 'var(--fig-filter)' } : undefined}
+            style={useFigureMatte ? { filter: 'var(--fig-filter)' } : undefined}
             className={clsx(
               'max-h-14 w-full object-contain',
-              !keepFigureColor && 'pdf-image',
+              !useFigureMatte && 'pdf-image',
             )}
           />
         </div>
       )}
 
       <div className="truncate text-[12px] font-medium text-paper-ink">{activeAsset.label}</div>
-      {activeAsset.caption && (
+      {showCaption && (
         <p className="mt-0.5 mb-2 line-clamp-2 text-[11px] leading-[1.45] text-paper-muted">
           {activeAsset.caption}
         </p>
@@ -248,7 +259,7 @@ export function GhostFollowCard({
           type="button"
           data-ghost-pin="true"
           onClick={() => onPinAsset(activeAsset)}
-          className="shrink-0 font-medium text-paper-gold hover:underline"
+          className="shrink-0 font-medium text-paper-goldtext hover:underline"
         >
           {t('canvas.ghostPin')}
         </button>

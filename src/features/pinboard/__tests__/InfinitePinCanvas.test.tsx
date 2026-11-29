@@ -134,6 +134,8 @@ function createTabWithPins(pins: PinnedItem[]): string {
   return tabId;
 }
 
+const EMPTY_PINS: PinnedItem[] = [];
+
 /** Reactive wrapper that feeds live tab.pinnedItems into InfinitePinCanvas, matching PaperWorkspace. */
 function ConnectedCanvas({
   tabId,
@@ -167,7 +169,7 @@ function ConnectedCanvas({
   onRename?: (id: string, title: string) => void;
 }) {
   const items = useTabsStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId)?.pinnedItems ?? [],
+    (s) => s.tabs.find((tab) => tab.id === tabId)?.pinnedItems ?? EMPTY_PINS,
   );
   return (
     <InfinitePinCanvas
@@ -946,5 +948,305 @@ describe('GhostFollowCard, Cross-Paper Compare Board & PinDock integration', () 
     });
     expect(useLayoutStore.getState().canvasHintsLearned).toBe(true);
     expect(container.querySelector('[data-onboard-whisper="true"]')).toBeNull();
+  });
+});
+
+describe('Wave-1 Hydrogen regressions: z-index, resize/ports, group drag, Space+Drag, HUD/refit, micro-taste', () => {
+  it('supports Space + Drag starting over a Note card textarea and prevents PDF scroll leak while hovering canvas', () => {
+    const noteCard = makePin({
+      id: 'note-space',
+      kind: 'note',
+      title: '便签 · p.4',
+      imageUrl: undefined,
+      noteText: 'Existing note',
+      pageNumber: 4,
+      canvasX: 100,
+      canvasY: 120,
+    });
+    const tabId = createTabWithPins([noteCard]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>('[data-note-textarea="note-space"]')!;
+
+    // Outside canvas in split stage -> Space should NOT call preventDefault (PDF can still page-scroll)
+    const outsideSpace = new KeyboardEvent('keydown', {
+      code: 'Space',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(outsideSpace);
+    });
+    expect(outsideSpace.defaultPrevented).toBe(false);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+    });
+
+    // Hover canvas -> Space MUST call preventDefault() so left PDF never scrolls!
+    act(() => {
+      const EventCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
+      viewport.dispatchEvent(new EventCtor('pointerover', { bubbles: true }));
+    });
+    const overSpace = new KeyboardEvent('keydown', {
+      code: 'Space',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(overSpace);
+    });
+    expect(overSpace.defaultPrevented).toBe(true);
+
+    // Drag starting directly on the Note card <textarea> -> pans canvas via capture phase!
+    firePointer(textarea, 'pointerdown', { clientX: 150, clientY: 150 });
+    firePointer(window, 'pointermove', { clientX: 230, clientY: 200 });
+    firePointer(window, 'pointerup', { clientX: 230, clientY: 200 });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+    });
+
+    const tab = useTabsStore.getState().tabs[0];
+    expect(tab.canvasViewport).toEqual({ x: 120, y: 110, scale: 1 });
+    expect(tab.pinnedItems[0].canvasX).toBe(100);
+    expect(tab.pinnedItems[0].canvasY).toBe(120);
+  });
+
+  it('drags groups from anywhere on [data-group-head], splits side resize handles clear of ports, and keeps cards above edge captions', () => {
+    const tabId = createTabWithPins([
+      makePin({ id: 'c1', title: 'Card 1', canvasX: 60, canvasY: 80, canvasZ: 2 }),
+      makePin({ id: 'c2', title: 'Card 2', canvasX: 380, canvasY: 80, canvasZ: 3 }),
+    ]);
+    const groupId = useTabsStore.getState().addCanvasGroup(tabId, {
+      title: 'Attention',
+      x: 36,
+      y: 38,
+      width: 640,
+      height: 260,
+    });
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    // Cards are clamped to zIndex >= 8 while .refpin-edge-caption stays at z-index: 4
+    const styleEl = container.querySelector<HTMLStyleElement>('#refpin-infinite-canvas-styles')!;
+    expect(styleEl.textContent).toContain('z-index: 4;');
+    expect(styleEl.textContent).not.toMatch(/\.refpin-canvas-pane\s*\{[^}]*min-width:\s*0/);
+    expect(styleEl.textContent).toContain('@container (max-width: 340px)');
+    expect(styleEl.textContent).toContain('.refpin-port.r { right: -6px;');
+    expect(styleEl.textContent).toContain('.refpin-port.l { left: -6px;');
+
+    const card1 = container.querySelector<HTMLElement>('[data-card-id="c1"]')!;
+    expect(Number(card1.style.zIndex)).toBeGreaterThanOrEqual(8);
+
+    // Select card1 -> renders disjoint top & bottom resize segments on both left and right
+    firePointer(card1, 'pointerdown', { clientX: 80, clientY: 100 });
+    firePointer(window, 'pointerup', { clientX: 80, clientY: 100 });
+    expect(container.querySelectorAll('[data-resize-handle="right"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-resize-handle="left"]')).toHaveLength(2);
+    expect(container.querySelector('[data-resize-handle="right"][data-resize-segment="top"]')).not.toBeNull();
+    expect(container.querySelector('[data-resize-handle="right"][data-resize-segment="bottom"]')).not.toBeNull();
+
+    // Drag the group head container itself (not just [data-group-title]) -> moves group + member cards
+    const groupHead = container.querySelector<HTMLElement>(`[data-group-head="${groupId}"]`)!;
+    firePointer(groupHead, 'pointerdown', { clientX: 250, clientY: 50 });
+    firePointer(window, 'pointermove', { clientX: 310, clientY: 90 });
+    firePointer(window, 'pointerup', { clientX: 310, clientY: 90 });
+    expect(useTabsStore.getState().tabs[0].canvasGroups![0].x).toBe(96);
+    expect(useTabsStore.getState().tabs[0].pinnedItems.find((p) => p.id === 'c1')!.canvasX).toBe(120);
+  });
+
+  it('auto-re-fits on termSheetOpen toggle and reserves StickyCornerDock right margin in fitView', () => {
+    let observedCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observedCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    const worldPin = makePin({ id: 'fig-world', canvasX: 60, canvasY: 80 });
+    const stickyPin = makePin({ id: 'fig-sticky', canvasX: 400, canvasY: 80, sticky: true });
+    const tabId = createTabWithPins([worldPin]);
+    const view = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+    const { container } = view;
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 0, width: 760, height: 600 });
+
+    const fitBtn = container.querySelector<HTMLButtonElement>('[data-hud-fit="true"]')!;
+    act(() => fitBtn.click());
+    const xWithoutSticky = useTabsStore.getState().tabs[0].canvasViewport!.x;
+
+    // Add a sticky card -> fitView reserves StickyCornerDock right clearance, shifting world card left
+    act(() => {
+      useTabsStore.getState().pinItem(tabId, stickyPin);
+    });
+    act(() => fitBtn.click());
+    const xWithSticky = useTabsStore.getState().tabs[0].canvasViewport!.x;
+    expect(xWithSticky).toBeLessThan(xWithoutSticky);
+
+    // Opening TermInspectorPane shrinks viewport width -> ResizeObserver triggers automatic re-fit
+    mockViewportRect(viewport, { left: 0, top: 0, width: 440, height: 600 });
+    act(() => {
+      useLayoutStore.getState().setTermSheetOpen(true);
+    });
+    expect(observedCallback).not.toBeNull();
+    act(() => {
+      observedCallback!([], {} as ResizeObserver);
+    });
+    const vpAfterTermOpen = useTabsStore.getState().tabs[0].canvasViewport!;
+    expect(vpAfterTermOpen.x).not.toBe(xWithSticky);
+  });
+
+  it('applies micro-taste polish: empty hint balance, note page dedup, duplicate text omission, Dark matte gating, crop reset styling, cross meta, and GhostFollowCard AA link', () => {
+    usePreferencesStore.setState({ theme: 'dark', keepFigureColor: true, autoSyncEnabled: true });
+
+    // 1. Empty hint widened to max-w-[340px] with text-balance
+    const emptyTabId = createTabWithPins([]);
+    const emptyView = renderIntoDom(<ConnectedCanvas tabId={emptyTabId} />);
+    const emptyHint = emptyView.container.querySelector('[data-canvas-empty="true"] p:nth-of-type(2)')!;
+    expect(emptyHint.className).toContain('max-w-[340px]');
+    expect(emptyHint.className).toContain('text-balance');
+    emptyView.unmount();
+
+    // 2. Cards: figure (dark matte #e8e3da), section (dark pdf-image on bg-paper-bg, duplicate subtitle omitted), note (no duplicate p.4)
+    const figCard = makePin({
+      id: 'fig-dark',
+      kind: 'figure',
+      title: 'Figure 1',
+      subtitle: 'Model architecture',
+      cropRect: { x: 0.1, y: 0.2, width: 0.6, height: 0.3 },
+      originalCropRect: { x: 0.1, y: 0.2, width: 0.6, height: 0.3 },
+    });
+    const sectionCard = makePin({
+      id: 'sec-322',
+      kind: 'section',
+      title: '3.2.2 Multi-Head Attention',
+      subtitle: '3.2.2 Multi-Head Attention',
+      textPreview: '3.2.2 Multi-Head Attention',
+      imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      cropRect: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+      originalCropRect: { x: 0.1, y: 0.15, width: 0.8, height: 0.2 },
+      canvasX: 400,
+      canvasY: 120,
+    });
+    const noteCard = makePin({
+      id: 'note-dedup',
+      kind: 'note',
+      title: '便签 · p.4',
+      imageUrl: undefined,
+      pageNumber: 4,
+      noteText: 'Check scaling factor',
+      canvasX: 700,
+      canvasY: 120,
+    });
+
+    const sectionAsset: PaperAsset = {
+      key: 'sec-54',
+      kind: 'section',
+      label: '5.4 Regularization',
+      caption: '5.4 Regularization',
+      pageNumber: 7,
+      imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      cropRect: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+    };
+    const citations: InlineCitation[] = [
+      {
+        id: 'cit-sec',
+        kind: 'section',
+        rawText: 'Section 5.4',
+        targetKeys: ['sec-54'],
+        pageNumber: 4,
+        rect: { x: 0.1, y: 0.1, width: 0.1, height: 0.02 },
+        lineY: 0.1,
+      },
+    ];
+
+    const tabId = createTabWithPins([figCard, sectionCard, noteCard]);
+    const { container } = renderIntoDom(
+      <ConnectedCanvas
+        tabId={tabId}
+        currentPage={4}
+        citations={citations}
+        assetsMap={{ 'sec-54': sectionAsset }}
+      />,
+    );
+
+    // Figure uses dark matte bg-[#e8e3da]; section uses bg-paper-bg + .pdf-image
+    const figBox = container.querySelector('[data-card-id="fig-dark"] [data-figure-matte="true"]')!;
+    expect(figBox.className).toContain('bg-[#e8e3da]');
+    expect(figBox.querySelector('img')!.className).not.toContain('pdf-image');
+
+    const secBox = container.querySelector('[data-card-id="sec-322"] [data-figure-matte="false"]')!;
+    expect(secBox.className).toContain('bg-paper-bg');
+    expect(secBox.querySelector('img')!.className).toContain('pdf-image');
+    // Duplicate subtitle equal to title is omitted
+    expect(container.querySelector('[data-card-subtitle="sec-322"]')).toBeNull();
+
+    // Note card omits redundant right-side p.4 meta badge
+    expect(container.querySelector('[data-card-page-meta="note-dedup"]')).toBeNull();
+
+    // GhostFollowCard gates matte backing to figures, omits duplicate caption, and uses text-paper-goldtext on Pin button
+    const ghostEl = container.querySelector('[data-ghost-follow="true"]')!;
+    expect(ghostEl.querySelector('[data-figure-matte="false"]')).not.toBeNull();
+    expect(ghostEl.querySelector('p')).toBeNull();
+    expect(ghostEl.querySelector('[data-ghost-pin="true"]')!.className).toContain('text-paper-goldtext');
+
+    // Popover Reset Crop button is neutral when unmodified, amber only when modified
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-more="fig-dark"]')!.click();
+    });
+    const resetUnmodified = container.querySelector<HTMLButtonElement>('[data-card-menu-crop-reset="true"]')!;
+    expect(resetUnmodified.dataset.cropModified).toBe('false');
+    expect(resetUnmodified.className).not.toContain('var(--amber-soft)');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-more="sec-322"]')!.click();
+    });
+    const resetModified = container.querySelector<HTMLButtonElement>('[data-card-menu-crop-reset="true"]')!;
+    expect(resetModified.dataset.cropModified).toBe('true');
+    expect(resetModified.className).toContain('var(--amber-soft)');
+
+    // Cross-paper compare card shows both paper name and p.X
+    let crossId = '';
+    act(() => {
+      crossId = useCrossCanvasStore.getState().sendCardToCross({
+        card: figCard,
+        sourcePaperHash: 'hash-att',
+        sourceTabId: tabId,
+        sourceFileName: 'Attention Is All You Need.pdf',
+      });
+      useLayoutStore.getState().setCanvasScope('cross');
+    });
+    const crossMeta = container.querySelector(`[data-card-cross-meta="${crossId}"]`)!;
+    expect(crossMeta.textContent).toContain('Attention Is All You Need');
+    expect(crossMeta.textContent).toContain('p.4');
+
+    // PinDock keeps safe min-w-[300px] in split mode
+    act(() => {
+      useLayoutStore.setState({ workspaceStage: 'split', dockCollapsed: false });
+    });
+    const dockView = renderIntoDom(
+      <PinDock
+        tabId={tabId}
+        currentPage={4}
+        citations={[]}
+        assetsMap={{}}
+        items={[figCard]}
+        className="max-[1199px]:min-w-[280px]"
+        onPinAsset={vi.fn()}
+        onUnpin={vi.fn()}
+        onToggleCollapse={vi.fn()}
+        onMove={vi.fn()}
+        onJump={vi.fn()}
+        onExpandCrop={vi.fn()}
+        onResetCrop={vi.fn()}
+        onClear={vi.fn()}
+      />,
+    );
+    const dockCanvas = dockView.container.querySelector('[data-infinite-canvas="true"]')!;
+    expect(dockCanvas.className).toContain('max-[1199px]:!min-w-[300px]');
   });
 });

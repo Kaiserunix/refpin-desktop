@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
+import { Compass } from 'lucide-react';
 import type { ExplainTargetRequest } from '../../domain/desktop';
 import { getCachedPageLines } from '../../engine/pageLinesCache';
 import { useI18n } from '../../i18n';
@@ -17,6 +18,7 @@ import {
   DEFAULT_CANVAS_CARD_WIDTH,
   DEFAULT_CANVAS_NOTE_WIDTH,
   DEFAULT_CANVAS_VIEWPORT,
+  MIN_CANVAS_CARD_Z,
   useTabsStore,
 } from '../../state/tabsStore';
 import type {
@@ -46,6 +48,7 @@ const MIN_INTERACTIVE_SCALE = 0.42;
 const MAX_INTERACTIVE_SCALE = 1.9;
 const LOW_ZOOM_GRID_THRESHOLD = 0.58;
 const WHEEL_COMMIT_DEBOUNCE_MS = 160;
+const EMPTY_PINS: PinnedItem[] = [];
 const EMPTY_EDGES: CanvasEdge[] = [];
 const EMPTY_GROUPS: CanvasGroup[] = [];
 
@@ -53,9 +56,7 @@ const CANVAS_SCOPED_CSS = `
 .refpin-canvas-pane {
   position: relative;
   flex: 1;
-  min-width: 0;
   min-height: 0;
-  width: 100%;
   height: 100%;
   background: var(--canvas-bg);
   overflow: hidden;
@@ -72,7 +73,8 @@ const CANVAS_SCOPED_CSS = `
 .refpin-canvas-viewport[data-linking='true'] { cursor: crosshair; }
 .refpin-canvas-viewport[data-marquee='true'] { cursor: crosshair; }
 .refpin-canvas-viewport[data-space-pan='true'] { cursor: grab; }
-.refpin-canvas-viewport[data-space-pan='true'] .refpin-pin-card { cursor: grab; }
+.refpin-canvas-viewport[data-space-pan='true'] .refpin-pin-card,
+.refpin-canvas-viewport[data-space-pan='true'] .refpin-note-area { cursor: grab; }
 .refpin-canvas-grid {
   position: absolute;
   inset: 0;
@@ -184,7 +186,7 @@ const CANVAS_SCOPED_CSS = `
   background: var(--canvas-bg);
   white-space: nowrap;
   cursor: pointer;
-  z-index: 6;
+  z-index: 4;
 }
 .refpin-edge-caption:hover,
 .refpin-edge-caption.selected {
@@ -225,9 +227,7 @@ const CANVAS_SCOPED_CSS = `
   cursor: move;
 }
 .refpin-note-card {
-  background: var(--surface-elevated);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgb(var(--paper-card-rgb));
 }
 .refpin-note-area {
   width: 100%;
@@ -287,13 +287,19 @@ const CANVAS_SCOPED_CSS = `
 }
 .refpin-card-resize-handle {
   position: absolute;
-  top: 10px;
-  bottom: 10px;
   width: 6px;
   cursor: ew-resize;
   z-index: 11;
   border-radius: 99px;
   transition: background 140ms ease;
+}
+.refpin-card-resize-handle.top-seg {
+  top: 10px;
+  bottom: calc(50% + 13px);
+}
+.refpin-card-resize-handle.bottom-seg {
+  top: calc(50% + 13px);
+  bottom: 10px;
 }
 .refpin-card-resize-handle.left { left: -3px; }
 .refpin-card-resize-handle.right { right: -3px; }
@@ -314,7 +320,7 @@ const CANVAS_SCOPED_CSS = `
 .refpin-port::after {
   content: "";
   position: absolute;
-  inset: -8px;
+  inset: -6px;
 }
 .refpin-pin-card.selected .refpin-port {
   opacity: 0.48;
@@ -325,10 +331,10 @@ const CANVAS_SCOPED_CSS = `
   opacity: 0.92;
   transform: scale(var(--inv-scale, 1));
 }
-.refpin-port.r { right: -4px; top: 50%; margin-top: -4px; }
-.refpin-port.l { left: -4px; top: 50%; margin-top: -4px; }
-.refpin-port.t { top: -4px; left: 50%; margin-left: -4px; }
-.refpin-port.b { bottom: -4px; left: 50%; margin-left: -4px; }
+.refpin-port.r { right: -6px; top: 50%; margin-top: -4px; }
+.refpin-port.l { left: -6px; top: 50%; margin-top: -4px; }
+.refpin-port.t { top: -6px; left: 50%; margin-left: -4px; }
+.refpin-port.b { bottom: -6px; left: 50%; margin-left: -4px; }
 .refpin-marquee-rect {
   position: absolute;
   display: none;
@@ -368,7 +374,7 @@ const CANVAS_SCOPED_CSS = `
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--amber-line);
-  color: rgb(var(--paper-gold-rgb));
+  color: rgb(var(--paper-goldtext-rgb));
   font-size: 11.5px;
   font-weight: 500;
 }
@@ -380,6 +386,7 @@ const CANVAS_SCOPED_CSS = `
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: calc(100% - 20px);
   font-size: 11px;
   color: rgb(var(--paper-muted-rgb));
   padding: 4px 10px;
@@ -390,6 +397,9 @@ const CANVAS_SCOPED_CSS = `
   border: 1px solid var(--hairline);
 }
 .refpin-canvas-corner-hud button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: rgb(var(--paper-muted-rgb));
   padding: 2px 4px;
   border-radius: 5px;
@@ -400,8 +410,36 @@ const CANVAS_SCOPED_CSS = `
   background: var(--hover-wash);
 }
 .refpin-canvas-corner-hud button[aria-pressed='true'] {
-  color: rgb(var(--paper-gold-rgb));
+  color: rgb(var(--paper-goldtext-rgb));
   font-weight: 500;
+}
+.refpin-hud-follow-compact {
+  display: none;
+}
+@container (max-width: 340px) {
+  .refpin-canvas-corner-hud {
+    right: 10px;
+    bottom: 12px;
+    gap: 3px;
+    padding: 3px 6px;
+    font-size: 10.5px;
+  }
+  .refpin-canvas-corner-hud button {
+    padding: 2px 3px;
+  }
+  .refpin-hud-follow-full {
+    display: none;
+  }
+  .refpin-hud-follow-compact {
+    display: inline-flex;
+    align-items: center;
+  }
+  .refpin-hud-sep {
+    display: none;
+  }
+  .refpin-hud-zoom-text {
+    min-width: 28px !important;
+  }
 }
 .refpin-card-popover-row {
   width: 100%;
@@ -437,6 +475,17 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (!el) return false;
   const tag = el.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+function isCropModified(crop?: NormalizedRect, original?: NormalizedRect): boolean {
+  if (!crop || !original) return false;
+  const eps = 1e-4;
+  return (
+    Math.abs(crop.x - original.x) > eps ||
+    Math.abs(crop.y - original.y) > eps ||
+    Math.abs(crop.width - original.width) > eps ||
+    Math.abs(crop.height - original.height) > eps
+  );
 }
 
 const HAS_NATIVE_POPOVER =
@@ -492,11 +541,13 @@ export function InfinitePinCanvas({
 }: InfinitePinCanvasProps) {
   const { t } = useI18n();
 
+  const workspaceStage = useLayoutStore((s) => s.workspaceStage);
   const canvasScope = useLayoutStore((s) => s.canvasScope);
   const termSheetOpen = useLayoutStore((s) => s.termSheetOpen);
   const followCamera = useLayoutStore((s) => s.followCamera);
   const returnToCompare = useLayoutStore((s) => s.returnToCompare);
   const canvasHintsLearned = useLayoutStore((s) => s.canvasHintsLearned);
+  const theme = usePreferencesStore((s) => s.theme);
   const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
 
   const activeTabId = useTabsStore((s) => s.activeTabId);
@@ -518,10 +569,11 @@ export function InfinitePinCanvas({
   const crossViewport = useCrossCanvasStore((s) => s.viewport);
 
   const scope: CanvasScope = canvasScope;
+  const stableItems = items ?? EMPTY_PINS;
 
   const activeCards: CanvasCardItem[] = useMemo(
-    () => (scope === 'cross' ? crossCards : items),
-    [scope, crossCards, items],
+    () => (scope === 'cross' ? crossCards : stableItems),
+    [scope, crossCards, stableItems],
   );
   const activeEdges: CanvasEdge[] = scope === 'cross' ? crossEdges : tabCanvasEdges;
   const activeGroups: CanvasGroup[] = scope === 'cross' ? crossGroups : tabCanvasGroups;
@@ -544,11 +596,17 @@ export function InfinitePinCanvas({
   const vpRef = useRef<CanvasViewportState>({ ...storeViewport });
   const wheelCommitTimerRef = useRef<number>();
   const cameraGlideTimerRef = useRef<number>();
+  const termFitTimerRef = useRef<number>();
   const ghostVisibleRef = useRef(false);
   const spaceHeldRef = useRef(false);
-  const pendingFitRef = useRef<{ needed: boolean; card: CanvasCardItem | null }>({
+  const pointerOverCanvasRef = useRef(false);
+  const prevTermSheetOpenRef = useRef(termSheetOpen);
+  const termRefitUntilRef = useRef(0);
+  const lastFittedWidthRef = useRef(0);
+  const pendingFitRef = useRef<{ needed: boolean; card: CanvasCardItem | null; animate?: boolean }>({
     needed: false,
     card: null,
+    animate: false,
   });
   const zTopRef = useRef<number>(12);
   const groupRenameCancelledRef = useRef(false);
@@ -641,7 +699,7 @@ export function InfinitePinCanvas({
 
   // Clear stale selection & menu when switching scope or tab
   useEffect(() => {
-    setSelectedCardIds([]);
+    setSelectedCardIds((prev) => (prev.length === 0 ? prev : []));
     setSelectedEdgeId(null);
     setCardMenu(null);
     setEditingGroupId(null);
@@ -651,6 +709,7 @@ export function InfinitePinCanvas({
     () => () => {
       window.clearTimeout(wheelCommitTimerRef.current);
       window.clearTimeout(cameraGlideTimerRef.current);
+      window.clearTimeout(termFitTimerRef.current);
       cancelActiveLinkRef.current?.();
     },
     [],
@@ -676,6 +735,12 @@ export function InfinitePinCanvas({
       const r = vpEl.getBoundingClientRect();
       if (r.width < 40 || r.height < 40) return;
 
+      const hasSticky = stickyCards.length > 0;
+      const padLeft = r.width < 420 ? 24 : 48;
+      const padRight = hasSticky
+        ? Math.max(padLeft, Math.min(252, Math.round(r.width - padLeft - 160)))
+        : padLeft;
+
       if (focusCard && !focusCard.sticky) {
         const idx = worldCards.findIndex((c) => c.id === focusCard.id);
         const box = getCardFallbackRect(focusCard, Math.max(0, idx));
@@ -684,9 +749,10 @@ export function InfinitePinCanvas({
         );
         const h = domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : 170;
         const scale = Math.max(0.76, Math.min(1.0, vpRef.current.scale));
+        const centerRegionX = padLeft + Math.max(140, r.width - padLeft - padRight) * 0.5;
         const nextVp: CanvasViewportState = {
           scale,
-          x: Math.round(r.width * 0.5 - (box.x + box.width / 2) * scale),
+          x: Math.round(centerRegionX - (box.x + box.width / 2) * scale),
           y: Math.round(r.height * 0.48 - (box.y + h / 2) * scale),
         };
         if (animate) triggerCameraGlide();
@@ -724,17 +790,16 @@ export function InfinitePinCanvas({
 
       if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return;
 
-      const padX = 48;
       const padTop = ghostVisibleRef.current ? 132 : 48;
       const padBot = 62;
-      const availW = Math.max(160, r.width - padX * 2);
+      const availW = Math.max(140, r.width - padLeft - padRight);
       const availH = Math.max(160, r.height - padTop - padBot);
       const spanW = Math.max(1, maxX - minX);
       const spanH = Math.max(1, maxY - minY);
       const scale = Math.max(0.45, Math.min(1.0, Math.min(availW / spanW, availH / spanH)));
       const nextVp: CanvasViewportState = {
         scale: Number(scale.toFixed(3)),
-        x: Math.round(padX + (availW - spanW * scale) / 2 - minX * scale),
+        x: Math.round(padLeft + (availW - spanW * scale) / 2 - minX * scale),
         y: Math.round(padTop + (availH - spanH * scale) / 2 - minY * scale),
       };
 
@@ -745,6 +810,7 @@ export function InfinitePinCanvas({
     },
     [
       worldCards,
+      stickyCards.length,
       activeGroups,
       getCardFallbackRect,
       applyViewportDom,
@@ -753,7 +819,34 @@ export function InfinitePinCanvas({
     ],
   );
 
-  // ResizeObserver viewport sync (replaces fragile setTimeout(60)!)
+  const fitViewRef = useRef(fitView);
+  fitViewRef.current = fitView;
+
+  // Auto-re-fit cleanly when TermInspectorPane slides open or closed
+  useEffect(() => {
+    if (prevTermSheetOpenRef.current === termSheetOpen) return;
+    prevTermSheetOpenRef.current = termSheetOpen;
+    pendingFitRef.current = { needed: true, card: null, animate: true };
+    termRefitUntilRef.current = Date.now() + 360;
+    window.clearTimeout(termFitTimerRef.current);
+    termFitTimerRef.current = window.setTimeout(() => {
+      const vpEl = viewportRef.current;
+      if (!vpEl) return;
+      const rect = vpEl.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 80) return;
+      if (
+        pendingFitRef.current.needed ||
+        Math.abs(rect.width - lastFittedWidthRef.current) > 2
+      ) {
+        const focusCard = pendingFitRef.current.card;
+        pendingFitRef.current = { needed: false, card: null, animate: false };
+        lastFittedWidthRef.current = rect.width;
+        fitViewRef.current(focusCard, true);
+      }
+    }, 280);
+  }, [termSheetOpen]);
+
+  // ResizeObserver viewport sync (ref-backed fitView prevents teardown/re-observe loops)
   useEffect(() => {
     const vpEl = viewportRef.current;
     if (!vpEl || typeof ResizeObserver === 'undefined') return;
@@ -762,14 +855,26 @@ export function InfinitePinCanvas({
       if (rect.width < 120 || rect.height < 80) return;
       applyViewportDom(vpRef.current);
       if (pendingFitRef.current.needed) {
-        const focusCard = pendingFitRef.current.card;
-        pendingFitRef.current = { needed: false, card: null };
-        fitView(focusCard);
+        const { card: focusCard, animate } = pendingFitRef.current;
+        pendingFitRef.current = { needed: false, card: null, animate: false };
+        lastFittedWidthRef.current = rect.width;
+        fitViewRef.current(focusCard, Boolean(animate));
+      }
+      if (Date.now() <= termRefitUntilRef.current) {
+        window.clearTimeout(termFitTimerRef.current);
+        termFitTimerRef.current = window.setTimeout(() => {
+          const settled = vpEl.getBoundingClientRect();
+          if (settled.width < 120 || settled.height < 80) return;
+          if (Math.abs(settled.width - lastFittedWidthRef.current) > 2) {
+            lastFittedWidthRef.current = settled.width;
+            fitViewRef.current(null, true);
+          }
+        }, 120);
       }
     });
     ro.observe(vpEl);
     return () => ro.disconnect();
-  }, [applyViewportDom, fitView]);
+  }, [applyViewportDom]);
 
   // Follow-page camera cruise (随读巡航)
   useEffect(() => {
@@ -889,16 +994,10 @@ export function InfinitePinCanvas({
       if (scope === 'cross') {
         const cross = useCrossCanvasStore.getState();
         if (ids.length > 1) {
-          cross.pushCrossUndo(t('canvas.undoRemove', { title: `${firstTitle} (+${ids.length - 1})` }));
-          const idSet = new Set(ids);
-          useCrossCanvasStore.setState((state) => ({
-            cards: state.cards.filter((c) => !idSet.has(c.id)),
-            edges: state.edges.filter((e) => !idSet.has(e.fromId) && !idSet.has(e.toId)),
-          }));
-          // Flush localStorage persistence through the store's own persistence path
-          useCrossCanvasStore
-            .getState()
-            .setCrossViewport(useCrossCanvasStore.getState().viewport);
+          cross.removeCrossCards(
+            ids,
+            t('canvas.undoRemove', { title: `${firstTitle} (+${ids.length - 1})` }),
+          );
         } else {
           cross.removeCrossCard(ids[0]);
         }
@@ -969,6 +1068,13 @@ export function InfinitePinCanvas({
       const inField = isEditableTarget(e.target);
 
       if (e.code === 'Space' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const overOrInsideCanvas =
+          pointerOverCanvasRef.current ||
+          workspaceStage === 'full' ||
+          (e.target instanceof Node && Boolean(viewportRef.current?.contains(e.target)));
+        if (overOrInsideCanvas) {
+          e.preventDefault();
+        }
         spaceHeldRef.current = true;
         if (viewportRef.current) {
           viewportRef.current.dataset.spacePan = 'true';
@@ -1046,6 +1152,7 @@ export function InfinitePinCanvas({
       window.removeEventListener('blur', onBlur);
     };
   }, [
+    workspaceStage,
     performUndo,
     selectedEdgeId,
     selectedCardIds,
@@ -1168,6 +1275,13 @@ export function InfinitePinCanvas({
     },
     [toWorld, worldCards, getCardFallbackRect],
   );
+
+  const handleViewportPointerDownCapture = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !spaceHeldRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    startViewportPan(event);
+  };
 
   const handleViewportPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -1483,6 +1597,8 @@ export function InfinitePinCanvas({
     group: CanvasGroup,
   ) => {
     if (event.button !== 0 || editingGroupId === group.id) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, input')) return;
     if (spaceHeldRef.current) {
       event.preventDefault();
       startViewportPan(event);
@@ -1659,18 +1775,12 @@ export function InfinitePinCanvas({
       const srcHash = paperHash ?? activeTab?.paperHash ?? null;
       const srcFile = paperTitle || activeTab?.fileName || '';
 
-      cardsToSend.forEach((card, idx) => {
+      cardsToSend.forEach((card) => {
         cross.sendCardToCross({
           card,
           sourcePaperHash: srcHash,
           sourceTabId: resolvedTabId,
           sourceFileName: srcFile || card.paperTitle || '',
-          ...(cardsToSend.length > 1
-            ? {
-                canvasX: 60 + (idx % 2) * 290,
-                canvasY: 60 + Math.floor(idx / 2) * 210,
-              }
-            : {}),
         });
       });
 
@@ -2027,6 +2137,7 @@ export function InfinitePinCanvas({
       <StickyCornerDock
         items={stickyCards}
         keepFigureColor={keepFigureColor}
+        theme={theme}
         onJump={handleJumpCard}
         onUnstick={handleUnstickCard}
         onOpenLightbox={handleOpenStickyLightbox}
@@ -2069,7 +2180,7 @@ export function InfinitePinCanvas({
             type="button"
             data-marquee-delete="true"
             onClick={() => removeCardsById(selectedCardIds)}
-            className="rounded px-2 py-0.5 text-paper-gold transition hover:bg-[color:var(--amber-soft)]"
+            className="rounded px-2 py-0.5 text-paper-goldtext transition hover:bg-[color:var(--amber-soft)]"
           >
             {t('common.remove')}
           </button>
@@ -2081,6 +2192,13 @@ export function InfinitePinCanvas({
         ref={viewportRef}
         data-canvas-viewport="true"
         className="canvas-viewport refpin-canvas-viewport"
+        onPointerEnter={() => {
+          pointerOverCanvasRef.current = true;
+        }}
+        onPointerLeave={() => {
+          pointerOverCanvasRef.current = false;
+        }}
+        onPointerDownCapture={handleViewportPointerDownCapture}
         onPointerDown={handleViewportPointerDown}
         onDoubleClick={handleViewportDoubleClick}
       >
@@ -2103,7 +2221,7 @@ export function InfinitePinCanvas({
             <p className="text-[12.5px] font-medium text-paper-ink">
               {scope === 'cross' ? t('canvas.crossEmptyTitle') : t('canvas.emptyTitle')}
             </p>
-            <p className="mt-1.5 max-w-[280px] text-[11.5px] leading-relaxed text-paper-muted">
+            <p className="mt-1.5 max-w-[340px] text-balance text-[11.5px] leading-relaxed text-paper-muted">
               {scope === 'cross' ? t('canvas.crossEmptyHint') : t('canvas.emptyHint')}
             </p>
             {scope === 'paper' && <span className="sr-only">{t('dock.empty')}</span>}
@@ -2159,7 +2277,8 @@ export function InfinitePinCanvas({
                 >
                   <div
                     data-group-head={group.id}
-                    className="absolute inset-x-3.5 top-2.5 flex items-center justify-between gap-2 text-[11px] font-medium text-paper-muted"
+                    onPointerDown={(e) => handleGroupPointerDown(e, group)}
+                    className="absolute inset-x-3.5 top-2.5 flex cursor-move items-center justify-between gap-2 text-[11px] font-medium text-paper-muted"
                   >
                     {isRenamingGroup ? (
                       <input
@@ -2189,7 +2308,6 @@ export function InfinitePinCanvas({
                       <span
                         data-group-title={group.id}
                         title={t('pin.renameHint')}
-                        onPointerDown={(e) => handleGroupPointerDown(e, group)}
                         onDoubleClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -2229,8 +2347,9 @@ export function InfinitePinCanvas({
                   x={box.x}
                   y={box.y}
                   width={box.width}
-                  zIndex={card.canvasZ ?? idx + 8}
+                  zIndex={Math.max(MIN_CANVAS_CARD_Z, card.canvasZ ?? idx + MIN_CANVAS_CARD_Z)}
                   scope={scope}
+                  theme={theme}
                   selected={selectedCardSet.has(card.id)}
                   keepFigureColor={keepFigureColor}
                   isFreshNote={freshNoteId === card.id}
@@ -2291,19 +2410,23 @@ export function InfinitePinCanvas({
         >
           {scope === 'cross' ? t('canvas.hudBackPaper') : t('canvas.hudCross')}
         </button>
-        <span aria-hidden="true" className="text-[color:var(--paper-faint)]">
+        <span aria-hidden="true" className="refpin-hud-sep text-[color:var(--paper-faint)]">
           ·
         </span>
         <button
           type="button"
           data-hud-follow="true"
           aria-pressed={followCamera}
+          aria-label={t('canvas.followCamera')}
           title={t('canvas.followCameraHint')}
           onClick={handleToggleFollowCamera}
         >
-          {t('canvas.followCamera')}
+          <span className="refpin-hud-follow-full">{t('canvas.followCamera')}</span>
+          <span className="refpin-hud-follow-compact" aria-hidden="true">
+            <Compass className="h-3.5 w-3.5" />
+          </span>
         </button>
-        <span aria-hidden="true" className="text-[color:var(--paper-faint)]">
+        <span aria-hidden="true" className="refpin-hud-sep text-[color:var(--paper-faint)]">
           ·
         </span>
         <button
@@ -2317,7 +2440,7 @@ export function InfinitePinCanvas({
         <span
           ref={zoomTxtRef}
           data-hud-zoom-text="true"
-          className="min-w-[34px] text-center font-mono"
+          className="refpin-hud-zoom-text min-w-[34px] text-center font-mono"
         >
           {Math.round(initScale * 100)}%
         </span>
@@ -2401,21 +2524,33 @@ export function InfinitePinCanvas({
                   >
                     {t('crop.downArrow')}
                   </button>
-                  {cardMenu.card.originalCropRect && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-card-menu-crop-reset="true"
-                      onClick={() => {
-                        const id = cardMenu.card.id;
-                        closeCardMenu();
-                        onResetCrop(id);
-                      }}
-                      className="rounded-md border border-[color:var(--amber-line)] bg-[color:var(--amber-soft)] px-2 py-1 text-[11px] text-paper-gold"
-                    >
-                      {t('crop.reset')}
-                    </button>
-                  )}
+                  {cardMenu.card.originalCropRect && (() => {
+                    const cropModified = isCropModified(
+                      cardMenu.card.cropRect,
+                      cardMenu.card.originalCropRect,
+                    );
+                    return (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-card-menu-crop-reset="true"
+                        data-crop-modified={cropModified ? 'true' : 'false'}
+                        onClick={() => {
+                          const id = cardMenu.card.id;
+                          closeCardMenu();
+                          onResetCrop(id);
+                        }}
+                        className={clsx(
+                          'rounded-md border px-2 py-1 text-[11px] transition',
+                          cropModified
+                            ? 'border-[color:var(--amber-line)] bg-[color:var(--amber-soft)] text-paper-goldtext'
+                            : 'border-[color:var(--hairline)] text-paper-muted hover:bg-[color:var(--hover-wash)] hover:text-paper-ink',
+                        )}
+                      >
+                        {t('crop.reset')}
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -2459,7 +2594,7 @@ export function InfinitePinCanvas({
                 closeCardMenu();
                 removeCardsById([id]);
               }}
-              className="refpin-card-popover-row !text-paper-gold"
+              className="refpin-card-popover-row !text-paper-goldtext"
             >
               <span>{t('canvas.cardRemove')}</span>
             </button>

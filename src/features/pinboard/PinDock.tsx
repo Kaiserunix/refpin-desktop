@@ -234,7 +234,11 @@ export function PinDock({
       onExpandCrop={onExpandCrop}
       onResetCrop={onResetCrop}
       onRename={onRename}
-      className={clsx('min-w-[340px] flex-1', className)}
+      className={clsx(
+        'min-w-[340px] flex-1',
+        className,
+        workspaceStage === 'split' && 'max-[1199px]:!min-w-[300px]',
+      )}
     />
   );
 }

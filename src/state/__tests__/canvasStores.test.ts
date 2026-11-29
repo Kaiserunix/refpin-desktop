@@ -3,13 +3,20 @@ import type { PaperAsset, PinnedItem } from '../../types/paper';
 import { setLocale } from '../../i18n/core';
 import {
   CROSS_CANVAS_STORAGE_KEY,
+  CROSS_COLUMN_STRIDE_X,
+  CROSS_ROW_STRIDE_Y,
   DEFAULT_CROSS_VIEWPORT,
   useCrossCanvasStore,
 } from '../crossCanvasStore';
 import { useLayoutStore } from '../layoutStore';
 import {
+  CANVAS_SLOT_MIN_DX,
+  CANVAS_SLOT_MIN_DY,
+  CANVAS_SLOT_MIN_Y,
   DEFAULT_CANVAS_VIEWPORT,
+  findNextCanvasSlot,
   MAX_CANVAS_UNDO_STEPS,
+  MIN_CANVAS_CARD_Z,
   useTabsStore,
 } from '../tabsStore';
 
@@ -151,20 +158,43 @@ describe('tabsStore infinite canvas mutations & 30-step per-tab undo', () => {
     const tab = useTabsStore.getState().tabs.find((t) => t.id === tabId)!;
     expect(tab.pinnedItems).toHaveLength(6);
 
-    // Every pair of auto-placed cards must not overlap
+    // Every pair of auto-placed cards must satisfy >= 284x240 clearance, y >= 56, and z >= 8
     for (let i = 0; i < tab.pinnedItems.length; i++) {
       const a = tab.pinnedItems[i];
       expect(typeof a.canvasX).toBe('number');
       expect(typeof a.canvasY).toBe('number');
+      expect(a.canvasY!).toBeGreaterThanOrEqual(CANVAS_SLOT_MIN_Y);
+      expect(a.canvasZ!).toBeGreaterThanOrEqual(MIN_CANVAS_CARD_Z);
       expect(a.assetKey).toBe(a.id);
       for (let j = i + 1; j < tab.pinnedItems.length; j++) {
         const b = tab.pinnedItems[j];
         const overlaps =
-          Math.abs((a.canvasX ?? 0) - (b.canvasX ?? 0)) < 180 &&
-          Math.abs((a.canvasY ?? 0) - (b.canvasY ?? 0)) < 130;
+          Math.abs((a.canvasX ?? 0) - (b.canvasX ?? 0)) < CANVAS_SLOT_MIN_DX &&
+          Math.abs((a.canvasY ?? 0) - (b.canvasY ?? 0)) < CANVAS_SLOT_MIN_DY;
         expect(overlaps, `Pins ${a.id} and ${b.id} should not overlap`).toBe(false);
       }
     }
+
+    // Even when viewport is panned far downward, findNextCanvasSlot clamps y >= 56
+    const clampedSlot = findNextCanvasSlot([], { x: 40, y: 420, scale: 1 });
+    expect(clampedSlot.y).toBeGreaterThanOrEqual(CANVAS_SLOT_MIN_Y);
+  });
+
+  it('bails out on no-op viewport updates without notifying subscribers', () => {
+    const store = useTabsStore.getState();
+    const tabId = store.createTab({ fileName: 'stable.pdf', persist: false });
+    const listener = vi.fn();
+    const unsub = useTabsStore.subscribe(listener);
+
+    store.setCanvasViewport(tabId, { ...DEFAULT_CANVAS_VIEWPORT });
+    expect(listener).not.toHaveBeenCalled();
+
+    store.setCanvasViewport(tabId, { x: 100, y: 120, scale: 1 });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    store.setCanvasViewport(tabId, { x: 100, y: 120, scale: 1 });
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsub();
   });
 
   it('manages canvas stage, viewport clamping, pin patches, notes, edges, and orphan edge pruning', () => {
@@ -397,9 +427,21 @@ describe('crossCanvasStore persistence, accents, and undo', () => {
     });
 
     const cards = useCrossCanvasStore.getState().cards;
-    expect(cards.find((c) => c.id === idA1)?.accent).toBe('amber');
-    expect(cards.find((c) => c.id === idB1)?.accent).toBe('teal');
-    expect(cards.find((c) => c.id === idA2)?.accent).toBe('amber');
+    const cardA1 = cards.find((c) => c.id === idA1)!;
+    const cardB1 = cards.find((c) => c.id === idB1)!;
+    const cardA2 = cards.find((c) => c.id === idA2)!;
+    expect(cardA1.accent).toBe('amber');
+    expect(cardB1.accent).toBe('teal');
+    expect(cardA2.accent).toBe('amber');
+
+    // Distinct papers land in clean side-by-side columns (stride 336), stacked vertically by 250px, y >= 56, z >= 8
+    expect(cardB1.canvasX! - cardA1.canvasX!).toBe(CROSS_COLUMN_STRIDE_X);
+    expect(cardA2.canvasX).toBe(cardA1.canvasX);
+    expect(cardA2.canvasY! - cardA1.canvasY!).toBe(CROSS_ROW_STRIDE_Y);
+    expect(cardA1.canvasY!).toBeGreaterThanOrEqual(CANVAS_SLOT_MIN_Y);
+    expect(cardB1.canvasY!).toBeGreaterThanOrEqual(CANVAS_SLOT_MIN_Y);
+    expect(cardA1.canvasZ!).toBeGreaterThanOrEqual(MIN_CANVAS_CARD_Z);
+    expect(cardB1.canvasZ!).toBeGreaterThanOrEqual(MIN_CANVAS_CARD_Z);
 
     const edgeId = store.addCrossEdge({
       fromId: idA1,
@@ -443,6 +485,13 @@ describe('crossCanvasStore persistence, accents, and undo', () => {
     // Ungroup keeps all cards
     store.ungroupCrossGroup(groupId);
     expect(useCrossCanvasStore.getState().groups).toEqual([]);
+    expect(useCrossCanvasStore.getState().cards).toHaveLength(4);
+
+    // Batch removeCrossCards removes multiple cards atomically, persists, and supports undo
+    store.removeCrossCards([idA1, idA2]);
+    expect(useCrossCanvasStore.getState().cards).toHaveLength(2);
+    expect(JSON.parse(memoryStorage.getItem(CROSS_CANVAS_STORAGE_KEY)!).cards).toHaveLength(2);
+    store.undoCrossAction();
     expect(useCrossCanvasStore.getState().cards).toHaveLength(4);
   });
 

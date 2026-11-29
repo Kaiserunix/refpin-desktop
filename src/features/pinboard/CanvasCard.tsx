@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import clsx from 'clsx';
+import type { Theme } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
 import { pinTitle } from '../../i18n/pinTitle';
 import { buildFallbackBibtex, getCachedScholarMetadata } from '../../services/scholarLookup';
@@ -25,6 +26,7 @@ export interface CanvasCardProps {
   width: number;
   zIndex: number;
   scope: CanvasScope;
+  theme?: Theme;
   selected: boolean;
   keepFigureColor: boolean;
   isFreshNote?: boolean;
@@ -67,6 +69,7 @@ export const CanvasCard = memo(function CanvasCard({
   width,
   zIndex,
   scope,
+  theme = 'light',
   selected,
   keepFigureColor,
   isFreshNote = false,
@@ -97,6 +100,16 @@ export const CanvasCard = memo(function CanvasCard({
   const explainable = canExplainCard(item);
   const refMeta = item.reference ? getCachedScholarMetadata(item.reference) : undefined;
   const shortPaperName = (item.sourceFileName || item.paperTitle || '').replace(/\.pdf$/i, '');
+  const useFigureMatte = keepFigureColor && item.kind === 'figure';
+  const normalizedTitle = displayTitle.trim();
+  const trimmedTextPreview = item.textPreview?.trim() ?? '';
+  const trimmedSubtitle = item.subtitle?.trim() ?? '';
+  const showTextPreview = Boolean(trimmedTextPreview && trimmedTextPreview !== normalizedTitle);
+  const showSubtitle = Boolean(
+    trimmedSubtitle &&
+      trimmedSubtitle !== normalizedTitle &&
+      (!showTextPreview || trimmedSubtitle !== trimmedTextPreview),
+  );
 
   useEffect(
     () => () => {
@@ -305,9 +318,14 @@ export const CanvasCard = memo(function CanvasCard({
         <>
           {item.imageUrl ? (
             <div
+              data-figure-matte={useFigureMatte ? 'true' : 'false'}
               className={clsx(
                 'mb-2.5 overflow-hidden rounded-[7px] border border-[color:var(--hairline)] p-2',
-                keepFigureColor ? 'bg-[#fbfaf7]' : 'bg-paper-bg',
+                useFigureMatte
+                  ? theme === 'dark'
+                    ? 'bg-[#e8e3da]'
+                    : 'bg-[#fbfaf7]'
+                  : 'bg-paper-bg',
               )}
               onDoubleClick={(e) => {
                 e.stopPropagation();
@@ -318,10 +336,10 @@ export const CanvasCard = memo(function CanvasCard({
                 src={item.imageUrl}
                 alt={displayTitle}
                 draggable={false}
-                style={keepFigureColor ? { filter: 'var(--fig-filter)' } : undefined}
+                style={useFigureMatte ? { filter: 'var(--fig-filter)' } : undefined}
                 className={clsx(
                   'max-h-[240px] w-full object-contain',
-                  !keepFigureColor && 'pdf-image',
+                  !useFigureMatte && 'pdf-image',
                 )}
               />
             </div>
@@ -333,9 +351,9 @@ export const CanvasCard = memo(function CanvasCard({
             <div className="mb-2.5 rounded-[7px] bg-[color:var(--hover-wash)] px-2.5 py-2 text-[11px] text-paper-muted">
               {t('pin.unavailable')}
             </div>
-          ) : item.kind === 'equation' && (item.textPreview || item.subtitle) ? (
+          ) : item.kind === 'equation' && (showTextPreview || showSubtitle) ? (
             <div className="mb-2.5 rounded-[7px] bg-[color:var(--hover-wash)] px-2.5 py-3 text-center font-serif text-[13.5px] leading-snug text-paper-ink">
-              {item.textPreview || item.subtitle}
+              {showTextPreview ? item.textPreview : item.subtitle}
             </div>
           ) : item.reference ? (
             <div className="mb-2.5 rounded-[7px] bg-[color:var(--hover-wash)] px-2.5 py-2 text-[11px] leading-relaxed text-[color:var(--paper-ink-2)]">
@@ -360,7 +378,7 @@ export const CanvasCard = memo(function CanvasCard({
               )}
               <p className="line-clamp-3">{item.reference.rawText}</p>
             </div>
-          ) : item.kind !== 'note' && item.textPreview ? (
+          ) : item.kind !== 'note' && showTextPreview ? (
             <div className="mb-2.5 rounded-[7px] bg-[color:var(--hover-wash)] px-2.5 py-2 text-[11.5px] leading-relaxed text-[color:var(--paper-ink-2)]">
               <p className="line-clamp-4">{item.textPreview}</p>
             </div>
@@ -418,13 +436,37 @@ export const CanvasCard = memo(function CanvasCard({
           </div>
         )}
 
-        <span className="shrink-0 max-w-[96px] truncate whitespace-nowrap font-mono text-[10.5px] text-paper-muted">
-          {scope === 'cross'
-            ? shortPaperName || (item.pageNumber > 0 ? `p.${item.pageNumber}` : '')
-            : item.pageNumber > 0
-              ? `p.${item.pageNumber}`
-              : ''}
-        </span>
+        {item.kind !== 'note' &&
+          (scope === 'cross'
+            ? (shortPaperName || item.pageNumber > 0) && (
+                <span
+                  data-card-cross-meta={item.id}
+                  title={
+                    shortPaperName && item.pageNumber > 0
+                      ? `${shortPaperName} · p.${item.pageNumber}`
+                      : shortPaperName || `p.${item.pageNumber}`
+                  }
+                  className="inline-flex min-w-0 max-w-[132px] shrink-0 items-baseline gap-1 font-mono text-[10.5px] text-paper-muted"
+                >
+                  {shortPaperName && <span className="min-w-0 truncate">{shortPaperName}</span>}
+                  {shortPaperName && item.pageNumber > 0 && (
+                    <span aria-hidden="true" className="shrink-0 text-[color:var(--paper-faint)]">
+                      ·
+                    </span>
+                  )}
+                  {item.pageNumber > 0 && (
+                    <span className="shrink-0 whitespace-nowrap">p.{item.pageNumber}</span>
+                  )}
+                </span>
+              )
+            : item.pageNumber > 0 && (
+                <span
+                  data-card-page-meta={item.id}
+                  className="shrink-0 whitespace-nowrap font-mono text-[10.5px] text-paper-muted"
+                >
+                  p.{item.pageNumber}
+                </span>
+              ))}
       </div>
 
       {/* Note textarea or quiet subtitle description */}
@@ -447,29 +489,52 @@ export const CanvasCard = memo(function CanvasCard({
             }}
             className="refpin-note-area"
           />
-        ) : item.subtitle && item.kind !== 'equation' ? (
-          <p className="mt-1 line-clamp-2 text-[11.5px] leading-[1.55] text-[color:var(--paper-ink-2)]">
+        ) : showSubtitle && item.kind !== 'equation' ? (
+          <p
+            data-card-subtitle={item.id}
+            className="mt-1 line-clamp-2 text-[11.5px] leading-[1.55] text-[color:var(--paper-ink-2)]"
+          >
             {item.subtitle}
           </p>
         ) : null)}
 
-      {/* Selected edge resize handles (6px subtle edges, 200px-460px, dblclick resets) */}
+      {/* Selected edge resize handles (split top/bottom segments clear of center port notch; dblclick resets) */}
       {selected && (
         <>
           <div
             data-resize-handle="left"
+            data-resize-segment="top"
             data-resize-card={item.id}
             onPointerDown={(e) => handleResizePointerDown(e, 'left')}
             onDoubleClick={handleResizeDoubleClick}
-            className="refpin-card-resize-handle left"
+            className="refpin-card-resize-handle left top-seg"
+            aria-hidden="true"
+          />
+          <div
+            data-resize-handle="left"
+            data-resize-segment="bottom"
+            data-resize-card={item.id}
+            onPointerDown={(e) => handleResizePointerDown(e, 'left')}
+            onDoubleClick={handleResizeDoubleClick}
+            className="refpin-card-resize-handle left bottom-seg"
             aria-hidden="true"
           />
           <div
             data-resize-handle="right"
+            data-resize-segment="top"
             data-resize-card={item.id}
             onPointerDown={(e) => handleResizePointerDown(e, 'right')}
             onDoubleClick={handleResizeDoubleClick}
-            className="refpin-card-resize-handle right"
+            className="refpin-card-resize-handle right top-seg"
+            aria-hidden="true"
+          />
+          <div
+            data-resize-handle="right"
+            data-resize-segment="bottom"
+            data-resize-card={item.id}
+            onPointerDown={(e) => handleResizePointerDown(e, 'right')}
+            onDoubleClick={handleResizeDoubleClick}
+            className="refpin-card-resize-handle right bottom-seg"
             aria-hidden="true"
           />
         </>

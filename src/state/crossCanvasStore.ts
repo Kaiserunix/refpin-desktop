@@ -7,15 +7,22 @@ import type {
   PinnedItem,
 } from '../types/paper';
 import {
+  CANVAS_SLOT_MIN_DX,
+  CANVAS_SLOT_MIN_DY,
+  CANVAS_SLOT_MIN_Y,
   clampCanvasScale,
   DEFAULT_CANVAS_CARD_WIDTH,
   DEFAULT_CANVAS_NOTE_WIDTH,
-  findNextCanvasSlot,
   MAX_CANVAS_UNDO_STEPS,
+  MIN_CANVAS_CARD_Z,
 } from './tabsStore';
 
 export const CROSS_CANVAS_STORAGE_KEY = 'refpin.crossCanvas.v1';
 export const DEFAULT_CROSS_VIEWPORT: CanvasViewportState = { x: 80, y: 68, scale: 0.94 };
+export const CROSS_COLUMN_STRIDE_X = 336;
+export const CROSS_ROW_STRIDE_Y = 250;
+const CROSS_COLUMN_BASE_X = 64;
+const CROSS_COLUMN_BASE_Y = 64;
 
 export type CrossCardAccent = 'amber' | 'teal';
 
@@ -75,6 +82,7 @@ interface CrossCanvasState {
 
   sendCardToCross: (input: SendCardToCrossInput) => string;
   removeCrossCard: (cardId: string) => void;
+  removeCrossCards: (cardIds: string[], undoLabel?: string) => void;
   updateCrossCard: (cardId: string, patch: CrossCardPatch) => void;
   addCrossNote: (note: {
     x: number;
@@ -122,7 +130,69 @@ function cloneGroups(groups: CanvasGroup[]): CanvasGroup[] {
 }
 
 function nextCrossZ(cards: ReadonlyArray<CrossCanvasCard>): number {
-  return cards.reduce((max, card) => Math.max(max, card.canvasZ ?? 0), 0) + 1;
+  return (
+    cards.reduce(
+      (max, card) => Math.max(max, card.canvasZ ?? MIN_CANVAS_CARD_Z - 1),
+      MIN_CANVAS_CARD_Z - 1,
+    ) + 1
+  );
+}
+
+export function findNextCrossCanvasSlot(
+  existingCards: ReadonlyArray<CrossCanvasCard>,
+  sourcePaperHash: string | null,
+  sourceFileName: string,
+): { x: number; y: number } {
+  const sourceKey = sourcePaperHash ?? sourceFileName;
+  const orderedSources: string[] = [];
+  for (const c of existingCards) {
+    if (c.kind === 'note') continue;
+    const key = c.sourcePaperHash ?? c.sourceFileName;
+    if (!orderedSources.includes(key)) {
+      orderedSources.push(key);
+    }
+  }
+
+  let columnIndex = orderedSources.indexOf(sourceKey);
+  if (columnIndex < 0) {
+    columnIndex = orderedSources.length;
+  }
+
+  const placed = existingCards.filter(
+    (c) => !c.sticky && typeof c.canvasX === 'number' && typeof c.canvasY === 'number',
+  );
+
+  const hasOverlap = (tx: number, ty: number) =>
+    placed.some((c) => {
+      const cx = c.canvasX ?? 0;
+      const cy = c.canvasY ?? 0;
+      const minDx =
+        tx >= cx
+          ? Math.max(CANVAS_SLOT_MIN_DX, (c.canvasWidth ?? DEFAULT_CANVAS_CARD_WIDTH) + 28)
+          : CANVAS_SLOT_MIN_DX;
+      return Math.abs(cx - tx) < minDx && Math.abs(cy - ty) < CANVAS_SLOT_MIN_DY;
+    });
+
+  const colX = CROSS_COLUMN_BASE_X + columnIndex * CROSS_COLUMN_STRIDE_X;
+  for (let row = 0; row < 48; row++) {
+    const ty = Math.max(CANVAS_SLOT_MIN_Y, CROSS_COLUMN_BASE_Y + row * CROSS_ROW_STRIDE_Y);
+    if (!hasOverlap(colX, ty)) {
+      return { x: colX, y: ty };
+    }
+  }
+
+  for (let extraCol = 1; extraCol < 24; extraCol++) {
+    const tx = colX + extraCol * CROSS_COLUMN_STRIDE_X;
+    const ty = CROSS_COLUMN_BASE_Y;
+    if (!hasOverlap(tx, ty)) {
+      return { x: tx, y: ty };
+    }
+  }
+
+  return {
+    x: colX,
+    y: Math.max(CANVAS_SLOT_MIN_Y, CROSS_COLUMN_BASE_Y + placed.length * CROSS_ROW_STRIDE_Y),
+  };
 }
 
 function resolveCrossAccent(
@@ -158,10 +228,16 @@ function loadCrossCanvas(): PersistedCrossCanvas {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<PersistedCrossCanvas>;
     const cards = Array.isArray(parsed.cards)
-      ? parsed.cards.filter(
-          (c): c is CrossCanvasCard =>
-            Boolean(c && typeof c.id === 'string' && typeof c.title === 'string'),
-        )
+      ? parsed.cards
+          .filter(
+            (c): c is CrossCanvasCard =>
+              Boolean(c && typeof c.id === 'string' && typeof c.title === 'string'),
+          )
+          .map((c, idx) =>
+            typeof c.canvasZ === 'number' && c.canvasZ >= MIN_CANVAS_CARD_Z
+              ? c
+              : { ...c, canvasZ: MIN_CANVAS_CARD_Z + idx },
+          )
       : [];
     const edges = Array.isArray(parsed.edges)
       ? parsed.edges.filter(
@@ -258,7 +334,9 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
     const id = `cross-${Date.now()}-${++crossEntityCounter}`;
     set((state) => {
       const hasCoords = typeof canvasX === 'number' && typeof canvasY === 'number';
-      const slot = hasCoords ? null : findNextCanvasSlot(state.cards, state.viewport);
+      const slot = hasCoords
+        ? null
+        : findNextCrossCanvasSlot(state.cards, sourcePaperHash, sourceFileName);
       const resolvedAccent =
         accent ?? resolveCrossAccent(state.cards, sourcePaperHash, sourceFileName);
       const crossCard: CrossCanvasCard = {
@@ -311,19 +389,53 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
     });
   },
 
+  removeCrossCards: (cardIds, undoLabel) => {
+    if (cardIds.length === 0) return;
+    if (cardIds.length === 1 && !undoLabel) {
+      get().removeCrossCard(cardIds[0]);
+      return;
+    }
+    const idSet = new Set(cardIds);
+    set((state) => {
+      const removed = state.cards.filter((card) => idSet.has(card.id));
+      if (removed.length === 0) return state;
+      const nextCards = state.cards.filter((card) => !idSet.has(card.id));
+      const nextEdges = state.edges.filter(
+        (edge) => !idSet.has(edge.fromId) && !idSet.has(edge.toId),
+      );
+      const label =
+        undoLabel ??
+        t('canvas.undoRemove', {
+          title:
+            removed.length > 1
+              ? `${removed[0].title} (+${removed.length - 1})`
+              : removed[0].title,
+        });
+      const undoStack = appendUndoSnapshot(state, label);
+      const next = { ...state, cards: nextCards, edges: nextEdges, undoStack };
+      persistCrossCanvas(next);
+      return { cards: nextCards, edges: nextEdges, undoStack };
+    });
+  },
+
   updateCrossCard: (cardId, patch) => {
     set((state) => {
-      let matched = false;
+      let changed = false;
       const nextCards = state.cards.map((card) => {
         if (card.id !== cardId) return card;
-        matched = true;
+        const patchKeys = Object.keys(patch) as Array<keyof CrossCardPatch>;
+        const differs =
+          patchKeys.some((key) => !Object.is(card[key], patch[key])) ||
+          (patch.title !== undefined && card.automaticTitle !== false);
+        if (!differs) return card;
+        changed = true;
         return {
           ...card,
           ...patch,
           ...(patch.title !== undefined ? { automaticTitle: false } : {}),
         };
       });
-      if (!matched) return state;
+      if (!changed) return state;
       const next = { ...state, cards: nextCards };
       persistCrossCanvas(next);
       return { cards: nextCards };
@@ -479,10 +591,22 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
 
   setCrossViewport: (vp) => {
     set((state) => {
+      const nextX = Number.isFinite(vp.x) ? vp.x : state.viewport.x;
+      const nextY = Number.isFinite(vp.y) ? vp.y : state.viewport.y;
+      const nextScale = Number.isFinite(vp.scale)
+        ? clampCanvasScale(vp.scale)
+        : state.viewport.scale;
+      if (
+        nextX === state.viewport.x &&
+        nextY === state.viewport.y &&
+        nextScale === state.viewport.scale
+      ) {
+        return state;
+      }
       const viewport: CanvasViewportState = {
-        x: Number.isFinite(vp.x) ? vp.x : state.viewport.x,
-        y: Number.isFinite(vp.y) ? vp.y : state.viewport.y,
-        scale: Number.isFinite(vp.scale) ? clampCanvasScale(vp.scale) : state.viewport.scale,
+        x: nextX,
+        y: nextY,
+        scale: nextScale,
       };
       const next = { ...state, viewport };
       persistCrossCanvas(next);

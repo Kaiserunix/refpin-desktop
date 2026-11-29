@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import type { Theme } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
 import { pinTitle } from '../../i18n/pinTitle';
 import type { PinnedItem } from '../../types/paper';
@@ -6,6 +7,7 @@ import type { PinnedItem } from '../../types/paper';
 export interface StickyCornerDockProps {
   items: PinnedItem[];
   keepFigureColor: boolean;
+  theme?: Theme;
   onJump: (item: PinnedItem) => void;
   onUnstick: (item: PinnedItem) => void;
   onOpenLightbox?: (item: PinnedItem) => void;
@@ -14,6 +16,7 @@ export interface StickyCornerDockProps {
 export function StickyCornerDock({
   items,
   keepFigureColor,
+  theme = 'light',
   onJump,
   onUnstick,
   onOpenLightbox,
@@ -32,13 +35,18 @@ export function StickyCornerDock({
     >
       {items.map((item) => {
         const displayTitle = pinTitle(item);
-        const formulaOrText =
+        const rawFormulaOrText =
           item.kind === 'note'
             ? item.noteText
             : item.textPreview ||
               item.reference?.title ||
               item.reference?.rawText ||
               (item.kind === 'equation' ? item.subtitle : undefined);
+        const formulaOrText =
+          rawFormulaOrText && rawFormulaOrText.trim() !== displayTitle.trim()
+            ? rawFormulaOrText
+            : undefined;
+        const useFigureMatte = keepFigureColor && item.kind === 'figure';
 
         return (
           <article
@@ -67,7 +75,7 @@ export function StickyCornerDock({
                   type="button"
                   data-sticky-unstick={item.id}
                   onClick={() => onUnstick(item)}
-                  className="font-medium text-paper-gold transition hover:underline"
+                  className="font-medium text-paper-goldtext transition hover:underline"
                 >
                   {t('canvas.stickyUnstick')}
                 </button>
@@ -76,9 +84,14 @@ export function StickyCornerDock({
 
             {item.imageUrl ? (
               <div
+                data-figure-matte={useFigureMatte ? 'true' : 'false'}
                 className={clsx(
                   'my-1.5 max-h-[76px] overflow-hidden rounded-[6px] border border-[color:var(--hairline)] p-1',
-                  keepFigureColor ? 'bg-[#fbfaf7]' : 'bg-paper-bg',
+                  useFigureMatte
+                    ? theme === 'dark'
+                      ? 'bg-[#e8e3da]'
+                      : 'bg-[#fbfaf7]'
+                    : 'bg-paper-bg',
                 )}
               >
                 <img
@@ -86,11 +99,11 @@ export function StickyCornerDock({
                   alt={displayTitle}
                   draggable={false}
                   onClick={() => onOpenLightbox?.(item)}
-                  style={keepFigureColor ? { filter: 'var(--fig-filter)' } : undefined}
+                  style={useFigureMatte ? { filter: 'var(--fig-filter)' } : undefined}
                   className={clsx(
                     'max-h-[66px] w-full object-contain',
                     onOpenLightbox && 'cursor-zoom-in',
-                    !keepFigureColor && 'pdf-image',
+                    !useFigureMatte && 'pdf-image',
                   )}
                 />
               </div>
