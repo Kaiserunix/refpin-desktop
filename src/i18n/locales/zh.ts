@@ -635,6 +635,7 @@ export const zh = {
   "terms.aiExplainBtn": "结合当前段落 AI 深入解析",
   "terms.contextSnippet": "当前语境片段",
   "terms.mentionsTitle": "全篇出现（{count}）",
+  "terms.mentionsMore": "展开其余 {count} 处",
   "terms.copyTerm": "复制术语",
   "terms.pinTerm": "钉到钉板",
   "readerMode.bilingual": "双语对照",

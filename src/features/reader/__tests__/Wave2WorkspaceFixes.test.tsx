@@ -661,11 +661,12 @@ describe('Wave 2 Hydrogen Workspace, Esc Stack, Dark Non-Figure Crops & Dialog F
     const mentionsLayer = termView.container.querySelector('[data-term-layer="mentions"]')!;
     const mentionsHeader = mentionsLayer.querySelector('h4')!;
     const showMoreBtn = Array.from(mentionsLayer.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Show remaining'),
+      b.textContent?.includes('Show all'),
     )!;
     expect(mentionsHeader.className).toContain('whitespace-nowrap');
+    expect(mentionsHeader.textContent).toContain('Mentions (16)');
     expect(showMoreBtn).toBeTruthy();
-    expect(showMoreBtn.textContent).toBe('Show remaining (4)');
+    expect(showMoreBtn.textContent).toBe('Show all (+4)');
     expect(showMoreBtn.className).toContain('whitespace-nowrap');
 
     // ExplainPopover selection badge & deduplicated short selection text

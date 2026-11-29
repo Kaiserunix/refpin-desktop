@@ -75,6 +75,7 @@ export interface PendingJumpTarget {
 
 interface PaperWorkspaceProps {
   tab: PaperTabSession;
+  initialStage?: WorkspaceStage;
   evalTarget?: EvalTargetConfig | null;
   pendingJump?: PendingJumpTarget | null;
   onConsumePendingJump?: () => void;
@@ -114,6 +115,40 @@ function isEditableElement(target: EventTarget | null): boolean {
     el.tagName === 'TEXTAREA' ||
     el.tagName === 'SELECT' ||
     el.isContentEditable
+  );
+}
+
+function isInteractiveActiveElement(el: Element | null): boolean {
+  if (!el || el === document.body || el === document.documentElement) return false;
+  const tag = el.tagName;
+  if (
+    tag === 'BUTTON' ||
+    tag === 'A' ||
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    tag === 'SUMMARY' ||
+    tag === 'OPTION'
+  ) {
+    return true;
+  }
+  if ((el as HTMLElement).isContentEditable) return true;
+  const role = el.getAttribute('role');
+  return (
+    role === 'button' ||
+    role === 'link' ||
+    role === 'menuitem' ||
+    role === 'menuitemcheckbox' ||
+    role === 'menuitemradio' ||
+    role === 'tab' ||
+    role === 'checkbox' ||
+    role === 'radio' ||
+    role === 'switch' ||
+    role === 'combobox' ||
+    role === 'listbox' ||
+    role === 'option' ||
+    role === 'slider' ||
+    role === 'separator'
   );
 }
 
@@ -349,6 +384,7 @@ function buildSynthesizedTermPayload(
 
 export function PaperWorkspace({
   tab,
+  initialStage,
   evalTarget,
   pendingJump,
   onConsumePendingJump,
@@ -364,7 +400,10 @@ export function PaperWorkspace({
   const paperPaneRef = useRef<HTMLElement>(null);
   const termAsideRef = useRef<HTMLElement>(null);
   const saveTimerRef = useRef<number>();
+  const scrollSyncTimerRef = useRef<number>();
   const latestScrollTopRef = useRef(tab.scrollTop);
+  const hadPdfDocRef = useRef(Boolean(tab.pdfDoc));
+  const pointerOverPdfViewerRef = useRef(false);
   const pendingPdfLocateRef = useRef<{ pageNumber: number; rect?: NormalizedRect } | null>(null);
   const appliedEvalClickTermRef = useRef<string | null>(null);
   const scrolledEvalReaderRef = useRef<string | null>(null);
@@ -378,7 +417,21 @@ export function PaperWorkspace({
   const rubyTermMode = usePreferencesStore((s) => s.translateProfile.rubyTermMode ?? 'smart');
   const layoutParserConfig = usePreferencesStore((s) => s.layoutParserConfig);
 
-  const workspaceStage = useLayoutStore((s) => s.workspaceStage);
+  const storeWorkspaceStage = useLayoutStore((s) => s.workspaceStage);
+  const initialStoreStageRef = useRef<WorkspaceStage>(storeWorkspaceStage);
+  const stageSyncedRef = useRef<boolean>(
+    initialStage === undefined || storeWorkspaceStage === initialStage,
+  );
+  if (
+    !stageSyncedRef.current &&
+    (storeWorkspaceStage === initialStage ||
+      storeWorkspaceStage !== initialStoreStageRef.current)
+  ) {
+    stageSyncedRef.current = true;
+  }
+  const workspaceStage: WorkspaceStage = stageSyncedRef.current
+    ? storeWorkspaceStage
+    : initialStage!;
   const drawerOpen = useLayoutStore((s) => s.drawerOpen);
   const termSheetOpen = useLayoutStore((s) => s.termSheetOpen);
   const bilingualWidth = useLayoutStore((s) => s.bilingualWidth);
@@ -416,6 +469,7 @@ export function PaperWorkspace({
   const searchOpenRef = useRef(searchOpen);
   searchOpenRef.current = searchOpen;
   const prevWorkspaceStageRef = useRef<WorkspaceStage>(workspaceStage);
+  const hasSettledDocStageRef = useRef(false);
   const prevNonSplitModeRef = useRef<Exclude<TranslateViewMode, 'split'>>(
     translateMode === 'split'
       ? isProfileReadyForTranslation(translateProfile)
@@ -451,13 +505,76 @@ export function PaperWorkspace({
     if (el) el.inert = !termSheetOpen;
   }, [termSheetOpen]);
 
-  // Auto-fit PDF width when entering Split stage if the current page width exceeds the split pane,
-  // preserving the reader's vertical scroll anchor on the current page.
+  // Sync latestScrollTopRef when a newly opening tab installs its PDF document & restored scrollTop
   useEffect(() => {
+    if (!hadPdfDocRef.current && tab.pdfDoc) {
+      hadPdfDocRef.current = true;
+      latestScrollTopRef.current = tab.scrollTop;
+    }
+  }, [tab.pdfDoc, tab.scrollTop]);
+
+  // Track pointer hover over [data-pdf-viewer] so Space/Shift+Space scrolls the paper pane
+  // without requiring an explicit click inside it first, while never interfering with canvas Space+Drag.
+  useEffect(() => {
+    if (tab.isOpening || !tab.pdfDoc || translateMode === 'reader') {
+      pointerOverPdfViewerRef.current = false;
+      return;
+    }
+    const resolveViewer = () =>
+      viewerRef.current?.getContainerElement?.() ??
+      mainRef.current?.querySelector<HTMLElement>('[data-pdf-viewer]') ??
+      null;
+    const viewer = resolveViewer();
+    const onEnter = () => {
+      pointerOverPdfViewerRef.current = true;
+    };
+    const onLeave = () => {
+      pointerOverPdfViewerRef.current = false;
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      const currentViewer = resolveViewer();
+      if (!currentViewer) {
+        pointerOverPdfViewerRef.current = false;
+        return;
+      }
+      const target = event.target as Node | null;
+      pointerOverPdfViewerRef.current = Boolean(target && currentViewer.contains(target));
+    };
+    viewer?.addEventListener('pointerenter', onEnter);
+    viewer?.addEventListener('pointerleave', onLeave);
+    viewer?.addEventListener('mouseenter', onEnter);
+    viewer?.addEventListener('mouseleave', onLeave);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.addEventListener('pointerleave', onLeave);
+    window.addEventListener('blur', onLeave);
+    return () => {
+      viewer?.removeEventListener('pointerenter', onEnter);
+      viewer?.removeEventListener('pointerleave', onLeave);
+      viewer?.removeEventListener('mouseenter', onEnter);
+      viewer?.removeEventListener('mouseleave', onLeave);
+      window.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('pointerleave', onLeave);
+      window.removeEventListener('blur', onLeave);
+    };
+  }, [tab.isOpening, tab.pdfDoc, translateMode]);
+
+  // Auto-fit PDF width ONLY on an explicit same-tab pure -> split transition after initial tab mount settles,
+  // preserving the reader's vertical scroll anchor and never clobbering zoom on tab switches.
+  useEffect(() => {
+    if (tab.isOpening || !tab.pdfDoc) {
+      hasSettledDocStageRef.current = false;
+      prevWorkspaceStageRef.current = workspaceStage;
+      return;
+    }
+    if (!hasSettledDocStageRef.current) {
+      hasSettledDocStageRef.current = true;
+      prevWorkspaceStageRef.current = workspaceStage;
+      return;
+    }
     const prevStage = prevWorkspaceStageRef.current;
     prevWorkspaceStageRef.current = workspaceStage;
-    if (workspaceStage !== 'split' || prevStage === 'split') return;
-    if (!tab.pdfDoc || translateMode === 'reader') return;
+    if (prevStage !== 'pure' || workspaceStage !== 'split') return;
+    if (translateMode === 'reader') return;
 
     let cancelled = false;
     let rafId = 0;
@@ -576,7 +693,7 @@ export function PaperWorkspace({
       window.clearTimeout(timerId);
       paperEl?.removeEventListener('transitionend', onTransitionEnd);
     };
-  }, [workspaceStage, tab.id, tab.pdfDoc, translateMode]);
+  }, [workspaceStage, tab.id, tab.isOpening, tab.pdfDoc, translateMode]);
 
   const isNarrowPaperPane = useCallback(() => {
     const width =
@@ -847,7 +964,18 @@ export function PaperWorkspace({
         true,
         pending.rect,
       );
-      if (result || Date.now() >= deadline) {
+      if (result) {
+        const nextTop = Math.max(0, Math.round(result.scrollTop));
+        latestScrollTopRef.current = nextTop;
+        window.clearTimeout(scrollSyncTimerRef.current);
+        useTabsStore.getState().setTabViewport(tab.id, {
+          currentPage: pending.pageNumber,
+          scrollTop: nextTop,
+        });
+        pendingPdfLocateRef.current = null;
+        return;
+      }
+      if (Date.now() >= deadline) {
         pendingPdfLocateRef.current = null;
         return;
       }
@@ -860,7 +988,7 @@ export function PaperWorkspace({
       window.cancelAnimationFrame(raf);
       window.clearTimeout(timer);
     };
-  }, [translateMode]);
+  }, [translateMode, tab.id]);
 
   // Complete cross-paper or library jump & flash once the target tab's document handle is ready
   useEffect(() => {
@@ -875,7 +1003,12 @@ export function PaperWorkspace({
       if (usePreferencesStore.getState().translateViewMode === 'reader') {
         if (readerRef.current) {
           readerRef.current.scrollToPage(pendingJump.pageNumber, pendingJump.rect);
-          useTabsStore.getState().setTabViewport(tab.id, { currentPage: pendingJump.pageNumber });
+          latestScrollTopRef.current = 0;
+          window.clearTimeout(scrollSyncTimerRef.current);
+          useTabsStore.getState().setTabViewport(tab.id, {
+            currentPage: pendingJump.pageNumber,
+            scrollTop: 0,
+          });
           onConsumePendingJump?.();
           return;
         }
@@ -887,6 +1020,13 @@ export function PaperWorkspace({
           pendingJump.rect,
         );
         if (result) {
+          const nextTop = Math.max(0, Math.round(result.scrollTop));
+          latestScrollTopRef.current = nextTop;
+          window.clearTimeout(scrollSyncTimerRef.current);
+          useTabsStore.getState().setTabViewport(tab.id, {
+            currentPage: pendingJump.pageNumber,
+            scrollTop: nextTop,
+          });
           onConsumePendingJump?.();
           return;
         }
@@ -1088,7 +1228,21 @@ export function PaperWorkspace({
     }, 800);
   }, [tab.id, evalTarget]);
 
-  useEffect(() => () => window.clearTimeout(saveTimerRef.current), []);
+  // Flush latest scrollTop to tabsStore on unmount so tab switches always restore exact page & scroll position
+  useEffect(
+    () => () => {
+      window.clearTimeout(saveTimerRef.current);
+      window.clearTimeout(scrollSyncTimerRef.current);
+      const tabsStore = useTabsStore.getState();
+      const current = tabsStore.tabs.find((item) => item.id === tab.id);
+      if (!current?.pdfDoc) return;
+      const finalTop = Math.max(0, Math.round(latestScrollTopRef.current));
+      if (current.scrollTop !== finalTop) {
+        tabsStore.setTabViewport(tab.id, { scrollTop: finalTop });
+      }
+    },
+    [tab.id],
+  );
 
   const navigateHistoryPos = useCallback(
     (direction: 'back' | 'forward') => {
@@ -1096,12 +1250,32 @@ export function PaperWorkspace({
       if (!pos) return;
       if (usePreferencesStore.getState().translateViewMode === 'reader') {
         readerRef.current?.scrollToPage(pos.pageNumber, pos.highlightRect);
-        useTabsStore.getState().setTabViewport(tab.id, { currentPage: pos.pageNumber });
+        latestScrollTopRef.current = 0;
+        window.clearTimeout(scrollSyncTimerRef.current);
+        useTabsStore.getState().setTabViewport(tab.id, {
+          currentPage: pos.pageNumber,
+          scrollTop: 0,
+        });
       } else {
-        viewerRef.current?.scrollToPosition(pos.pageNumber, pos.scrollTop, true, pos.highlightRect);
+        const target = viewerRef.current?.scrollToPosition(
+          pos.pageNumber,
+          pos.scrollTop,
+          true,
+          pos.highlightRect,
+        );
+        if (target) {
+          const nextTop = Math.max(0, Math.round(target.scrollTop));
+          latestScrollTopRef.current = nextTop;
+          window.clearTimeout(scrollSyncTimerRef.current);
+          useTabsStore.getState().setTabViewport(tab.id, {
+            currentPage: pos.pageNumber,
+            scrollTop: nextTop,
+          });
+        }
       }
+      schedulePersistProgress();
     },
-    [tab.id],
+    [tab.id, schedulePersistProgress],
   );
 
   // Reader-scoped shortcuts & strict single-layer Esc stack:
@@ -1110,6 +1284,25 @@ export function PaperWorkspace({
   // Alt+Left/Right history, Esc pops strictly one layer per press.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Strictly layer 1 of Esc stack: dismiss any open popover (`⋯` overflow menu / card popover)
+      // even if focus moved to PageInput whose local Escape handler already called preventDefault().
+      if (e.key === 'Escape') {
+        const openPopover = findOpenNativePopover();
+        if (openPopover) {
+          e.preventDefault();
+          try {
+            openPopover.hidePopover?.();
+          } catch {
+            // Ignore popover dismiss errors
+          }
+          return;
+        }
+        if (hasFallbackPopoverOpen()) {
+          e.preventDefault();
+          return;
+        }
+      }
+
       if (e.defaultPrevented) return;
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
@@ -1132,23 +1325,7 @@ export function PaperWorkspace({
       }
 
       if (e.key === 'Escape') {
-        // Strictly ONE layer per Esc press:
-        // 1. Open native [popover]:popover-open (or jsdom fallback popover)
-        const openPopover = findOpenNativePopover();
-        if (openPopover) {
-          e.preventDefault();
-          try {
-            openPopover.hidePopover?.();
-          } catch {
-            // Ignore popover dismiss errors
-          }
-          return;
-        }
-        if (hasFallbackPopoverOpen()) {
-          e.preventDefault();
-          return;
-        }
-
+        // Strictly ONE layer per Esc press (layer 1 popover handled above):
         // 2. Top-layer <dialog open>
         const overlay = useOverlayStore.getState();
         const openDialog = findOpenDialogElement();
@@ -1246,6 +1423,53 @@ export function PaperWorkspace({
         return;
       }
 
+      // Space / Shift+Space scrolls [data-pdf-viewer] whenever the pointer hovers it,
+      // even without clicking inside it first, while never touching Space+Drag on the canvas
+      // or interactive focused controls.
+      if (e.key === ' ' || e.code === 'Space') {
+        if (
+          isEditableElement(document.activeElement) ||
+          isInteractiveActiveElement(document.activeElement)
+        ) {
+          return;
+        }
+        const layout = useLayoutStore.getState();
+        if (
+          layout.workspaceStage === 'full' ||
+          layout.snipMode ||
+          usePreferencesStore.getState().translateViewMode === 'reader' ||
+          hoverTriggerRef.current ||
+          highlightTargetRef.current ||
+          findOpenNativePopover() ||
+          hasFallbackPopoverOpen() ||
+          findOpenDialogElement()
+        ) {
+          return;
+        }
+        const viewer =
+          viewerRef.current?.getContainerElement?.() ??
+          mainRef.current?.querySelector<HTMLElement>('[data-pdf-viewer]') ??
+          null;
+        if (!viewer || viewer.clientHeight <= 0) return;
+        let isHoveringViewer = pointerOverPdfViewerRef.current;
+        if (!isHoveringViewer) {
+          try {
+            isHoveringViewer = viewer.matches(':hover');
+          } catch {
+            isHoveringViewer = false;
+          }
+        }
+        if (!isHoveringViewer) return;
+        e.preventDefault();
+        const delta = (e.shiftKey ? -1 : 1) * viewer.clientHeight * 0.875;
+        if (typeof viewer.scrollBy === 'function') {
+          viewer.scrollBy({ top: delta, behavior: 'smooth' });
+        } else {
+          viewer.scrollTop += delta;
+        }
+        return;
+      }
+
       const blurTopBarButton = () => {
         const activeEl = document.activeElement;
         if (
@@ -1324,7 +1548,19 @@ export function PaperWorkspace({
 
   const handlePageChange = useCallback(
     (page: number) => {
-      useTabsStore.getState().setTabViewport(tab.id, { currentPage: page });
+      if (usePreferencesStore.getState().translateViewMode === 'reader') {
+        latestScrollTopRef.current = 0;
+        window.clearTimeout(scrollSyncTimerRef.current);
+        useTabsStore.getState().setTabViewport(tab.id, { currentPage: page, scrollTop: 0 });
+      } else {
+        const liveTop = viewerRef.current?.getScrollTop();
+        const nextTop =
+          typeof liveTop === 'number' && Number.isFinite(liveTop)
+            ? Math.max(0, Math.round(liveTop))
+            : Math.max(0, Math.round(latestScrollTopRef.current));
+        latestScrollTopRef.current = nextTop;
+        useTabsStore.getState().setTabViewport(tab.id, { currentPage: page, scrollTop: nextTop });
+      }
       schedulePersistProgress();
     },
     [tab.id, schedulePersistProgress],
@@ -1339,7 +1575,9 @@ export function PaperWorkspace({
           highlightRect: sourceRect,
         };
         readerRef.current?.scrollToPage(pageNumber, rect);
-        useTabsStore.getState().setTabViewport(tab.id, { currentPage: pageNumber });
+        latestScrollTopRef.current = 0;
+        window.clearTimeout(scrollSyncTimerRef.current);
+        useTabsStore.getState().setTabViewport(tab.id, { currentPage: pageNumber, scrollTop: 0 });
         useTabsStore.getState().recordJump(tab.id, origin, {
           pageNumber,
           scrollTop: 0,
@@ -1358,11 +1596,19 @@ export function PaperWorkspace({
       };
       const target = viewer.scrollToPosition(pageNumber, rect, true);
       if (target) {
+        const nextTop = Math.max(0, Math.round(target.scrollTop));
+        latestScrollTopRef.current = nextTop;
+        window.clearTimeout(scrollSyncTimerRef.current);
+        useTabsStore.getState().setTabViewport(tab.id, {
+          currentPage: pageNumber,
+          scrollTop: nextTop,
+        });
         useTabsStore.getState().recordJump(tab.id, origin, {
           ...target,
           pageNumber,
           highlightRect: rect,
         });
+        schedulePersistProgress();
       }
       setHoverTrigger(null);
     },
@@ -1376,6 +1622,8 @@ export function PaperWorkspace({
       if (currentMode === 'reader') {
         const origin = { pageNumber: tab.currentPage, scrollTop: 0 };
         pendingPdfLocateRef.current = { pageNumber: page, rect };
+        latestScrollTopRef.current = 0;
+        window.clearTimeout(scrollSyncTimerRef.current);
         useTabsStore.getState().setTabViewport(tab.id, { currentPage: page, scrollTop: 0 });
         useTabsStore.getState().recordJump(tab.id, origin, {
           pageNumber: page,
@@ -2086,6 +2334,11 @@ export function PaperWorkspace({
     },
     onScrollTopChange: (top: number) => {
       latestScrollTopRef.current = top;
+      window.clearTimeout(scrollSyncTimerRef.current);
+      scrollSyncTimerRef.current = window.setTimeout(() => {
+        const rounded = Math.max(0, Math.round(latestScrollTopRef.current));
+        useTabsStore.getState().setTabViewport(tab.id, { scrollTop: rounded });
+      }, 200);
       schedulePersistProgress();
     },
     onMentionHover: handleMentionHover,
@@ -2435,7 +2688,7 @@ export function PaperWorkspace({
           data-workspace-splitter="true"
           onPointerDown={handleSplitterPointerDown}
           onKeyDown={handleSplitterKeyDown}
-          className="relative z-10 w-px shrink-0 cursor-col-resize bg-[var(--hairline)] transition-colors after:absolute after:inset-y-0 after:-inset-x-1 after:content-[''] hover:bg-[var(--amber-line)] focus-visible:bg-[var(--amber-line)] focus-visible:outline-none"
+          className="relative z-10 w-px shrink-0 cursor-col-resize bg-[var(--hairline)] transition-colors after:absolute after:inset-y-0 after:-inset-x-1 after:content-[''] hover:bg-[var(--amber-line)] focus-visible:bg-paper-gold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--paper-gold)] focus-visible:ring-2 focus-visible:ring-[var(--paper-gold)]"
         />
       )}
 

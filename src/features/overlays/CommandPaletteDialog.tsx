@@ -237,7 +237,6 @@ function extractAssetNumber(asset: PaperAsset): string {
 }
 
 function subsequenceScore(token: string, target: string): number {
-  const requireBoundaryOrAdjacent = target.length > 40;
   let ti = 0;
   let score = 0;
   let streak = 0;
@@ -246,7 +245,7 @@ function subsequenceScore(token: string, target: string): number {
     if (target[i] === token[ti]) {
       const boundary = i === 0 || /[\s\-_.:/([（]/.test(target[i - 1]);
       const adjacent = i === prevMatchIdx + 1;
-      if (requireBoundaryOrAdjacent && !boundary && !adjacent) {
+      if (!boundary && !adjacent) {
         streak = 0;
         continue;
       }
@@ -622,40 +621,42 @@ export function CommandPaletteDialog({
       });
     }
 
-    // 6. References
-    for (const ref of references) {
-      const refTag = `[${ref.index}]`;
-      const primary = ref.title ? `${refTag} ${ref.title}` : `${refTag} ${ref.rawText}`;
-      const secondary = [ref.authors, ref.year, ref.rawText].filter(Boolean).join(' ');
-      let score = trimmed ? fuzzyMatchScore(trimmed, primary, secondary) : 60;
-      if (intent.referenceNumber) {
-        const idxStr = String(ref.index);
-        if (idxStr === intent.referenceNumber) {
-          score = /^\[/.test(trimmed) || /^(?:ref|r|文献)/i.test(trimmed) ? 1080 : 860;
-        } else if (idxStr.startsWith(intent.referenceNumber)) {
-          score = Math.max(score, 740);
+    // 6. References (excluded when query expresses an explicit figure/table/equation/etc. asset intent)
+    if (!intent.assetKind) {
+      for (const ref of references) {
+        const refTag = `[${ref.index}]`;
+        const primary = ref.title ? `${refTag} ${ref.title}` : `${refTag} ${ref.rawText}`;
+        const secondary = [ref.authors, ref.year, ref.rawText].filter(Boolean).join(' ');
+        let score = trimmed ? fuzzyMatchScore(trimmed, primary, secondary) : 60;
+        if (intent.referenceNumber) {
+          const idxStr = String(ref.index);
+          if (idxStr === intent.referenceNumber) {
+            score = /^\[/.test(trimmed) || /^(?:ref|r|文献)/i.test(trimmed) ? 1080 : 860;
+          } else if (idxStr.startsWith(intent.referenceNumber)) {
+            score = Math.max(score, 740);
+          }
         }
+        if (score <= 0) continue;
+        buckets.references.push({
+          id: `ref-${ref.key}`,
+          group: 'references',
+          title: primary,
+          subtitle: ref.authors ? `${ref.authors}${ref.year ? ` (${ref.year})` : ''}` : undefined,
+          meta: t('reader.page', { page: ref.pageNumber }),
+          score,
+          icon: <BookOpen className="h-3.5 w-3.5 text-paper-muted" />,
+          run: () => {
+            onJumpPage?.(ref.pageNumber);
+            onClose();
+          },
+          pin: onPinReference
+            ? () => {
+                onPinReference(ref);
+                onClose();
+              }
+            : undefined,
+        });
       }
-      if (score <= 0) continue;
-      buckets.references.push({
-        id: `ref-${ref.key}`,
-        group: 'references',
-        title: primary,
-        subtitle: ref.authors ? `${ref.authors}${ref.year ? ` (${ref.year})` : ''}` : undefined,
-        meta: t('reader.page', { page: ref.pageNumber }),
-        score,
-        icon: <BookOpen className="h-3.5 w-3.5 text-paper-muted" />,
-        run: () => {
-          onJumpPage?.(ref.pageNumber);
-          onClose();
-        },
-        pin: onPinReference
-          ? () => {
-              onPinReference(ref);
-              onClose();
-            }
-          : undefined,
-      });
     }
 
     // 7. Highlights & Annotations
@@ -960,7 +961,12 @@ export function CommandPaletteDialog({
                                 {item.title}
                               </span>
                               {item.badge && (
-                                <span className="shrink-0 rounded bg-[var(--hover-wash)] px-1.5 py-0.5 text-[10px] text-paper-muted">
+                                <span
+                                  className={clsx(
+                                    'shrink-0 rounded bg-[var(--hover-wash)] px-1.5 py-0.5 text-[10px]',
+                                    active ? 'text-[var(--paper-ink-2)]' : 'text-paper-muted',
+                                  )}
+                                >
                                   {item.badge}
                                 </span>
                               )}
@@ -973,13 +979,25 @@ export function CommandPaletteDialog({
                           </div>
 
                           {item.meta && (
-                            <span className="shrink-0 font-mono text-[11px] text-paper-muted">
+                            <span
+                              className={clsx(
+                                'shrink-0 font-mono text-[11px]',
+                                active ? 'text-[var(--paper-ink-2)]' : 'text-paper-muted',
+                              )}
+                            >
                               {item.meta}
                             </span>
                           )}
 
                           {item.shortcut && (
-                            <kbd className="shrink-0 rounded-md border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-1.5 py-0.5 font-mono text-[10px] text-paper-muted">
+                            <kbd
+                              className={clsx(
+                                'shrink-0 rounded-md border bg-[var(--hover-wash)] px-1.5 py-0.5 font-mono text-[10px]',
+                                active
+                                  ? 'border-[color:var(--hairline-strong)] text-[var(--paper-ink-2)]'
+                                  : 'border-[color:var(--hairline)] text-paper-muted',
+                              )}
+                            >
                               {item.shortcut}
                             </kbd>
                           )}

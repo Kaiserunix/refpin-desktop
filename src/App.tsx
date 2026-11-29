@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { FileText } from 'lucide-react';
 import { useI18n } from './i18n';
 import {
   DEFAULT_TRANSLATE_PROFILE,
   TRANSLATE_PRESETS,
   type FullTextSearchHit,
+  type PaperTabSession,
   type ReaderSourceMode,
   type RecentPaperRecord,
   type RightSidebarTab,
@@ -76,6 +77,20 @@ declare global {
     __REFPIN_EVAL_READY__?: false | RefPinEvalReadyState;
     __REFPIN_EVAL_API__?: RefPinEvalApi;
   }
+}
+
+function resolveExpectedTabStage(
+  tab: PaperTabSession,
+  evalTarget: EvalTargetConfig | null,
+): WorkspaceStage {
+  if (evalTarget && evalTarget.tabId === tab.id) {
+    return evalTarget.dockExplicitlyClosed
+      ? 'pure'
+      : evalTarget.dockOpen || evalTarget.rightTab === 'pins'
+        ? 'split'
+        : 'pure';
+  }
+  return tab.canvasStage ?? (tab.pinnedItems.length > 0 ? 'split' : 'pure');
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -468,8 +483,10 @@ export default function App() {
     };
   }, [activeTab]);
 
-  // Per-tab cold-start stage sync whenever activeTabId changes or a newly opened tab finishes loading saved pins
-  useEffect(() => {
+  // Per-tab cold-start stage sync whenever activeTabId changes or a newly opened tab finishes loading saved pins.
+  // Runs in useLayoutEffect so layoutStore matches the newly active tab before paint and never triggers
+  // a false pure -> split auto-fit transition on tab switch.
+  useLayoutEffect(() => {
     if (!activeTab) {
       prevSyncedTabRef.current = { tabId: null, isOpening: false };
       return;
@@ -485,12 +502,10 @@ export default function App() {
     const layout = useLayoutStore.getState();
 
     if (evalTarget && evalTarget.tabId === activeTab.id) {
-      const evalStage: WorkspaceStage = evalTarget.dockExplicitlyClosed
-        ? 'pure'
-        : evalTarget.dockOpen || evalTarget.rightTab === 'pins'
-          ? 'split'
-          : 'pure';
-      layout.setWorkspaceStage(evalStage);
+      const evalStage = resolveExpectedTabStage(activeTab, evalTarget);
+      if (layout.workspaceStage !== evalStage) {
+        layout.setWorkspaceStage(evalStage);
+      }
       if (evalTarget.rightTab === 'terms') {
         layout.setRightSidebarTab('terms');
         layout.setTermSheetOpen(true);
@@ -498,8 +513,7 @@ export default function App() {
       return;
     }
 
-    const targetStage: WorkspaceStage =
-      activeTab.canvasStage ?? (activeTab.pinnedItems.length > 0 ? 'split' : 'pure');
+    const targetStage = resolveExpectedTabStage(activeTab, null);
     if (layout.workspaceStage !== targetStage) {
       layout.setWorkspaceStage(targetStage);
     }
@@ -807,6 +821,7 @@ export default function App() {
             <PaperWorkspace
               key={activeTab.id}
               tab={activeTab}
+              initialStage={resolveExpectedTabStage(activeTab, evalTarget)}
               evalTarget={evalTarget?.tabId === activeTab.id ? evalTarget : null}
               pendingJump={pendingJump?.tabId === activeTab.id ? pendingJump : null}
               onConsumePendingJump={() => setPendingJump(null)}

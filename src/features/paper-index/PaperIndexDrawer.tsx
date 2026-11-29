@@ -126,6 +126,8 @@ export function PaperIndexDrawer({
   const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
   const setLightboxItem = useOverlayStore((s) => s.setLightboxItem);
   const tabListRef = useRef<HTMLDivElement>(null);
+  const tabBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [tabsOverflow, setTabsOverflow] = useState(false);
 
   const resolvedTabId = useTabsStore((s) => tabId ?? s.activeTabId);
   const storeHighlights = useTabsStore((s) => {
@@ -152,6 +154,37 @@ export function PaperIndexDrawer({
       activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   }, [open, tab]);
+
+  // Track horizontal tab overflow (only mask right edge when overflowing) and map vertical wheel -> scrollLeft
+  useEffect(() => {
+    if (!open) return;
+    const el = tabListRef.current;
+    if (!el) return;
+
+    const updateOverflow = () => {
+      setTabsOverflow(el.scrollWidth > el.clientWidth + 1);
+    };
+    updateOverflow();
+
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+        el.scrollLeft += event.deltaY;
+        event.preventDefault();
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateOverflow);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      ro?.disconnect();
+    };
+  }, [open, assets.length, outline.length, glossary.length, references.length, highlights?.length, storeHighlights.length]);
 
   const resolvedHighlights = highlights ?? storeHighlights;
   const sortedHighlights = useMemo(
@@ -297,6 +330,28 @@ export function PaperIndexDrawer({
     (chip) => chip.key === 'all' || availableKinds.has(chip.key),
   );
 
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') {
+      nextIdx = (idx + 1) % tabs.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = tabs.length - 1;
+    }
+    if (nextIdx < 0) return;
+    event.preventDefault();
+    const nextTab = tabs[nextIdx];
+    handleSelectTab(nextTab.key);
+    const nextBtn = tabBtnRefs.current[nextIdx];
+    nextBtn?.focus();
+    if (nextBtn && typeof nextBtn.scrollIntoView === 'function') {
+      nextBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  };
+
   return (
     <aside
       aria-label={t('assets.title')}
@@ -304,8 +359,8 @@ export function PaperIndexDrawer({
       className={clsx(
         'flex h-full flex-col border-r border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] backdrop-blur-[20px]',
         floating
-          ? 'absolute inset-y-0 left-0 z-30 w-[280px] shadow-[var(--card-shadow-hover)]'
-          : 'w-[288px] shrink-0',
+          ? 'absolute inset-y-0 left-0 z-30 w-[320px] max-w-full shadow-[var(--card-shadow-hover)] max-[1199px]:w-[304px]'
+          : 'w-[320px] max-w-full shrink-0 max-[1199px]:w-[304px]',
       )}
     >
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-[color:var(--hairline)] px-4">
@@ -328,19 +383,25 @@ export function PaperIndexDrawer({
         ref={tabListRef}
         role="tablist"
         aria-label={t('assets.title')}
-        className="quiet-tab-mask flex shrink-0 items-center gap-0.5 border-b border-[color:var(--hairline)] px-2.5 pr-5"
+        style={tabsOverflow ? undefined : { maskImage: 'none', WebkitMaskImage: 'none' }}
+        className="quiet-tab-mask flex shrink-0 items-center gap-0 border-b border-[color:var(--hairline)] px-1.5"
       >
-        {tabs.map((item) => {
+        {tabs.map((item, idx) => {
           const active = tab === item.key;
           return (
             <button
               key={item.key}
+              ref={(node) => {
+                tabBtnRefs.current[idx] = node;
+              }}
               type="button"
               role="tab"
+              tabIndex={active ? 0 : -1}
               aria-selected={active}
               onClick={() => handleSelectTab(item.key)}
+              onKeyDown={(event) => handleTabKeyDown(event, idx)}
               className={clsx(
-                'relative flex shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 py-2 text-[11.5px] transition-colors',
+                'relative flex shrink-0 items-center justify-center gap-0.5 whitespace-nowrap px-1.5 py-2 text-[11.5px] transition-colors max-[1199px]:text-[11px]',
                 active
                   ? 'font-medium text-paper-ink'
                   : 'text-paper-muted hover:text-paper-ink',
@@ -348,12 +409,14 @@ export function PaperIndexDrawer({
             >
               <span>{item.label}</span>
               {item.count > 0 && (
-                <span className="font-mono text-[10px] text-paper-muted">{item.count}</span>
+                <span className="font-mono text-[9.5px] tabular-nums text-paper-muted">
+                  {item.count}
+                </span>
               )}
               {active && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-1.5 bottom-0 h-[1.5px] rounded-full bg-paper-gold"
+                  className="pointer-events-none absolute inset-x-1 bottom-0 h-[1.5px] rounded-full bg-paper-gold"
                 />
               )}
             </button>

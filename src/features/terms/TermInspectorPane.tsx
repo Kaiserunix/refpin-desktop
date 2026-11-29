@@ -1287,7 +1287,7 @@ export function TermInspectorPane({
                 aria-current={isCurrent ? 'true' : undefined}
                 onClick={() => handleSelectHistory(item)}
                 className={clsx(
-                  'shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors',
+                  'shrink-0 rounded-md border px-2.5 py-0.5 text-[11px] transition-colors',
                   isCurrent
                     ? 'border-[color:var(--amber-line)] bg-[var(--amber-soft)] font-medium text-paper-goldtext'
                     : 'border-[color:var(--hairline)] bg-transparent text-paper-muted hover:border-[color:var(--hairline-strong)] hover:bg-[var(--hover-wash)] hover:text-paper-ink',
@@ -1355,7 +1355,7 @@ export function TermInspectorPane({
                     data-glossary-quick-chip={entry.term}
                     onClick={() => handleSelectGlossaryChip(entry)}
                     title={`${entry.term}: ${entry.expansion}`}
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[color:var(--hairline)] bg-transparent px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-[color:var(--amber-line)] hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[color:var(--hairline)] bg-transparent px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-[color:var(--amber-line)] hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
                   >
                     {entry.kind === 'symbol' ? (
                       <InlineMath text={entry.term} />
@@ -1926,7 +1926,7 @@ export function TermInspectorPane({
         data-term-layer="mentions"
         className="space-y-2 border-t border-[color:var(--hairline)] pt-4"
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-1.5">
           <h4 className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
             <MapPin className="h-3 w-3 shrink-0 text-paper-gold" />
             <span className="truncate">{t('terms.mentionsTitle', { count: mentions.length })}</span>
@@ -1939,9 +1939,7 @@ export function TermInspectorPane({
             >
               {mentionsExpanded
                 ? t('backlinks.collapse')
-                : locale === 'en'
-                  ? `Show remaining (${remainingMentions})`
-                  : t('backlinks.more', { count: remainingMentions })}
+                : t('terms.mentionsMore', { count: remainingMentions })}
             </button>
           )}
         </div>
