@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Loader2, Search, Sparkles, X } from 'lucide-react';
+import clsx from 'clsx';
+import { ChevronDown, ChevronUp, Loader2, Search, Sparkles, X } from 'lucide-react';
 import type {
   ExplainTargetRequest,
   FullTextSearchHit,
@@ -9,13 +10,16 @@ import type {
   TermLookupPayload,
   Theme,
   TranslateViewMode,
+  WorkspaceStage,
 } from '../../domain/desktop';
 import { recropPageRegion } from '../../engine/assetExtractor';
+import { currentPageAssets } from '../../engine/backlinks';
 import { getCachedPageLines, searchPageLines } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
 import { buildExplanationContext } from '../../services/explanationContext';
 import { buildStudyNotesMarkdown, exportStudyPackZip } from '../../services/noteExporter';
+import { openRecentLibraryPaper } from '../../services/paperSession';
 import { lookupTermDefinition } from '../../services/termDefinitions';
 import { ACADEMIC_RUBY_LEXICON } from '../../services/termRuby';
 import { useDesktopTranslation } from '../../services/useDesktopTranslation';
@@ -35,7 +39,7 @@ import type {
   ReferenceEntry,
 } from '../../types/paper';
 import { HighlightPopover } from '../annotations/HighlightPopover';
-import { SelectionToolbar } from '../annotations/SelectionToolbar';
+import { SelectionToolbar, type SelectionPinPayload } from '../annotations/SelectionToolbar';
 import {
   CommandPaletteDialog,
   type CommandPaletteAction,
@@ -43,6 +47,7 @@ import {
 import { PaperIndexDrawer } from '../paper-index/PaperIndexDrawer';
 import { CitationPeekCard, type PeekTrigger } from '../peek/CitationPeekCard';
 import { PinDock } from '../pinboard/PinDock';
+import { TermInspectorPane } from '../terms/TermInspectorPane';
 import { BilingualSidePane } from '../translation/BilingualSidePane';
 import { PdfViewport, type PdfViewportHandle } from './PdfViewport';
 import { ReflowReaderView, type ReflowReaderHandle } from './ReflowReaderView';
@@ -55,13 +60,25 @@ export interface EvalTargetConfig {
   evalStress: number;
   clickTerm?: string;
   rightTab?: RightSidebarTab;
+  dockOpen?: boolean;
+  dockExplicitlyClosed?: boolean;
+}
+
+export interface PendingJumpTarget {
+  tabId: string;
+  pageNumber: number;
+  rect?: NormalizedRect;
+  seq: number;
 }
 
 interface PaperWorkspaceProps {
   tab: PaperTabSession;
   evalTarget?: EvalTargetConfig | null;
+  pendingJump?: PendingJumpTarget | null;
+  onConsumePendingJump?: () => void;
   onOpenLayoutSettings?: () => void;
   onOpenLibraryHit?: (hit: FullTextSearchHit) => void;
+  onJumpCrossPaper?: (paperHash: string, pageNumber: number, rect?: NormalizedRect) => void;
 }
 
 const NEXT_TRANSLATE_MODE: Record<TranslateViewMode, TranslateViewMode> = {
@@ -86,6 +103,36 @@ function isEditableElement(target: EventTarget | null): boolean {
     el.tagName === 'SELECT' ||
     el.isContentEditable
   );
+}
+
+function findOpenNativePopover(): (HTMLElement & { hidePopover?: () => void }) | null {
+  if (typeof document === 'undefined') return null;
+  try {
+    const open = document.querySelectorAll<HTMLElement & { hidePopover?: () => void }>(
+      '[popover]:popover-open',
+    );
+    return open.length > 0 ? open[open.length - 1] : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasFallbackPopoverOpen(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.querySelector('[data-shell-more-btn="true"][aria-expanded="true"]')) {
+    return true;
+  }
+  const cardPop = document.querySelector<HTMLElement>('[data-card-popover="true"]');
+  if (cardPop && cardPop.style.display === 'block') {
+    return true;
+  }
+  return false;
+}
+
+function findOpenDialogElement(): HTMLDialogElement | null {
+  if (typeof document === 'undefined') return null;
+  const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog[open]');
+  return dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
 }
 
 function findGlossaryEntry(
@@ -291,13 +338,19 @@ function buildSynthesizedTermPayload(
 export function PaperWorkspace({
   tab,
   evalTarget,
+  pendingJump,
+  onConsumePendingJump,
   onOpenLayoutSettings,
   onOpenLibraryHit,
+  onJumpCrossPaper,
 }: PaperWorkspaceProps) {
   const { t } = useI18n();
   const viewerRef = useRef<PdfViewportHandle>(null);
   const readerRef = useRef<ReflowReaderHandle>(null);
   const mainRef = useRef<HTMLElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const paperPaneRef = useRef<HTMLElement>(null);
+  const termAsideRef = useRef<HTMLElement>(null);
   const saveTimerRef = useRef<number>();
   const latestScrollTopRef = useRef(tab.scrollTop);
   const pendingPdfLocateRef = useRef<{ pageNumber: number; rect?: NormalizedRect } | null>(null);
@@ -307,11 +360,14 @@ export function PaperWorkspace({
   const theme = usePreferencesStore((s) => s.theme);
   const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
   const readingRulerEnabled = usePreferencesStore((s) => s.readingRulerEnabled);
+  const autoSyncEnabled = usePreferencesStore((s) => s.autoSyncEnabled);
   const translateMode = usePreferencesStore((s) => s.translateViewMode);
   const translateProfile = usePreferencesStore((s) => s.translateProfile);
   const rubyTermMode = usePreferencesStore((s) => s.translateProfile.rubyTermMode ?? 'smart');
   const layoutParserConfig = usePreferencesStore((s) => s.layoutParserConfig);
 
+  const workspaceStage = useLayoutStore((s) => s.workspaceStage);
+  const termSheetOpen = useLayoutStore((s) => s.termSheetOpen);
   const bilingualWidth = useLayoutStore((s) => s.bilingualWidth);
   const snipMode = useLayoutStore((s) => s.snipMode);
 
@@ -333,6 +389,78 @@ export function PaperWorkspace({
   const [exporting, setExporting] = useState(false);
   const [complexBannerDismissed, setComplexBannerDismissed] = useState(false);
   const [visualParsingPage, setVisualParsingPage] = useState(false);
+  const [paperSplitPct, setPaperSplitPct] = useState(48);
+  const [pureGhostDismissedPages, setPureGhostDismissedPages] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  // Refs kept synced for zero-stale-closure single-layer Escape handling
+  const hoverTriggerRef = useRef(hoverTrigger);
+  hoverTriggerRef.current = hoverTrigger;
+  const highlightTargetRef = useRef(highlightTarget);
+  highlightTargetRef.current = highlightTarget;
+  const searchOpenRef = useRef(searchOpen);
+  searchOpenRef.current = searchOpen;
+
+  // Keep collapsed paper pane and closed term sidebar non-focusable via inert
+  useEffect(() => {
+    const el = paperPaneRef.current as (HTMLElement & { inert?: boolean }) | null;
+    if (el) el.inert = workspaceStage === 'full';
+  }, [workspaceStage]);
+
+  useEffect(() => {
+    const el = termAsideRef.current as (HTMLElement & { inert?: boolean }) | null;
+    if (el) el.inert = !termSheetOpen;
+  }, [termSheetOpen]);
+
+  const handleChangeWorkspaceStage = useCallback(
+    (nextStage: WorkspaceStage) => {
+      const prefs = usePreferencesStore.getState();
+      if ((nextStage === 'split' || nextStage === 'full') && prefs.translateViewMode === 'split') {
+        prefs.setTranslateViewMode('overlay');
+      }
+      const layout = useLayoutStore.getState();
+      if (nextStage === 'split' && layout.canvasScope === 'cross') {
+        layout.setCanvasScope('paper');
+        layout.setReturnToCompare(false);
+      }
+      layout.setWorkspaceStage(nextStage);
+      useTabsStore
+        .getState()
+        .setTabCanvasStage(tab.id, nextStage, nextStage !== 'pure' ? true : undefined);
+    },
+    [tab.id],
+  );
+
+  const handleChangeTranslateMode = useCallback(
+    (nextMode: TranslateViewMode) => {
+      usePreferencesStore.getState().setTranslateViewMode(nextMode);
+      if (nextMode === 'split') {
+        const layout = useLayoutStore.getState();
+        if (layout.workspaceStage === 'split' || layout.workspaceStage === 'full') {
+          layout.setWorkspaceStage('pure');
+          useTabsStore.getState().setTabCanvasStage(tab.id, 'pure');
+          showToast({ key: 'stage.bilingualPausedCanvas' });
+        }
+      }
+    },
+    [tab.id, showToast],
+  );
+
+  const revealCanvasIfPure = useCallback(() => {
+    const layout = useLayoutStore.getState();
+    if (layout.workspaceStage === 'pure') {
+      const prefs = usePreferencesStore.getState();
+      if (prefs.translateViewMode === 'split') {
+        prefs.setTranslateViewMode('overlay');
+      }
+      layout.setCanvasScope('paper');
+      layout.setWorkspaceStage('split');
+      useTabsStore.getState().setTabCanvasStage(tab.id, 'split', true);
+    } else if (layout.dockCollapsed) {
+      layout.setDockCollapsed(false);
+    }
+  }, [tab.id]);
 
   const paperTitle = useMemo(() => tab.fileName.replace(/\.pdf$/i, ''), [tab.fileName]);
 
@@ -444,7 +572,7 @@ export function PaperWorkspace({
     window.__REFPIN_EVAL_API__ = {
       inspectTerm: (termOrPayload) => inspectTermByQuery(termOrPayload),
       setMode: (mode: TranslateViewMode) => {
-        usePreferencesStore.getState().setTranslateViewMode(mode);
+        handleChangeTranslateMode(mode);
       },
       setReaderSourceMode: (mode: ReaderSourceMode) => {
         useLayoutStore.getState().setReaderSourceMode(mode);
@@ -453,7 +581,7 @@ export function PaperWorkspace({
     return () => {
       delete window.__REFPIN_EVAL_API__;
     };
-  }, [inspectTermByQuery]);
+  }, [inspectTermByQuery, handleChangeTranslateMode]);
 
   // Complete deferred PDF locate/flash after switching out of Reader mode into PdfViewport
   useEffect(() => {
@@ -487,6 +615,50 @@ export function PaperWorkspace({
       window.clearTimeout(timer);
     };
   }, [translateMode]);
+
+  // Complete cross-paper or library jump & flash once the target tab's document handle is ready
+  useEffect(() => {
+    if (!pendingJump || pendingJump.tabId !== tab.id || tab.isOpening || !tab.pdfDoc) return;
+
+    let cancelled = false;
+    let timer = 0;
+    const deadline = Date.now() + 2500;
+
+    const attempt = () => {
+      if (cancelled) return;
+      if (usePreferencesStore.getState().translateViewMode === 'reader') {
+        if (readerRef.current) {
+          readerRef.current.scrollToPage(pendingJump.pageNumber, pendingJump.rect);
+          useTabsStore.getState().setTabViewport(tab.id, { currentPage: pendingJump.pageNumber });
+          onConsumePendingJump?.();
+          return;
+        }
+      } else {
+        const result = viewerRef.current?.scrollToPosition(
+          pendingJump.pageNumber,
+          pendingJump.rect,
+          true,
+          pendingJump.rect,
+        );
+        if (result) {
+          onConsumePendingJump?.();
+          return;
+        }
+      }
+      if (Date.now() >= deadline) {
+        onConsumePendingJump?.();
+        return;
+      }
+      timer = window.setTimeout(attempt, 40);
+    };
+
+    const raf = window.requestAnimationFrame(attempt);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [pendingJump, tab.id, tab.isOpening, tab.pdfDoc, translateMode, onConsumePendingJump]);
 
   // DEV-only headless CDP eval readiness marker (`window.__REFPIN_EVAL_READY__`)
   useEffect(() => {
@@ -686,9 +858,10 @@ export function PaperWorkspace({
     [tab.id],
   );
 
-  // Reader-scoped shortcuts:
-  // Ctrl+K palette, Ctrl+F search, T translate mode, Shift+R reader mode, I term inspector,
-  // R ruler, S snip, G keepFigureColor, [ index drawer, ] pin dock, Alt+Left/Right history, Esc close
+  // Reader-scoped shortcuts & strict single-layer Esc stack:
+  // Ctrl+K palette, Ctrl+F search, [ / ] stage stepping (pure <-> split <-> full),
+  // T translate mode, Shift+R reader mode, I term inspector, R ruler, S snip, G keepFigureColor,
+  // Alt+Left/Right history, Esc pops strictly one layer per press.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -703,17 +876,93 @@ export function PaperWorkspace({
         }
         if (lower === 'f') {
           e.preventDefault();
-          setSearchOpen((v) => !v);
+          if (useLayoutStore.getState().workspaceStage === 'full') {
+            useOverlayStore.getState().setPaletteOpen(true);
+          } else {
+            setSearchOpen((v) => !v);
+          }
           return;
         }
       }
 
       if (e.key === 'Escape') {
-        setSearchOpen(false);
-        setHoverTrigger(null);
-        setHighlightTarget(null);
-        if (useLayoutStore.getState().snipMode) {
-          useLayoutStore.getState().setSnipMode(false);
+        // Strictly ONE layer per Esc press:
+        // 1. Open native [popover]:popover-open (or jsdom fallback popover)
+        const openPopover = findOpenNativePopover();
+        if (openPopover) {
+          e.preventDefault();
+          try {
+            openPopover.hidePopover?.();
+          } catch {
+            // Ignore popover dismiss errors
+          }
+          return;
+        }
+        if (hasFallbackPopoverOpen()) {
+          return;
+        }
+
+        // 2. Top-layer <dialog open>
+        const overlay = useOverlayStore.getState();
+        const openDialog = findOpenDialogElement();
+        if (openDialog) {
+          e.preventDefault();
+          if (overlay.lightboxItem) overlay.setLightboxItem(null);
+          else if (overlay.explainRequest) overlay.setExplainRequest(null);
+          else if (overlay.paletteOpen) overlay.setPaletteOpen(false);
+          else if (overlay.shortcutsOpen) overlay.setShortcutsOpen(false);
+          else if (overlay.backupOpen) overlay.setBackupOpen(false);
+          else if (overlay.translateSettingsOpen) overlay.setTranslateSettingsOpen(false);
+          else if (typeof openDialog.close === 'function') openDialog.close();
+          return;
+        }
+
+        // 3. CitationPeekCard / HighlightPopover / ExplainPopover
+        if (hoverTriggerRef.current) {
+          e.preventDefault();
+          setHoverTrigger(null);
+          return;
+        }
+        if (highlightTargetRef.current) {
+          e.preventDefault();
+          setHighlightTarget(null);
+          return;
+        }
+        if (overlay.explainRequest) {
+          e.preventDefault();
+          overlay.setExplainRequest(null);
+          return;
+        }
+
+        // Yield if InfinitePinCanvas is mid-edge-link drag
+        if (
+          typeof document !== 'undefined' &&
+          document.querySelector('[data-canvas-viewport="true"][data-linking="true"]')
+        ) {
+          return;
+        }
+
+        // 4. snipMode -> 5. searchOpen -> 6. drawerOpen -> 7. termSheetOpen
+        const layout = useLayoutStore.getState();
+        if (layout.snipMode) {
+          e.preventDefault();
+          layout.setSnipMode(false);
+          return;
+        }
+        if (searchOpenRef.current) {
+          e.preventDefault();
+          setSearchOpen(false);
+          return;
+        }
+        if (layout.drawerOpen) {
+          e.preventDefault();
+          layout.setDrawerOpen(false);
+          return;
+        }
+        if (layout.termSheetOpen) {
+          e.preventDefault();
+          layout.setTermSheetOpen(false);
+          return;
         }
         return;
       }
@@ -734,36 +983,40 @@ export function PaperWorkspace({
         overlay.paletteOpen ||
         overlay.shortcutsOpen ||
         overlay.backupOpen ||
-        Boolean(overlay.lightboxItem)
+        Boolean(overlay.lightboxItem) ||
+        Boolean(overlay.explainRequest)
       ) {
         return;
       }
 
+      const noMod = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
       const lower = e.key.toLowerCase();
-      if (e.key === '[') {
+      if (noMod && e.key === '[') {
         e.preventDefault();
-        useLayoutStore.getState().toggleDrawer();
-      } else if (e.key === ']') {
+        const curStage = useLayoutStore.getState().workspaceStage;
+        handleChangeWorkspaceStage(curStage === 'full' ? 'split' : 'pure');
+      } else if (noMod && e.key === ']') {
         e.preventDefault();
-        useLayoutStore.getState().toggleDockCollapsed();
-      } else if (lower === 't') {
+        const curStage = useLayoutStore.getState().workspaceStage;
+        handleChangeWorkspaceStage(curStage === 'pure' ? 'split' : 'full');
+      } else if (noMod && lower === 't') {
         e.preventDefault();
         const prefs = usePreferencesStore.getState();
-        prefs.setTranslateViewMode(NEXT_TRANSLATE_MODE[prefs.translateViewMode]);
-      } else if (lower === 'r' && e.shiftKey) {
+        handleChangeTranslateMode(NEXT_TRANSLATE_MODE[prefs.translateViewMode]);
+      } else if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && lower === 'r') {
         e.preventDefault();
-        usePreferencesStore.getState().setTranslateViewMode('reader');
-      } else if (lower === 'i' && !e.shiftKey) {
+        handleChangeTranslateMode('reader');
+      } else if (noMod && lower === 'i') {
         e.preventDefault();
         useLayoutStore.getState().openTermSidebar();
-      } else if (lower === 'r') {
+      } else if (noMod && lower === 'r') {
         e.preventDefault();
         const prefs = usePreferencesStore.getState();
         prefs.setReadingRulerEnabled(!prefs.readingRulerEnabled);
-      } else if (lower === 's') {
+      } else if (noMod && lower === 's') {
         e.preventDefault();
         useLayoutStore.getState().toggleSnipMode();
-      } else if (lower === 'g') {
+      } else if (noMod && lower === 'g') {
         e.preventDefault();
         const prefs = usePreferencesStore.getState();
         prefs.setKeepFigureColor(!prefs.keepFigureColor);
@@ -771,7 +1024,7 @@ export function PaperWorkspace({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tab.id, navigateHistoryPos]);
+  }, [tab.id, navigateHistoryPos, handleChangeWorkspaceStage, handleChangeTranslateMode]);
 
   const assetsList = useMemo(
     () =>
@@ -911,40 +1164,40 @@ export function PaperWorkspace({
   const handlePinAsset = useCallback(
     (asset: PaperAsset) => {
       const added = useTabsStore.getState().pinAsset(tab.id, asset);
-      useLayoutStore.getState().setDockCollapsed(false);
+      revealCanvasIfPure();
       showToast(
         added
           ? { key: 'dock.pinnedName', params: { name: asset.label } }
           : { key: 'dock.alreadyPinned' },
       );
     },
-    [tab.id, showToast],
+    [tab.id, revealCanvasIfPure, showToast],
   );
 
   const handlePinReference = useCallback(
     (ref: ReferenceEntry) => {
       const added = useTabsStore.getState().pinReference(tab.id, ref);
-      useLayoutStore.getState().setDockCollapsed(false);
+      revealCanvasIfPure();
       showToast(
         added
           ? { key: 'dock.pinnedRef', params: { index: ref.index } }
           : { key: 'dock.alreadyPinnedRef', params: { index: ref.index } },
       );
     },
-    [tab.id, showToast],
+    [tab.id, revealCanvasIfPure, showToast],
   );
 
   const handlePinGlossary = useCallback(
     (entry: GlossaryEntry) => {
       const added = useTabsStore.getState().pinGlossary(tab.id, entry);
-      useLayoutStore.getState().setDockCollapsed(false);
+      revealCanvasIfPure();
       showToast(
         added
           ? { key: 'dock.pinnedTerm', params: { term: entry.term } }
           : { key: 'dock.alreadyPinnedTerm', params: { term: entry.term } },
       );
     },
-    [tab.id, showToast],
+    [tab.id, revealCanvasIfPure, showToast],
   );
 
   const handleSnip = useCallback(
@@ -954,13 +1207,72 @@ export function PaperWorkspace({
       try {
         const imageUrl = await recropPageRegion(tab.pdfDoc, pageNumber, rect);
         useTabsStore.getState().pinSnip(tab.id, { pageNumber, cropRect: rect, imageUrl });
-        useLayoutStore.getState().setDockCollapsed(false);
+        revealCanvasIfPure();
         showToast({ key: 'snip.pinned' });
       } catch {
         showToast({ key: 'snip.failed' });
       }
     },
-    [tab.id, tab.pdfDoc, showToast],
+    [tab.id, tab.pdfDoc, revealCanvasIfPure, showToast],
+  );
+
+  const handlePinSelection = useCallback(
+    (selection: SelectionPinPayload) => {
+      const clean = selection.text.replace(/\s+/g, ' ').trim();
+      if (!clean) return;
+      const title = clean.length <= 42 ? clean : `${clean.slice(0, 41).trimEnd()}…`;
+      const id = `excerpt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const tabsStore = useTabsStore.getState();
+      tabsStore.pushCanvasUndo(tab.id, t('canvas.undoPin', { title }));
+      tabsStore.pinItem(tab.id, {
+        id,
+        kind: 'note',
+        title,
+        noteText: clean,
+        textPreview: clean,
+        pageNumber: selection.pageNumber,
+        cropRect: selection.rect,
+      });
+      revealCanvasIfPure();
+      showToast({ key: 'canvas.pinnedToast', params: { title } });
+    },
+    [tab.id, revealCanvasIfPure, showToast, t],
+  );
+
+  const handleJumpCrossPaper = useCallback(
+    async (paperHash: string, pageNumber: number, rect?: NormalizedRect) => {
+      const prefs = usePreferencesStore.getState();
+      if (prefs.translateViewMode === 'split') {
+        prefs.setTranslateViewMode('overlay');
+      }
+      const layout = useLayoutStore.getState();
+      layout.setReturnToCompare(true);
+      layout.setCanvasScope('paper');
+      layout.setWorkspaceStage('split');
+
+      if (paperHash === tab.paperHash) {
+        useTabsStore.getState().setTabCanvasStage(tab.id, 'split', true);
+        handleJump(pageNumber, rect);
+        return;
+      }
+
+      if (onJumpCrossPaper) {
+        onJumpCrossPaper(paperHash, pageNumber, rect);
+        return;
+      }
+
+      // Standalone fallback when PaperWorkspace is mounted outside App.tsx
+      const reopenedId = await openRecentLibraryPaper(paperHash, {
+        initialPage: pageNumber,
+        activate: true,
+      });
+      if (reopenedId) {
+        useTabsStore.getState().setTabCanvasStage(reopenedId, 'split', true);
+      } else {
+        showToast({ key: 'landing.reselectNotice' });
+      }
+    },
+    [tab.id, tab.paperHash, handleJump, onJumpCrossPaper, showToast],
   );
 
   const handleExpandCrop = useCallback(
@@ -1177,6 +1489,137 @@ export function PaperWorkspace({
     showToast,
   ]);
 
+  // Listen to refpin:workspace-action events dispatched by TabBar's overflow menu
+  useEffect(() => {
+    const onWorkspaceAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ action?: string; tabId?: string | null }>).detail;
+      if (!detail?.action) return;
+      if (detail.tabId && detail.tabId !== tab.id) return;
+      if (!detail.tabId && useTabsStore.getState().activeTabId !== tab.id) return;
+
+      switch (detail.action) {
+        case 'export-zip':
+        case 'export-pack':
+          void handleExportZip();
+          break;
+        case 'export-markdown':
+        case 'copy-md':
+          void handleExportMarkdown();
+          break;
+        case 'open-search':
+          if (useLayoutStore.getState().workspaceStage === 'full') {
+            handleChangeWorkspaceStage('split');
+          }
+          setSearchOpen(true);
+          break;
+        case 'open-command-palette':
+          setPaletteOpen(true);
+          break;
+        case 'open-backup':
+          setBackupOpen(true);
+          break;
+        case 'open-shortcuts':
+          setShortcutsOpen(true);
+          break;
+        case 'open-settings':
+          setTranslateSettingsOpen(true);
+          break;
+      }
+    };
+    window.addEventListener('refpin:workspace-action', onWorkspaceAction);
+    return () => window.removeEventListener('refpin:workspace-action', onWorkspaceAction);
+  }, [
+    tab.id,
+    handleExportZip,
+    handleExportMarkdown,
+    handleChangeWorkspaceStage,
+    setPaletteOpen,
+    setBackupOpen,
+    setShortcutsOpen,
+    setTranslateSettingsOpen,
+  ]);
+
+  const unpinnedPureAssets = useMemo(() => {
+    const pageCitations = tab.citationsByPage[tab.currentPage] ?? [];
+    const raw = currentPageAssets(tab.currentPage, pageCitations, tab.assetsMap, tab.pinnedItems);
+    if (raw.length === 0) return raw;
+    const pinnedKeys = new Set<string>();
+    for (const item of tab.pinnedItems) {
+      pinnedKeys.add(item.id);
+      if (item.assetKey) pinnedKeys.add(item.assetKey);
+    }
+    return raw.filter((asset) => !pinnedKeys.has(asset.key));
+  }, [tab.currentPage, tab.citationsByPage, tab.assetsMap, tab.pinnedItems]);
+
+  /** Direct-DOM 60fps hairline splitter drag; commits to state & layoutStore only on pointerup with <18% / >82% edge snap. */
+  const handleSplitterPointerDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const workspaceEl = workspaceRef.current;
+      const paperEl = paperPaneRef.current;
+      if (!workspaceEl || !paperEl) return;
+
+      const wsRect = workspaceEl.getBoundingClientRect();
+      const termWidth = useLayoutStore.getState().termSheetOpen
+        ? (termAsideRef.current?.offsetWidth ?? 320)
+        : 0;
+      const availW = Math.max(320, wsRect.width - termWidth);
+      let lastPct = paperSplitPct;
+
+      paperEl.dataset.resizing = 'true';
+
+      const onMove = (m: PointerEvent) => {
+        lastPct = ((m.clientX - wsRect.left) / availW) * 100;
+        const clamped = Math.min(82, Math.max(18, lastPct));
+        paperEl.style.width = `${clamped.toFixed(2)}%`;
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        delete paperEl.dataset.resizing;
+
+        if (lastPct < 18) {
+          paperEl.style.width = '0px';
+          handleChangeWorkspaceStage('full');
+        } else if (lastPct > 82) {
+          paperEl.style.width = '';
+          handleChangeWorkspaceStage('pure');
+        } else {
+          const committed = Math.min(78, Math.max(22, Math.round(lastPct)));
+          paperEl.style.width = `${committed}%`;
+          setPaperSplitPct(committed);
+          useLayoutStore.getState().commitDockWidth(Math.round(availW * (1 - committed / 100)));
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [paperSplitPct, handleChangeWorkspaceStage],
+  );
+
+  const handleSplitterKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const delta = event.key === 'ArrowLeft' ? -4 : 4;
+      const nextPct = paperSplitPct + delta;
+      if (nextPct < 18) {
+        handleChangeWorkspaceStage('full');
+      } else if (nextPct > 82) {
+        handleChangeWorkspaceStage('pure');
+      } else {
+        const committed = Math.min(78, Math.max(22, nextPct));
+        setPaperSplitPct(committed);
+      }
+    },
+    [paperSplitPct, handleChangeWorkspaceStage],
+  );
+
   const paletteActions = useMemo<CommandPaletteAction[]>(
     () => [
       {
@@ -1185,7 +1628,7 @@ export function PaperWorkspace({
         shortcut: 'T',
         run: () => {
           const prefs = usePreferencesStore.getState();
-          prefs.setTranslateViewMode(NEXT_TRANSLATE_MODE[prefs.translateViewMode]);
+          handleChangeTranslateMode(NEXT_TRANSLATE_MODE[prefs.translateViewMode]);
         },
       },
       {
@@ -1193,7 +1636,7 @@ export function PaperWorkspace({
         label: t('palette.switchReaderMode'),
         shortcut: 'Shift+R',
         run: () => {
-          usePreferencesStore.getState().setTranslateViewMode('reader');
+          handleChangeTranslateMode('reader');
         },
       },
       {
@@ -1274,6 +1717,7 @@ export function PaperWorkspace({
     ],
     [
       t,
+      handleChangeTranslateMode,
       setTranslateSettingsOpen,
       setBackupOpen,
       setShortcutsOpen,
@@ -1308,8 +1752,23 @@ export function PaperWorkspace({
     );
   }
 
+  const prevJumpStep = tab.historyCursor > 0 ? tab.jumpHistory[tab.historyCursor - 1] : undefined;
+  const canJumpBack = Boolean(prevJumpStep);
+  const jumpBackPage = prevJumpStep?.origin.pageNumber ?? null;
+
+  const pureDismissKey = `${tab.id}:${tab.currentPage}`;
+  const firstPureAsset = unpinnedPureAssets[0] ?? null;
+  const showPureMarginGhost =
+    workspaceStage === 'pure' &&
+    autoSyncEnabled &&
+    translateMode !== 'split' &&
+    !termSheetOpen &&
+    Boolean(firstPureAsset) &&
+    !pureGhostDismissedPages.has(pureDismissKey);
+
   const indexDrawerProps = {
     tabId: tab.id,
+    floating: true,
     assets: assetsList,
     outline: tab.outline,
     glossary: glossaryList,
@@ -1394,6 +1853,8 @@ export function PaperWorkspace({
       useTabsStore.getState().renamePinnedItem(tab.id, id, nextTitle),
     onMove: (id: string, delta: -1 | 1) => useTabsStore.getState().movePinnedItem(tab.id, id, delta),
     onJump: (p: number, r?: NormalizedRect) => handleJump(p, r),
+    onJumpCrossPaper: (hash: string, p: number, r?: NormalizedRect) =>
+      void handleJumpCrossPaper(hash, p, r),
     onExpandCrop: (id: string, dir: 'up' | 'down') => void handleExpandCrop(id, dir),
     onResetCrop: (id: string) => void handleResetCrop(id),
     onClear: () => {
@@ -1428,207 +1889,310 @@ export function PaperWorkspace({
     onDismiss: () => setHoverTrigger(null),
   };
 
-  return (
-    <div className="flex h-full flex-col">
-      <TopBar
-        fileName={tab.fileName}
-        numPages={tab.numPages}
-        currentPage={tab.currentPage}
-        scale={tab.scale}
-        isParsing={tab.isParsing}
-        parseProgress={tab.parseProgress}
-        assetCount={assetsList.length + glossaryList.length + referencesList.length}
-        pinCount={tab.pinnedItems.length}
-        translating={translation.running}
-        translatedPages={translation.donePages}
-        onJumpPage={(p) => handleJump(p)}
-        onZoom={(s) => {
-          useTabsStore.getState().setTabViewport(tab.id, { scale: s });
-          schedulePersistProgress();
-        }}
-        onFitWidth={() => {
-          const fit = viewerRef.current?.getFitWidthScale();
-          if (fit) {
-            useTabsStore.getState().setTabViewport(tab.id, { scale: fit });
-            schedulePersistProgress();
-          }
-        }}
-        onToggleSearch={() => setSearchOpen((v) => !v)}
-        onOpenCommandPalette={() => setPaletteOpen(true)}
-        onOpenTranslateSettings={() => setTranslateSettingsOpen(true)}
-        onOpenBackup={() => setBackupOpen(true)}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onExportMarkdown={() => void handleExportMarkdown()}
-        onExportZip={() => void handleExportZip()}
-        exporting={exporting}
-      />
+  const paperPaneStyle =
+    workspaceStage === 'split'
+      ? { width: `${paperSplitPct}%` }
+      : workspaceStage === 'full'
+        ? { width: '0px' }
+        : undefined;
 
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+  return (
+    <div
+      ref={workspaceRef}
+      data-workspace-stage={workspaceStage}
+      className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-paper-bg"
+    >
+      {/* Left Paper Pane: Paper Whisper Header + Floating Index Drawer + Reader/PDF + Optional Bilingual */}
+      <section
+        ref={paperPaneRef}
+        data-paper-pane="true"
+        aria-label={t('tabs.openPapers')}
+        aria-hidden={workspaceStage === 'full' ? true : undefined}
+        style={paperPaneStyle}
+        className={clsx(
+          'relative flex h-full min-h-0 flex-col bg-paper-bg transition-[width,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-[resizing=true]:min-w-0 data-[resizing=true]:transition-none',
+          workspaceStage === 'pure' && 'w-full min-w-0 flex-1 opacity-100',
+          workspaceStage === 'split' && 'min-w-[360px] shrink-0 opacity-100 max-[1199px]:min-w-[300px]',
+          workspaceStage === 'full' &&
+            'pointer-events-none w-0 min-w-0 shrink-0 overflow-hidden opacity-0',
+        )}
+      >
         <PaperIndexDrawer {...indexDrawerProps} />
 
-        <main ref={mainRef} className="relative min-h-0 min-w-0 flex-1">
-          {tab.isImageOnly &&
-            layoutParserConfig.autoSuggestComplexPages &&
-            !complexBannerDismissed && (
-              <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-paper-goldborder/80 bg-paper-card/92 px-3 py-1.5 text-xs shadow-float backdrop-blur-md">
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
-                <span className="whitespace-nowrap text-paper-ink">{t('layout.complexBanner')}</span>
-                <button
-                  type="button"
-                  disabled={visualParsingPage}
-                  onClick={() => void handleVisualParseCurrentPage()}
-                  className="inline-flex items-center gap-1 rounded-full bg-paper-goldbg px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft disabled:opacity-60"
-                >
-                  {visualParsingPage && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {t('layout.complexAction')}
-                </button>
+        <TopBar
+          fileName={tab.fileName}
+          numPages={tab.numPages}
+          currentPage={tab.currentPage}
+          scale={tab.scale}
+          isParsing={tab.isParsing}
+          parseProgress={tab.parseProgress}
+          assetCount={assetsList.length + glossaryList.length + referencesList.length}
+          pinCount={tab.pinnedItems.length}
+          translating={translation.running}
+          translatedPages={translation.donePages}
+          translateError={translation.error}
+          canJumpBack={canJumpBack}
+          jumpBackPage={jumpBackPage}
+          onJumpBack={() => navigateHistoryPos('back')}
+          onJumpPage={(p) => handleJump(p)}
+          onZoom={(s) => {
+            useTabsStore.getState().setTabViewport(tab.id, { scale: s });
+            schedulePersistProgress();
+          }}
+          onFitWidth={() => {
+            const fit = viewerRef.current?.getFitWidthScale();
+            if (fit) {
+              useTabsStore.getState().setTabViewport(tab.id, { scale: fit });
+              schedulePersistProgress();
+            }
+          }}
+          onChangeTranslateMode={handleChangeTranslateMode}
+          onToggleSearch={() => setSearchOpen((v) => !v)}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onOpenTranslateSettings={() => setTranslateSettingsOpen(true)}
+          onOpenBackup={() => setBackupOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onExportMarkdown={() => void handleExportMarkdown()}
+          onExportZip={() => void handleExportZip()}
+          exporting={exporting}
+        />
+
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          <main ref={mainRef} className="relative min-h-0 min-w-0 flex-1">
+            {tab.isImageOnly &&
+              layoutParserConfig.autoSuggestComplexPages &&
+              !complexBannerDismissed && (
+                <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[color:var(--amber-line)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
+                  <span className="whitespace-nowrap text-paper-ink">
+                    {t('layout.complexBanner')}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={visualParsingPage}
+                    onClick={() => void handleVisualParseCurrentPage()}
+                    className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft disabled:opacity-60"
+                  >
+                    {visualParsingPage && <Loader2 className="h-3 w-3 animate-spin" />}
+                    {t('layout.complexAction')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('common.close')}
+                    onClick={() => setComplexBannerDismissed(true)}
+                    className="rounded-full p-0.5 text-paper-muted transition-colors hover:text-paper-ink"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+
+            {searchOpen && (
+              <div
+                data-paper-search-float="true"
+                className="absolute right-4 top-3 z-30 flex items-center gap-1.5 rounded-[10px] border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]"
+              >
+                <Search className="h-3.5 w-3.5 text-paper-muted" />
+                <input
+                  autoFocus
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setMatchIndex(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && searchMatches.length) {
+                      setMatchIndex(
+                        (i) =>
+                          (i + (e.shiftKey ? -1 : 1) + searchMatches.length) %
+                          searchMatches.length,
+                      );
+                    }
+                  }}
+                  placeholder={t('reader.searchPlaceholder')}
+                  className="w-44 bg-transparent text-paper-ink outline-none"
+                />
+                <span className="font-mono text-[11px] text-paper-muted">
+                  {searchMatches.length ? `${matchIndex + 1}/${searchMatches.length}` : '0'}
+                </span>
+                {searchMatches.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={t('search.previous')}
+                      onClick={() =>
+                        setMatchIndex((i) => (i - 1 + searchMatches.length) % searchMatches.length)
+                      }
+                      className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
+                    >
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t('search.next')}
+                      onClick={() => setMatchIndex((i) => (i + 1) % searchMatches.length)}
+                      className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
+                    >
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   aria-label={t('common.close')}
-                  onClick={() => setComplexBannerDismissed(true)}
-                  className="rounded-full p-0.5 text-paper-muted transition-colors hover:text-paper-ink"
+                  onClick={() => setSearchOpen(false)}
+                  className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
                 >
-                  <X className="h-3 w-3" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
 
-          {searchOpen && (
-            <div className="absolute right-4 top-3 z-30 flex items-center gap-1 rounded-xl border border-paper-border bg-paper-card px-2.5 py-1.5 text-xs shadow-float">
-              <Search className="h-3.5 w-3.5 text-paper-muted" />
-              <input
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setMatchIndex(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchMatches.length) {
-                    setMatchIndex(
-                      (i) => (i + (e.shiftKey ? -1 : 1) + searchMatches.length) % searchMatches.length,
-                    );
-                  }
-                }}
-                placeholder={t('reader.searchPlaceholder')}
-                className="w-44 bg-transparent text-paper-ink outline-none"
-              />
-              <span className="font-mono text-[11px] text-paper-muted">
-                {searchMatches.length ? `${matchIndex + 1}/${searchMatches.length}` : '0'}
-              </span>
-              {searchMatches.length > 0 && (
-                <>
+            {/* Pure-Read Cold-Start Subtle Right-Margin Ghost Trigger */}
+            {showPureMarginGhost && firstPureAsset && (
+              <div
+                data-pure-margin-ghost="true"
+                data-pure-ghost-asset-key={firstPureAsset.key}
+                className="absolute right-6 top-6 z-20 w-[204px] rounded-[11px] border border-[color:var(--hairline-strong)] border-l-2 border-l-paper-gold bg-[var(--surface-ghost)] p-3 text-[11.5px] shadow-[var(--card-shadow)] backdrop-blur-[14px]"
+              >
+                <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-paper-muted">
+                  <span>{t('canvas.ghostMeta', { page: tab.currentPage })}</span>
                   <button
                     type="button"
-                    aria-label={t('search.previous')}
+                    data-pure-ghost-dismiss="true"
                     onClick={() =>
-                      setMatchIndex((i) => (i - 1 + searchMatches.length) % searchMatches.length)
+                      setPureGhostDismissedPages((prev) => {
+                        const next = new Set(prev);
+                        next.add(pureDismissKey);
+                        return next;
+                      })
                     }
-                    className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
+                    title={t('canvas.ghostDismiss')}
+                    aria-label={t('canvas.ghostDismiss')}
+                    className="rounded px-0.5 text-[11px] text-paper-muted transition-colors hover:text-paper-ink"
                   >
-                    <ChevronUp className="h-3.5 w-3.5" />
+                    ✕
                   </button>
-                  <button
-                    type="button"
-                    aria-label={t('search.next')}
-                    onClick={() => setMatchIndex((i) => (i + 1) % searchMatches.length)}
-                    className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
-                  >
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                aria-label={t('common.close')}
-                onClick={() => setSearchOpen(false)}
-                className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+                </div>
+                <div className="mb-1.5 truncate font-medium text-paper-ink">
+                  {firstPureAsset.label}
+                </div>
+                <button
+                  type="button"
+                  data-pure-ghost-pin="true"
+                  onClick={() => handlePinAsset(firstPureAsset)}
+                  className="font-medium text-paper-gold hover:underline"
+                >
+                  {t('stage.pureGhostCta')}
+                </button>
+              </div>
+            )}
 
-          {tab.historyVisible && tab.jumpHistory.length > 0 && (
-            <div className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-paper-border bg-paper-card/95 px-2 py-1 text-xs shadow-float backdrop-blur">
-              <button
-                type="button"
-                disabled={tab.historyCursor <= 0}
-                onClick={() => navigateHistoryPos('back')}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-paper-ink hover:bg-paper-bg disabled:opacity-30"
-              >
-                <ArrowLeft className="h-3.5 w-3.5 text-paper-gold" /> {t('reader.backToLine')}
-              </button>
-              <button
-                type="button"
-                disabled={tab.historyCursor >= tab.jumpHistory.length}
-                onClick={() => navigateHistoryPos('forward')}
-                className="rounded-full p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink disabled:opacity-30"
-                aria-label={t('history.forward')}
-              >
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => useTabsStore.getState().dismissHistory(tab.id)}
-                className="rounded-full p-1 text-paper-muted hover:text-paper-ink"
-                aria-label={t('reader.closeReturnBar')}
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          )}
+            {translateMode === 'reader' ? (
+              <ReflowReaderView
+                ref={readerRef}
+                tab={tab}
+                translation={translation}
+                rubyTermMode={rubyTermMode}
+                onPageChange={handlePageChange}
+                onLocateInPdf={handleLocateInPdf}
+                onPinAsset={handlePinAsset}
+                onExplainAsset={handleExplainAsset}
+                onOpenSettings={() => setTranslateSettingsOpen(true)}
+                onMentionHover={handleMentionHover}
+                onMentionLeave={handleMentionLeave}
+                onMentionClick={handleMentionClick}
+                onTermClick={handleTermClick}
+              />
+            ) : (
+              <PdfViewport ref={viewerRef} {...viewportProps} />
+            )}
 
-          {translateMode === 'reader' ? (
-            <ReflowReaderView
-              ref={readerRef}
-              tab={tab}
-              translation={translation}
-              rubyTermMode={rubyTermMode}
-              onPageChange={handlePageChange}
-              onLocateInPdf={handleLocateInPdf}
-              onPinAsset={handlePinAsset}
-              onExplainAsset={handleExplainAsset}
-              onOpenSettings={() => setTranslateSettingsOpen(true)}
-              onMentionHover={handleMentionHover}
-              onMentionLeave={handleMentionLeave}
-              onMentionClick={handleMentionClick}
-              onTermClick={handleTermClick}
+            <SelectionToolbar
+              tabId={tab.id}
+              paperHash={tab.paperHash}
+              paperTitle={paperTitle}
+              containerRef={mainRef}
+              glossaryMap={tab.glossaryMap}
+              onHighlight={(pages, color, note) => {
+                useTabsStore.getState().addHighlights(tab.id, pages, color, note);
+              }}
+              onExplain={(request) => {
+                useOverlayStore.getState().setExplainRequest(request);
+              }}
+              onPinSelection={handlePinSelection}
             />
-          ) : (
-            <PdfViewport ref={viewerRef} {...viewportProps} />
+
+            <HighlightPopover
+              highlight={activeHighlight?.highlight ?? null}
+              anchorEl={activeHighlight?.anchorEl ?? null}
+              onSave={(id, color, note) => {
+                useTabsStore.getState().updateHighlight(tab.id, id, { color, note });
+                setHighlightTarget(null);
+              }}
+              onDelete={handleDeleteHighlight}
+              onClose={() => setHighlightTarget(null)}
+            />
+          </main>
+
+          {translateMode === 'split' && <BilingualSidePane {...bilingualPaneProps} />}
+        </div>
+      </section>
+
+      {/* Hairline Vertical Splitter (Split Stage Only, Direct-DOM Resize + <18%/>82% Edge Snap) */}
+      {workspaceStage === 'split' && (
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label={t('dock.dragHorizontal')}
+          aria-valuemin={18}
+          aria-valuemax={82}
+          aria-valuenow={paperSplitPct}
+          data-workspace-splitter="true"
+          onPointerDown={handleSplitterPointerDown}
+          onKeyDown={handleSplitterKeyDown}
+          className="relative w-px shrink-0 cursor-col-resize bg-[var(--hairline)] transition-colors after:absolute after:inset-y-0 after:-inset-x-1 after:content-[''] hover:bg-[var(--amber-line)] focus-visible:bg-[var(--amber-line)] focus-visible:outline-none"
+        />
+      )}
+
+      {/* Right Infinite Pin Canvas (Split & Full Stages) */}
+      {workspaceStage !== 'pure' && (
+        <PinDock {...pinDockProps} className="max-[1199px]:min-w-[280px]" />
+      )}
+
+      {/* Push-Layout Term Inspector Sidebar (Never overlaps StickyCornerDock or Canvas Corner HUD) */}
+      <aside
+        ref={termAsideRef}
+        data-term-sidebar="true"
+        data-open={termSheetOpen ? 'true' : 'false'}
+        aria-label={t('stage.terms')}
+        aria-hidden={!termSheetOpen ? true : undefined}
+        className={clsx(
+          'flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-l bg-[var(--surface-elevated)] transition-[width,opacity,border-color] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+          termSheetOpen
+            ? 'w-[320px] border-[color:var(--hairline)] opacity-100 max-[1199px]:w-[288px]'
+            : 'pointer-events-none w-0 border-transparent opacity-0',
+        )}
+      >
+        <div className="min-h-0 w-[320px] flex-1 overflow-y-auto max-[1199px]:w-[288px]">
+          {termSheetOpen && (
+            <TermInspectorPane
+              tabId={tab.id}
+              glossaryMap={tab.glossaryMap}
+              glossaryMentionsByPage={tab.glossaryMentionsByPage}
+              backlinksMap={tab.backlinksMap}
+              paperHash={tab.paperHash}
+              paperTitle={paperTitle}
+              onJump={(p, r) => handleJump(p, r)}
+              onPinGlossary={handlePinGlossary}
+              onPinTerm={handlePinGlossary}
+              onOpenSettings={() => setTranslateSettingsOpen(true)}
+              onClose={() => useLayoutStore.getState().setTermSheetOpen(false)}
+            />
           )}
-
-          <SelectionToolbar
-            tabId={tab.id}
-            paperHash={tab.paperHash}
-            paperTitle={paperTitle}
-            containerRef={mainRef}
-            glossaryMap={tab.glossaryMap}
-            onHighlight={(pages, color, note) => {
-              useTabsStore.getState().addHighlights(tab.id, pages, color, note);
-            }}
-            onExplain={(request) => {
-              useOverlayStore.getState().setExplainRequest(request);
-            }}
-          />
-
-          <HighlightPopover
-            highlight={activeHighlight?.highlight ?? null}
-            anchorEl={activeHighlight?.anchorEl ?? null}
-            onSave={(id, color, note) => {
-              useTabsStore.getState().updateHighlight(tab.id, id, { color, note });
-              setHighlightTarget(null);
-            }}
-            onDelete={handleDeleteHighlight}
-            onClose={() => setHighlightTarget(null)}
-          />
-        </main>
-
-        {translateMode === 'split' && <BilingualSidePane {...bilingualPaneProps} />}
-
-        <PinDock {...pinDockProps} />
-      </div>
+        </div>
+      </aside>
 
       <CitationPeekCard {...peekCardProps} />
 

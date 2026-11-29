@@ -180,6 +180,59 @@ export interface OpenTabOptions {
   initialPage?: number;
 }
 
+/**
+ * Activates an already-open tab matching `paperHash`, or reopens the paper
+ * from local recent-library metadata (sampleId or desktop filePath).
+ * Returns the target tab ID, or `null` when the file must be reselected locally.
+ */
+export async function openRecentLibraryPaper(
+  paperHash: string,
+  opts?: { initialPage?: number; activate?: boolean },
+): Promise<string | null> {
+  const trimmed = paperHash.trim();
+  if (!trimmed) return null;
+
+  const targetPage =
+    typeof opts?.initialPage === 'number' && Number.isFinite(opts.initialPage) && opts.initialPage >= 1
+      ? Math.trunc(opts.initialPage)
+      : undefined;
+  const shouldActivate = opts?.activate ?? true;
+
+  const store = useTabsStore.getState();
+  const openTab = store.tabs.find((item) => item.paperHash === trimmed);
+  if (openTab) {
+    if (shouldActivate) {
+      store.activateTab(openTab.id);
+    }
+    if (targetPage) {
+      store.setTabViewport(openTab.id, { currentPage: targetPage });
+    }
+    return openTab.id;
+  }
+
+  const recent = await desktopAdapter.listRecentPapers(100).catch(() => []);
+  const record = recent.find((item) => item.paperHash === trimmed);
+  if (!record) return null;
+
+  if (record.sampleId) {
+    return (
+      (await openSamplePaper(record.sampleId, {
+        initialPage: targetPage,
+        activate: shouldActivate,
+      })) ?? null
+    );
+  }
+
+  if (record.filePath && desktopAdapter.isDesktop()) {
+    return await openPdfFromPath(record.filePath, {
+      initialPage: targetPage,
+      activate: shouldActivate,
+    });
+  }
+
+  return null;
+}
+
 export async function openPdfFromPath(
   filePath: string,
   opts?: OpenTabOptions,

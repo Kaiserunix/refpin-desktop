@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { FileText } from 'lucide-react';
 import { useI18n } from './i18n';
 import {
   DEFAULT_TRANSLATE_PROFILE,
@@ -12,7 +13,9 @@ import {
   type Theme,
   type TranslateTargetLang,
   type TranslateViewMode,
+  type WorkspaceStage,
 } from './domain/desktop';
+import type { NormalizedRect } from './types/paper';
 import { desktopAdapter } from './platform/desktopAdapter';
 import { useLayoutStore } from './state/layoutStore';
 import { usePreferencesStore } from './state/preferencesStore';
@@ -23,13 +26,18 @@ import {
   openEvalPdfFromPath,
   openPdfFromFile,
   openPdfFromPath,
+  openRecentLibraryPaper,
   openRemotePaperInput,
   openSamplePaper,
 } from './services/paperSession';
 import { TabBar } from './features/tabs/TabBar';
 import { LandingView } from './features/reader/LandingView';
 import type { RefPinLogoState } from './features/reader/RefPinLogoMark';
-import { PaperWorkspace, type EvalTargetConfig } from './features/reader/PaperWorkspace';
+import {
+  PaperWorkspace,
+  type EvalTargetConfig,
+  type PendingJumpTarget,
+} from './features/reader/PaperWorkspace';
 import { TranslateSettingsDialog } from './features/translation/TranslateSettingsDialog';
 import { ExplainPopover } from './features/explain/ExplainPopover';
 import { FigureLightboxDialog } from './features/pinboard/FigureLightboxDialog';
@@ -79,6 +87,28 @@ function isEditableElement(target: EventTarget | null): boolean {
     el.tagName === 'SELECT' ||
     el.isContentEditable
   );
+}
+
+function basenameFromPath(rawPath: string): string {
+  const parts = rawPath.split(/[/\\]/);
+  return parts[parts.length - 1] || rawPath;
+}
+
+function isFileDragEvent(e: DragEvent): boolean {
+  const dt = e.dataTransfer;
+  if (!dt) return false;
+  if (dt.files && dt.files.length > 0) return true;
+  if (dt.types && Array.from(dt.types).includes('Files')) return true;
+  if (dt.items && Array.from(dt.items).some((item) => item.kind === 'file')) return true;
+  return false;
+}
+
+function extractDroppedPdfFiles(e: DragEvent): File[] {
+  const files = Array.from(e.dataTransfer?.files ?? []);
+  const pdfs = files.filter(
+    (file) => /\.pdf$/i.test(file.name) || file.type === 'application/pdf',
+  );
+  return pdfs.length > 0 ? pdfs : [];
 }
 
 interface ParsedEvalQuery {
@@ -202,7 +232,15 @@ export default function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<'translation' | 'layout' | 'sync'>(
     'translation',
   );
+  const [workspaceDrag, setWorkspaceDrag] = useState<{ label?: string } | null>(null);
+  const [pendingJump, setPendingJump] = useState<PendingJumpTarget | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const workspaceDragDepthRef = useRef(0);
+  const jumpSeqRef = useRef(0);
+  const prevSyncedTabRef = useRef<{ tabId: string | null; isOpening: boolean }>({
+    tabId: null,
+    isOpening: true,
+  });
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -268,14 +306,24 @@ export default function App() {
           rubyTermMode: evalQuery.rubyTermMode,
         });
         prefs.setTranslateViewMode(evalQuery.mode);
+
         const layout = useLayoutStore.getState();
         layout.setReaderSourceMode(evalQuery.readerSource);
-        if (evalQuery.rightTab) {
-          layout.setRightSidebarTab(evalQuery.rightTab);
+        const evalStage: WorkspaceStage = evalQuery.dockExplicitlyClosed
+          ? 'pure'
+          : evalQuery.dockOpen || evalQuery.rightTab === 'pins'
+            ? 'split'
+            : 'pure';
+        layout.setWorkspaceStage(evalStage);
+        if (evalQuery.rightTab === 'terms') {
+          layout.setRightSidebarTab('terms');
+          layout.setTermSheetOpen(true);
+        } else {
+          if (evalQuery.rightTab) {
+            layout.setRightSidebarTab(evalQuery.rightTab);
+          }
+          layout.setTermSheetOpen(false);
         }
-        const shouldOpenDock =
-          !evalQuery.dockExplicitlyClosed && (evalQuery.dockOpen || Boolean(evalQuery.rightTab));
-        layout.setDockCollapsed(!shouldOpenDock);
 
         const evalPromise = openEvalPdfFromPath(evalQuery.evalPdf, {
           page: evalQuery.page,
@@ -283,6 +331,7 @@ export default function App() {
         });
         const createdTabId = useTabsStore.getState().activeTabId;
         if (createdTabId && active) {
+          useTabsStore.getState().setTabCanvasStage(createdTabId, evalStage, evalStage !== 'pure');
           setEvalTarget({
             tabId: createdTabId,
             page: evalQuery.page,
@@ -290,18 +339,25 @@ export default function App() {
             evalStress: evalQuery.evalStress,
             clickTerm: evalQuery.clickTerm,
             rightTab: evalQuery.rightTab,
+            dockOpen: evalQuery.dockOpen,
+            dockExplicitlyClosed: evalQuery.dockExplicitlyClosed,
           });
         }
         const resolvedTabId = await evalPromise;
-        if (resolvedTabId && resolvedTabId !== createdTabId && active) {
-          setEvalTarget({
-            tabId: resolvedTabId,
-            page: evalQuery.page,
-            mode: evalQuery.mode,
-            evalStress: evalQuery.evalStress,
-            clickTerm: evalQuery.clickTerm,
-            rightTab: evalQuery.rightTab,
-          });
+        if (resolvedTabId && active) {
+          useTabsStore.getState().setTabCanvasStage(resolvedTabId, evalStage, evalStage !== 'pure');
+          if (resolvedTabId !== createdTabId) {
+            setEvalTarget({
+              tabId: resolvedTabId,
+              page: evalQuery.page,
+              mode: evalQuery.mode,
+              evalStress: evalQuery.evalStress,
+              clickTerm: evalQuery.clickTerm,
+              rightTab: evalQuery.rightTab,
+              dockOpen: evalQuery.dockOpen,
+              dockExplicitlyClosed: evalQuery.dockExplicitlyClosed,
+            });
+          }
         }
         return;
       }
@@ -355,6 +411,106 @@ export default function App() {
     };
   }, [refreshRecent]);
 
+  // Global Tauri v2 window drag-drop for active workspaces (yields to LandingView Logo D fly-in when activeTabId === null)
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void (async () => {
+      unlisten = await desktopAdapter.subscribeWindowDragDrop((event) => {
+        if (!active) return;
+        if (useTabsStore.getState().activeTabId === null) {
+          setWorkspaceDrag(null);
+          return;
+        }
+        if (event.type === 'enter' || event.type === 'over') {
+          const pdfPaths = (event.paths ?? []).filter((p) => /\.pdf$/i.test(p));
+          const label = pdfPaths[0] ? basenameFromPath(pdfPaths[0]) : undefined;
+          setWorkspaceDrag((prev) =>
+            prev && prev.label === label ? prev : { label },
+          );
+          return;
+        }
+        if (event.type === 'drop') {
+          setWorkspaceDrag(null);
+          const pdfPaths = (event.paths ?? []).filter((p) => /\.pdf$/i.test(p));
+          for (const path of pdfPaths) {
+            void openPdfFromPath(path);
+          }
+          return;
+        }
+        setWorkspaceDrag(null);
+      });
+    })();
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  // Clear workspace drag indicator whenever leaving workspace back to LandingView or on cancelled drag
+  useEffect(() => {
+    if (!activeTab) {
+      workspaceDragDepthRef.current = 0;
+      setWorkspaceDrag(null);
+      return;
+    }
+    const resetDrag = () => {
+      workspaceDragDepthRef.current = 0;
+      setWorkspaceDrag(null);
+    };
+    window.addEventListener('dragend', resetDrag);
+    window.addEventListener('blur', resetDrag);
+    return () => {
+      window.removeEventListener('dragend', resetDrag);
+      window.removeEventListener('blur', resetDrag);
+    };
+  }, [activeTab]);
+
+  // Per-tab cold-start stage sync whenever activeTabId changes or a newly opened tab finishes loading saved pins
+  useEffect(() => {
+    if (!activeTab) {
+      prevSyncedTabRef.current = { tabId: null, isOpening: false };
+      return;
+    }
+
+    const prev = prevSyncedTabRef.current;
+    const tabChanged = prev.tabId !== activeTab.id;
+    const finishedOpening = prev.tabId === activeTab.id && prev.isOpening && !activeTab.isOpening;
+    prevSyncedTabRef.current = { tabId: activeTab.id, isOpening: activeTab.isOpening };
+
+    if (!tabChanged && !finishedOpening) return;
+
+    const layout = useLayoutStore.getState();
+
+    if (evalTarget && evalTarget.tabId === activeTab.id) {
+      const evalStage: WorkspaceStage = evalTarget.dockExplicitlyClosed
+        ? 'pure'
+        : evalTarget.dockOpen || evalTarget.rightTab === 'pins'
+          ? 'split'
+          : 'pure';
+      layout.setWorkspaceStage(evalStage);
+      if (evalTarget.rightTab === 'terms') {
+        layout.setRightSidebarTab('terms');
+        layout.setTermSheetOpen(true);
+      }
+      return;
+    }
+
+    const targetStage: WorkspaceStage =
+      activeTab.canvasStage ?? (activeTab.pinnedItems.length > 0 ? 'split' : 'pure');
+    if (layout.workspaceStage !== targetStage) {
+      layout.setWorkspaceStage(targetStage);
+    }
+    if (
+      (targetStage === 'split' || targetStage === 'full') &&
+      usePreferencesStore.getState().translateViewMode === 'split'
+    ) {
+      usePreferencesStore.getState().setTranslateViewMode('overlay');
+    }
+  }, [activeTab, evalTarget]);
+
   // Refresh recent list whenever returning to the Home view
   useEffect(() => {
     if (!activeTab) void refreshRecent();
@@ -370,6 +526,97 @@ export default function App() {
       void openPdfFromPath(path);
     }
   }, []);
+
+  const handleChangeStage = useCallback(
+    (stage: WorkspaceStage) => {
+      const prefs = usePreferencesStore.getState();
+      if ((stage === 'split' || stage === 'full') && prefs.translateViewMode === 'split') {
+        prefs.setTranslateViewMode('overlay');
+      }
+      const layout = useLayoutStore.getState();
+      if (stage === 'split' && layout.canvasScope === 'cross') {
+        layout.setCanvasScope('paper');
+        layout.setReturnToCompare(false);
+      }
+      layout.setWorkspaceStage(stage);
+      if (activeTabId) {
+        useTabsStore
+          .getState()
+          .setTabCanvasStage(activeTabId, stage, stage !== 'pure' ? true : undefined);
+      }
+    },
+    [activeTabId],
+  );
+
+  const handleOpenCommandPalette = useCallback(() => {
+    const overlay = useOverlayStore.getState();
+    if (activeTabId) {
+      overlay.setPaletteOpen(!overlay.paletteOpen);
+    } else {
+      window.dispatchEvent(new CustomEvent('refpin:focus-landing-search'));
+    }
+  }, [activeTabId]);
+
+  // Global HTML5 drag-drop over active workspace (yields to LandingView Logo D fly-in on Home)
+  const handleAppDragEnter = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!activeTab) return;
+      if (!isFileDragEvent(event)) return;
+      event.preventDefault();
+      workspaceDragDepthRef.current += 1;
+      const firstFile = event.dataTransfer.files?.[0];
+      const label = firstFile?.name && /\.pdf$/i.test(firstFile.name) ? firstFile.name : undefined;
+      setWorkspaceDrag((prev) => prev ?? { label });
+    },
+    [activeTab],
+  );
+
+  const handleAppDragOver = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!activeTab) return;
+      if (!isFileDragEvent(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      setWorkspaceDrag((prev) => prev ?? {});
+    },
+    [activeTab],
+  );
+
+  const handleAppDragLeave = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!activeTab) return;
+      if (!isFileDragEvent(event)) return;
+      event.preventDefault();
+      const related = event.relatedTarget as Node | null;
+      if (!related || !event.currentTarget.contains(related)) {
+        workspaceDragDepthRef.current = 0;
+        setWorkspaceDrag(null);
+        return;
+      }
+      workspaceDragDepthRef.current = Math.max(0, workspaceDragDepthRef.current - 1);
+      if (workspaceDragDepthRef.current === 0) {
+        setWorkspaceDrag(null);
+      }
+    },
+    [activeTab],
+  );
+
+  const handleAppDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!activeTab) return;
+      if (!isFileDragEvent(event)) return;
+      event.preventDefault();
+      workspaceDragDepthRef.current = 0;
+      setWorkspaceDrag(null);
+      // In Tauri desktop runtime, native subscribeWindowDragDrop handles real disk paths
+      if (desktopAdapter.isDesktop()) return;
+      const pdfFiles = extractDroppedPdfFiles(event);
+      for (const file of pdfFiles) {
+        void openPdfFromFile(file);
+      }
+    },
+    [activeTab],
+  );
 
   // Global desktop window shortcuts: Ctrl+O open PDF, Ctrl+W close active tab, Ctrl+K command palette, ? shortcuts
   useEffect(() => {
@@ -391,12 +638,7 @@ export default function App() {
         }
         if (!event.shiftKey && key === 'k') {
           event.preventDefault();
-          const overlay = useOverlayStore.getState();
-          if (activeTabId) {
-            overlay.setPaletteOpen(!overlay.paletteOpen);
-          } else {
-            window.dispatchEvent(new CustomEvent('refpin:focus-landing-search'));
-          }
+          handleOpenCommandPalette();
           return;
         }
         if (event.key === 'Tab') {
@@ -427,7 +669,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTabId, closeTab, handleOpenLocalPicker]);
+  }, [activeTabId, closeTab, handleOpenLocalPicker, handleOpenCommandPalette]);
 
   const handleOpenRecent = useCallback(
     (entry: RecentPaperRecord) => {
@@ -447,32 +689,76 @@ export default function App() {
     async (hit: FullTextSearchHit) => {
       const targetPage =
         typeof hit.pageNumber === 'number' && hit.pageNumber >= 1 ? hit.pageNumber : undefined;
-      const store = useTabsStore.getState();
-      const openTab = store.tabs.find((item) => item.paperHash === hit.paperHash);
+      const tabId = await openRecentLibraryPaper(hit.paperHash, {
+        initialPage: targetPage,
+        activate: true,
+      });
+      if (!tabId) {
+        showToast({ key: 'landing.reselectNotice' });
+        fileInputRef.current?.click();
+        return;
+      }
+      if (targetPage) {
+        setPendingJump({
+          tabId,
+          pageNumber: targetPage,
+          seq: ++jumpSeqRef.current,
+        });
+      }
+    },
+    [showToast],
+  );
+
+  const handleJumpCrossPaper = useCallback(
+    async (paperHash: string, pageNumber: number, rect?: NormalizedRect) => {
+      const prefs = usePreferencesStore.getState();
+      if (prefs.translateViewMode === 'split') {
+        prefs.setTranslateViewMode('overlay');
+      }
+
+      const tabsStore = useTabsStore.getState();
+      const layout = useLayoutStore.getState();
+      const openTab = tabsStore.tabs.find((item) => item.paperHash === paperHash);
+
       if (openTab) {
-        store.activateTab(openTab.id);
-        if (targetPage) {
-          store.setTabViewport(openTab.id, { currentPage: targetPage });
-        }
+        tabsStore.setTabCanvasStage(openTab.id, 'split', true);
+        layout.setReturnToCompare(true);
+        layout.setCanvasScope('paper');
+        layout.setWorkspaceStage('split');
+        tabsStore.activateTab(openTab.id);
+        tabsStore.setTabViewport(openTab.id, { currentPage: pageNumber });
+        setPendingJump({
+          tabId: openTab.id,
+          pageNumber,
+          rect,
+          seq: ++jumpSeqRef.current,
+        });
         return;
       }
 
-      let record = recent.find((item) => item.paperHash === hit.paperHash);
-      if (!record) {
-        const latest = await desktopAdapter.listRecentPapers(100).catch(() => []);
-        record = latest.find((item) => item.paperHash === hit.paperHash);
-      }
-
-      if (record?.sampleId) {
-        await openSamplePaper(record.sampleId, { initialPage: targetPage });
-      } else if (record?.filePath && desktopAdapter.isDesktop()) {
-        await openPdfFromPath(record.filePath, { initialPage: targetPage });
-      } else {
+      const reopenedTabId = await openRecentLibraryPaper(paperHash, {
+        initialPage: pageNumber,
+        activate: true,
+      });
+      if (!reopenedTabId) {
         showToast({ key: 'landing.reselectNotice' });
         fileInputRef.current?.click();
+        return;
       }
+
+      useTabsStore.getState().setTabCanvasStage(reopenedTabId, 'split', true);
+      const latestLayout = useLayoutStore.getState();
+      latestLayout.setReturnToCompare(true);
+      latestLayout.setCanvasScope('paper');
+      latestLayout.setWorkspaceStage('split');
+      setPendingJump({
+        tabId: reopenedTabId,
+        pageNumber,
+        rect,
+        seq: ++jumpSeqRef.current,
+      });
     },
-    [recent, showToast],
+    [showToast],
   );
 
   const handleDeleteRecent = useCallback(
@@ -484,8 +770,24 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-full flex-col bg-paper-bg text-paper-ink">
-      <TabBar onOpenLocalPicker={() => void handleOpenLocalPicker()} />
+    <div
+      onDragEnter={handleAppDragEnter}
+      onDragOver={handleAppDragOver}
+      onDragLeave={handleAppDragLeave}
+      onDrop={handleAppDrop}
+      className="relative flex h-full flex-col bg-paper-bg text-paper-ink"
+    >
+      <TabBar
+        onOpenLocalPicker={() => void handleOpenLocalPicker()}
+        onChangeStage={handleChangeStage}
+        onOpenCommandPalette={handleOpenCommandPalette}
+        onOpenBackup={() => setBackupOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialTab('translation');
+          setTranslateSettingsOpen(true);
+        }}
+      />
 
       <div className="relative min-h-0 flex-1">
         {activeTab ? (
@@ -502,11 +804,14 @@ export default function App() {
               key={activeTab.id}
               tab={activeTab}
               evalTarget={evalTarget?.tabId === activeTab.id ? evalTarget : null}
+              pendingJump={pendingJump?.tabId === activeTab.id ? pendingJump : null}
+              onConsumePendingJump={() => setPendingJump(null)}
               onOpenLayoutSettings={() => {
                 setSettingsInitialTab('layout');
                 setTranslateSettingsOpen(true);
               }}
               onOpenLibraryHit={(hit) => void handleOpenLibraryHit(hit)}
+              onJumpCrossPaper={(hash, page, rect) => void handleJumpCrossPaper(hash, page, rect)}
             />
           </ErrorBoundary>
         ) : (
@@ -532,6 +837,26 @@ export default function App() {
           />
         )}
       </div>
+
+      {/* Subtle quiet optical drop rim + ghost indicator when dragging PDF over an active workspace */}
+      {activeTab && workspaceDrag !== null && (
+        <div
+          data-workspace-drop-overlay="true"
+          aria-hidden="true"
+          style={{
+            boxShadow:
+              'inset 0 0 0 1.5px rgb(var(--paper-gold-rgb) / 56%), inset 0 0 48px rgb(var(--paper-gold-rgb) / 14%)',
+          }}
+          className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center pt-16"
+        >
+          <div className="inline-flex items-center gap-2 rounded-xl border border-[color:var(--amber-line)] bg-[var(--surface-elevated)] px-4 py-2 text-xs font-medium text-paper-ink shadow-[var(--card-shadow-hover)] backdrop-blur-[16px]">
+            <FileText className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
+            <span className="max-w-[280px] truncate">
+              {workspaceDrag.label ?? t('tabs.openPdf')}
+            </span>
+          </div>
+        </div>
+      )}
 
       <input
         ref={fileInputRef}
