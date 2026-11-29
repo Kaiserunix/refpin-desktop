@@ -84,6 +84,7 @@ export function CitationPeekCard({
   paperTitle,
 }: CitationPeekCardProps) {
   const { t } = useI18n();
+  const theme = usePreferencesStore((s) => s.theme);
   const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
   const scholarLookupEnabled = usePreferencesStore((s) => s.scholarLookupEnabled);
   const setScholarLookupEnabled = usePreferencesStore((s) => s.setScholarLookupEnabled);
@@ -240,6 +241,7 @@ export function CitationPeekCard({
       title: targetAsset.label,
       subtitle: targetAsset.caption,
       pageNumber: targetAsset.pageNumber,
+      kind: targetAsset.kind,
     });
     closeNow();
   };
@@ -309,6 +311,7 @@ export function CitationPeekCard({
 
   const displayPage =
     asset?.pageNumber ?? activeRefItem?.pageNumber ?? citation?.nativeDest?.pageNumber ?? citation?.pageNumber ?? 0;
+  const useFigureMatte = Boolean(keepFigureColor && asset?.kind === 'figure');
 
   return createPortal(
     <div
@@ -585,16 +588,27 @@ export function CitationPeekCard({
             ) : (
               <>
                 {asset?.imageUrl ? (
-                  <div className="group/peekimg relative overflow-hidden rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-1">
+                  <div
+                    data-figure-matte={useFigureMatte ? 'true' : 'false'}
+                    className={clsx(
+                      'group/peekimg relative overflow-hidden rounded-lg border border-[color:var(--hairline)] p-1',
+                      useFigureMatte
+                        ? theme === 'dark'
+                          ? 'bg-[#e8e3da]'
+                          : 'bg-[#fbfaf7]'
+                        : 'bg-paper-bg',
+                    )}
+                  >
                     <img
                       src={asset.imageUrl}
                       alt={asset.label}
                       onLoad={recalc}
                       onClick={() => handleEnlargeAsset(asset)}
                       title={t('peek.enlarge')}
+                      style={useFigureMatte ? { filter: 'var(--fig-filter)' } : undefined}
                       className={clsx(
                         'mx-auto max-h-[280px] w-full cursor-zoom-in rounded object-contain',
-                        keepFigureColor ? 'bg-white' : 'pdf-image',
+                        !useFigureMatte && 'pdf-image',
                       )}
                     />
                   </div>

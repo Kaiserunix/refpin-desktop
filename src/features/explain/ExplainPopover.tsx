@@ -394,7 +394,7 @@ export function ExplainPopover({
   onOpenSettings,
   onJumpPage,
 }: ExplainPopoverProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const titleId = useId();
 
   const storeRequest = useOverlayStore((s) => s.explainRequest);
@@ -579,7 +579,12 @@ export function ExplainPopover({
       ? t('kind.equation')
       : activeRequest.kind === 'asset'
         ? t('kind.figure')
-        : t('selection.actions');
+        : locale === 'en'
+          ? 'Selection'
+          : '选段';
+  const showRequestText = Boolean(
+    activeRequest.text && activeRequest.text.trim() !== activeRequest.title.trim(),
+  );
 
   return (
     <ModalDialog
@@ -623,7 +628,7 @@ export function ExplainPopover({
             <p className="truncate text-xs font-semibold text-paper-ink">
               {activeRequest.title}
             </p>
-            {activeRequest.text && (
+            {showRequestText && (
               <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-paper-muted">
                 {activeRequest.text}
               </p>

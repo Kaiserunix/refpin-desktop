@@ -69,6 +69,7 @@ export function ReadingRuler({ enabled, containerRef }: ReadingRulerProps) {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
@@ -86,6 +87,8 @@ export function ReadingRuler({ enabled, containerRef }: ReadingRulerProps) {
         const current = yRef.current ?? initialTop;
         applyY(current + (e.key === 'ArrowDown' ? step : -step));
       } else if (e.key === 'Escape') {
+        if (rootRef.current?.closest('[data-workspace-stage]')) return;
+        e.preventDefault();
         usePreferencesStore.getState().setReadingRulerEnabled(false);
       }
     };

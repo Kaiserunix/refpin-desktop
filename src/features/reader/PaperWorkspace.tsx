@@ -379,6 +379,7 @@ export function PaperWorkspace({
   const layoutParserConfig = usePreferencesStore((s) => s.layoutParserConfig);
 
   const workspaceStage = useLayoutStore((s) => s.workspaceStage);
+  const drawerOpen = useLayoutStore((s) => s.drawerOpen);
   const termSheetOpen = useLayoutStore((s) => s.termSheetOpen);
   const bilingualWidth = useLayoutStore((s) => s.bilingualWidth);
   const snipMode = useLayoutStore((s) => s.snipMode);
@@ -450,7 +451,8 @@ export function PaperWorkspace({
     if (el) el.inert = !termSheetOpen;
   }, [termSheetOpen]);
 
-  // Auto-fit PDF width when entering Split stage if the current page width exceeds the split pane
+  // Auto-fit PDF width when entering Split stage if the current page width exceeds the split pane,
+  // preserving the reader's vertical scroll anchor on the current page.
   useEffect(() => {
     const prevStage = prevWorkspaceStageRef.current;
     prevWorkspaceStageRef.current = workspaceStage;
@@ -459,7 +461,14 @@ export function PaperWorkspace({
 
     let cancelled = false;
     let rafId = 0;
+    let anchorRafId = 0;
     let timerId = 0;
+    let pendingAnchor: {
+      page: number;
+      prevScrollTop: number;
+      prevScale: number;
+      relInPage: number | null;
+    } | null = null;
 
     const applyFitIfOverflowing = () => {
       if (cancelled) return;
@@ -470,7 +479,75 @@ export function PaperWorkspace({
       const fit = viewerRef.current?.getFitWidthScale();
       if (typeof fit !== 'number' || !Number.isFinite(fit)) return;
       if (fit < currentTab.scale - 0.01) {
-        useTabsStore.getState().setTabViewport(tab.id, { scale: fit });
+        const scrollEl = viewerRef.current?.getContainerElement?.() ?? null;
+        if (!pendingAnchor) {
+          const anchorPage = currentTab.currentPage;
+          const prevScrollTop = scrollEl
+            ? scrollEl.scrollTop
+            : (viewerRef.current?.getScrollTop() ?? latestScrollTopRef.current);
+          let relInPage: number | null = null;
+          if (scrollEl && prevScrollTop > 1) {
+            const pageEl = scrollEl.querySelector<HTMLElement>(`[data-page="${anchorPage}"]`);
+            if (pageEl && pageEl.offsetHeight > 0) {
+              const cRect = scrollEl.getBoundingClientRect();
+              const pRect = pageEl.getBoundingClientRect();
+              const pageTop = pRect.top - cRect.top + scrollEl.scrollTop;
+              relInPage = (scrollEl.scrollTop - pageTop) / pageEl.offsetHeight;
+            }
+          }
+          pendingAnchor = {
+            page: anchorPage,
+            prevScrollTop,
+            prevScale: currentTab.scale,
+            relInPage,
+          };
+        }
+
+        const anchor = pendingAnchor;
+        const ratio = anchor.prevScale > 0 ? fit / anchor.prevScale : 1;
+        const scaledScrollTop =
+          anchor.prevScrollTop <= 1 ? 0 : Math.max(0, Math.round(anchor.prevScrollTop * ratio));
+
+        useTabsStore.getState().setTabViewport(tab.id, {
+          scale: fit,
+          scrollTop: scaledScrollTop,
+        });
+
+        window.cancelAnimationFrame(anchorRafId);
+        anchorRafId = window.requestAnimationFrame(() => {
+          if (cancelled) return;
+          const captured = pendingAnchor;
+          pendingAnchor = null;
+          if (!captured) return;
+
+          const el = viewerRef.current?.getContainerElement?.() ?? null;
+          if (el) {
+            if (captured.prevScrollTop <= 1) {
+              el.scrollTop = 0;
+              latestScrollTopRef.current = 0;
+              return;
+            }
+            const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+            let nextTop = scaledScrollTop;
+            const pageEl = el.querySelector<HTMLElement>(`[data-page="${captured.page}"]`);
+            if (pageEl && pageEl.offsetHeight > 0 && captured.relInPage !== null) {
+              const cRect = el.getBoundingClientRect();
+              const pRect = pageEl.getBoundingClientRect();
+              const pageTop = pRect.top - cRect.top + el.scrollTop;
+              nextTop = Math.round(pageTop + captured.relInPage * pageEl.offsetHeight);
+            }
+            const clampedTop = Math.max(0, Math.min(maxScroll, nextTop));
+            el.scrollTop = clampedTop;
+            latestScrollTopRef.current = clampedTop;
+            useTabsStore.getState().setTabViewport(tab.id, {
+              currentPage: captured.page,
+              scrollTop: clampedTop,
+            });
+          } else if (captured.prevScrollTop > 1) {
+            latestScrollTopRef.current = scaledScrollTop;
+            viewerRef.current?.scrollToPosition(captured.page, scaledScrollTop);
+          }
+        });
       }
     };
 
@@ -495,10 +572,41 @@ export function PaperWorkspace({
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(anchorRafId);
       window.clearTimeout(timerId);
       paperEl?.removeEventListener('transitionend', onTransitionEnd);
     };
   }, [workspaceStage, tab.id, tab.pdfDoc, translateMode]);
+
+  const isNarrowPaperPane = useCallback(() => {
+    const width =
+      paperPaneRef.current?.getBoundingClientRect().width ||
+      mainRef.current?.clientWidth ||
+      0;
+    return width > 0 && width < 600;
+  }, []);
+
+  const openSearchWithExclusion = useCallback(() => {
+    if (isNarrowPaperPane() && useLayoutStore.getState().drawerOpen) {
+      useLayoutStore.getState().setDrawerOpen(false);
+    }
+    setSearchOpen(true);
+  }, [isNarrowPaperPane]);
+
+  const toggleSearchWithExclusion = useCallback(() => {
+    const next = !searchOpenRef.current;
+    if (next && isNarrowPaperPane() && useLayoutStore.getState().drawerOpen) {
+      useLayoutStore.getState().setDrawerOpen(false);
+    }
+    setSearchOpen(next);
+  }, [isNarrowPaperPane]);
+
+  // On narrow Split/paper panes (< 600px), close floating Ctrl+F search when opening floating PaperIndexDrawer
+  useEffect(() => {
+    if (drawerOpen && searchOpenRef.current && isNarrowPaperPane()) {
+      setSearchOpen(false);
+    }
+  }, [drawerOpen, isNarrowPaperPane]);
 
   // Only show Pure-Read right-margin ghost when available right gutter >= 230px
   useEffect(() => {
@@ -551,7 +659,7 @@ export function PaperWorkspace({
         restoreNonSplitTranslateMode();
       }
       const layout = useLayoutStore.getState();
-      if (nextStage === 'split' && layout.canvasScope === 'cross') {
+      if (nextStage !== 'full' && layout.canvasScope === 'cross') {
         layout.setCanvasScope('paper');
         layout.setReturnToCompare(false);
       }
@@ -1017,7 +1125,7 @@ export function PaperWorkspace({
           if (useLayoutStore.getState().workspaceStage === 'full') {
             useOverlayStore.getState().setPaletteOpen(true);
           } else {
-            setSearchOpen((v) => !v);
+            toggleSearchWithExclusion();
           }
           return;
         }
@@ -1037,6 +1145,7 @@ export function PaperWorkspace({
           return;
         }
         if (hasFallbackPopoverOpen()) {
+          e.preventDefault();
           return;
         }
 
@@ -1080,11 +1189,21 @@ export function PaperWorkspace({
           return;
         }
 
-        // 4. snipMode -> 5. searchOpen -> 6. drawerOpen -> 7. termSheetOpen
+        // 4. snipMode -> 5. readingRuler -> 6. searchOpen -> 7. drawerOpen -> 8. termSheetOpen
         const layout = useLayoutStore.getState();
         if (layout.snipMode) {
           e.preventDefault();
           layout.setSnipMode(false);
+          return;
+        }
+        const prefs = usePreferencesStore.getState();
+        if (
+          prefs.readingRulerEnabled &&
+          prefs.translateViewMode !== 'reader' &&
+          layout.workspaceStage !== 'full'
+        ) {
+          e.preventDefault();
+          prefs.setReadingRulerEnabled(false);
           return;
         }
         if (searchOpenRef.current) {
@@ -1127,14 +1246,27 @@ export function PaperWorkspace({
         return;
       }
 
+      const blurTopBarButton = () => {
+        const activeEl = document.activeElement;
+        if (
+          activeEl instanceof HTMLElement &&
+          activeEl.tagName === 'BUTTON' &&
+          activeEl.closest('[data-paper-whisper-header="true"]')
+        ) {
+          activeEl.blur();
+        }
+      };
+
       const noMod = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
       const lower = e.key.toLowerCase();
       if (noMod && e.key === '[') {
         e.preventDefault();
+        blurTopBarButton();
         const curStage = useLayoutStore.getState().workspaceStage;
         handleChangeWorkspaceStage(curStage === 'full' ? 'split' : 'pure');
       } else if (noMod && e.key === ']') {
         e.preventDefault();
+        blurTopBarButton();
         const curStage = useLayoutStore.getState().workspaceStage;
         handleChangeWorkspaceStage(curStage === 'pure' ? 'split' : 'full');
       } else if (noMod && lower === 't') {
@@ -1162,7 +1294,13 @@ export function PaperWorkspace({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tab.id, navigateHistoryPos, handleChangeWorkspaceStage, handleChangeTranslateMode]);
+  }, [
+    tab.id,
+    navigateHistoryPos,
+    handleChangeWorkspaceStage,
+    handleChangeTranslateMode,
+    toggleSearchWithExclusion,
+  ]);
 
   const assetsList = useMemo(
     () =>
@@ -1646,7 +1784,7 @@ export function PaperWorkspace({
           if (useLayoutStore.getState().workspaceStage === 'full') {
             handleChangeWorkspaceStage('split');
           }
-          setSearchOpen(true);
+          openSearchWithExclusion();
           break;
         case 'open-command-palette':
           setPaletteOpen(true);
@@ -1669,6 +1807,7 @@ export function PaperWorkspace({
     handleExportZip,
     handleExportMarkdown,
     handleChangeWorkspaceStage,
+    openSearchWithExclusion,
     setPaletteOpen,
     setBackupOpen,
     setShortcutsOpen,
@@ -2087,7 +2226,7 @@ export function PaperWorkspace({
               }
             }}
             onChangeTranslateMode={handleChangeTranslateMode}
-            onToggleSearch={() => setSearchOpen((v) => !v)}
+            onToggleSearch={toggleSearchWithExclusion}
             onOpenCommandPalette={() => setPaletteOpen(true)}
             onOpenTranslateSettings={() => setTranslateSettingsOpen(true)}
             onOpenBackup={() => setBackupOpen(true)}
@@ -2296,7 +2435,7 @@ export function PaperWorkspace({
           data-workspace-splitter="true"
           onPointerDown={handleSplitterPointerDown}
           onKeyDown={handleSplitterKeyDown}
-          className="relative w-px shrink-0 cursor-col-resize bg-[var(--hairline)] transition-colors after:absolute after:inset-y-0 after:-inset-x-1 after:content-[''] hover:bg-[var(--amber-line)] focus-visible:bg-[var(--amber-line)] focus-visible:outline-none"
+          className="relative z-10 w-px shrink-0 cursor-col-resize bg-[var(--hairline)] transition-colors after:absolute after:inset-y-0 after:-inset-x-1 after:content-[''] hover:bg-[var(--amber-line)] focus-visible:bg-[var(--amber-line)] focus-visible:outline-none"
         />
       )}
 

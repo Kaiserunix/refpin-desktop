@@ -383,7 +383,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     >
       <form onSubmit={handleSave} className="flex max-h-[85vh] flex-col text-xs text-paper-ink">
         {/* Pinned Header + Unified 3-Section Settings Tabs */}
-        <div className="shrink-0 px-5 pt-5">
+        <div className="shrink-0 px-5 pt-4">
           {/* Header aligned with RefPin Logo D optical design language */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -406,7 +406,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           <div
             role="tablist"
             aria-label={t('settings.dialogTitle')}
-            className="mt-3 flex items-center gap-1 border-b border-[color:var(--hairline)]"
+            className="mt-2.5 flex items-center gap-1 border-b border-[color:var(--hairline)]"
           >
             {(
               [
@@ -460,7 +460,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         </div>
 
         {/* Scrollable Middle Tab Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-3">
 
         <div
           role="tabpanel"
@@ -506,10 +506,10 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           aria-labelledby={tabTranslationId}
           hidden={sectionTab !== 'translation'}
         >
-        <p className="mt-3 leading-relaxed text-paper-muted">{t('translate.sqliteHint')}</p>
+        <p className="mt-2.5 leading-relaxed text-paper-muted">{t('translate.sqliteHint')}</p>
 
         {/* Provider Mode Tabs */}
-        <div className="mt-4">
+        <div className="mt-3">
           <span className="text-[11px] font-medium text-paper-muted">
             {t('translate.providerMode')}
           </span>
@@ -546,7 +546,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   aria-selected={selected}
                   onClick={() => switchProviderKind(kind)}
                   className={clsx(
-                    'inline-flex min-h-[34px] items-center justify-center gap-1.5 whitespace-normal rounded-lg px-2 py-1.5 text-center text-[11px] font-medium leading-tight transition-colors',
+                    'inline-flex min-h-[32px] items-center justify-center gap-1.5 whitespace-normal rounded-lg px-2 py-1 text-center text-[11px] font-medium leading-tight transition-colors',
                     selected
                       ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-[color:var(--hairline-strong)]'
                       : 'text-paper-muted hover:text-paper-ink',
@@ -572,7 +572,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
 
         {/* Mode 1: OpenAI-Compatible API */}
         {draft.providerKind === 'openai_compat' && (
-          <div className="mt-4 space-y-3">
+          <div className="mt-3 space-y-2.5">
             <div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] text-paper-muted">{t('translate.presets')}</span>
@@ -625,7 +625,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   {t('translate.custom')}
                 </button>
               </div>
-              <p className="mt-2 border-l-2 border-paper-gold py-0.5 pl-2.5 text-[11px] leading-relaxed text-paper-muted">
+              <p className="mt-1.5 border-l-2 border-paper-gold py-0.5 pl-2.5 text-[11px] leading-relaxed text-paper-muted">
                 {t('translate.siliconflowFreeHint')}
               </p>
             </div>
@@ -700,7 +700,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
 
         {/* Mode 2: Local Ollama */}
         {draft.providerKind === 'ollama' && (
-          <div className="mt-4 space-y-3">
+          <div className="mt-3 space-y-2.5">
             <div className="rounded-xl border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-paper-ink">
@@ -791,13 +791,13 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
 
         {/* Mode 3: Built-in Offline Layout Preview (deterministic_eval) */}
         {draft.providerKind === 'deterministic_eval' && (
-          <div className="mt-4 rounded-xl border border-[color:var(--amber-line)] bg-[var(--amber-soft)] p-3.5">
+          <div className="mt-3 rounded-xl border border-[color:var(--amber-line)] bg-[var(--amber-soft)] p-3">
             <p className="leading-relaxed text-paper-ink">{t('translate.evalPreviewHint')}</p>
           </div>
         )}
 
         {/* Shared Controls: Target Language, Concurrency, Glossary Prompt Anchor */}
-        <div className="mt-4 grid grid-cols-2 gap-3 border-t border-[color:var(--hairline)] pt-4">
+        <div className="mt-3 grid grid-cols-2 gap-3 border-t border-[color:var(--hairline)] pt-3">
           <div>
             <span className="text-[11px] font-medium text-paper-muted">{t('translate.target')}</span>
             <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-0.5">
@@ -839,7 +839,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           </label>
         </div>
 
-        <label className="mt-3.5 flex cursor-pointer items-center gap-2 text-paper-ink">
+        <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-paper-ink">
           <input
             type="checkbox"
             checked={draft.useGlossaryPrompt}
@@ -849,8 +849,8 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           <span>{t('translate.useGlossaryPrompt')}</span>
         </label>
 
-        {/* Term Annotations (Choice 1.1: smart / underline / all / off) */}
-        <div className="mt-4 border-t border-[color:var(--hairline)] pt-4">
+        {/* Term Annotations (smart / underline / all / off) */}
+        <div className="mt-3 border-t border-[color:var(--hairline)] pt-3">
           <span className="text-[11px] font-medium text-paper-muted">
             {t('translate.rubyModeLabel')}
           </span>
@@ -860,7 +860,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           <div
             role="group"
             aria-label={t('translate.rubyModeLabel')}
-            className="mt-2 grid grid-cols-2 gap-1 rounded-xl border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-1"
+            className="mt-1.5 grid grid-cols-2 gap-1 rounded-xl border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-1"
           >
             {(
               [
@@ -894,21 +894,12 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           {/* Live Visual Preview Specimen */}
           <div
             data-ruby-specimen={currentRubyMode}
-            className="mt-2.5 rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-3 py-2.5"
+            className="mt-2 rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-3 py-2"
           >
-            <div className="flex items-center justify-between gap-2 text-[10px] text-paper-muted">
+            <div className="text-[10px] text-paper-muted">
               <span>{locale === 'zh-CN' ? '排版实时预览' : 'Live Typography Preview'}</span>
-              <span className="font-mono text-[10px] text-paper-goldtext">
-                {currentRubyMode === 'smart'
-                  ? '1.1 · ruby + dotted'
-                  : currentRubyMode === 'underline'
-                    ? 'dotted · 0 <rt>'
-                    : currentRubyMode === 'all'
-                      ? 'all <ruby>'
-                      : 'plain'}
-              </span>
             </div>
-            <p className="mt-1.5 font-serif text-[13px] leading-[1.95] text-paper-ink">
+            <p className="mt-1 font-serif text-[13px] leading-[1.85] text-paper-ink">
               每个{' '}
               {shortSpecimenStyle === 'ruby' ? (
                 <ruby className="overlay-ruby-term" title="词元 · token">
@@ -954,7 +945,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         </div>
 
         {/* Translation Utilities: Connection Test & Cache Maintenance */}
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[color:var(--hairline)] pt-3.5">
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[color:var(--hairline)] pt-3">
           <button
             type="button"
             disabled={testing}
@@ -1014,7 +1005,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         </div>
 
         {/* Pinned Right-Aligned Footer Actions */}
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[color:var(--hairline)] px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[color:var(--hairline)] px-5 py-3">
           <button
             type="button"
             onClick={onClose}
@@ -1024,7 +1015,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           </button>
           <button
             type="submit"
-            className="whitespace-nowrap rounded-lg bg-amber-700 px-3.5 py-1.5 font-medium text-[#fffaf2] transition-colors hover:bg-amber-800"
+            className="whitespace-nowrap rounded-lg border border-transparent bg-amber-700 px-3.5 py-1.5 font-medium text-[#fffaf2] transition-colors hover:bg-amber-800"
           >
             {t('settings.save')}
           </button>

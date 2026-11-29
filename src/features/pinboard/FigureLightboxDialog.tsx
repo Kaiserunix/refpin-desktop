@@ -10,9 +10,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { LightboxPayload } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
-import { useOverlayStore } from '../../state/overlayStore';
+import { useOverlayStore, type LightboxPayload } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { ModalDialog } from '../../ui/ModalDialog';
 
@@ -24,6 +23,19 @@ export interface FigureLightboxDialogProps {
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3.5;
 const ZOOM_STEP = 0.25;
+
+const NON_FIGURE_TITLE_RE =
+  /^(?:tab(?:le|\.)?|表|eq(?:uation|\.)?|式|公式|sec(?:tion|\.)?|§|第\s*[\dIVX]+\s*节|alg(?:orithm|\.)?|算法|thm\.?|theorem|lem\.?|lemma|prop(?:osition|\.)?|def(?:inition|\.)?|cor(?:ollary|\.)?|定理|引理|命题|定义|推论)\b/i;
+
+function isFigureLightboxItem(item: LightboxPayload): boolean {
+  if (item.kind !== undefined) {
+    return item.kind === 'figure';
+  }
+  const title = item.title?.trim() ?? '';
+  if (!title) return false;
+  if (NON_FIGURE_TITLE_RE.test(title)) return false;
+  return /^(?:fig(?:ure|\.)?|图|chart|diagram|plot|photo|image)/i.test(title);
+}
 
 function clampZoom(value: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
@@ -230,6 +242,8 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
   };
 
   const zoomPercent = Math.round(zoom * 100);
+  const isFigure = activeItem ? isFigureLightboxItem(activeItem) : false;
+  const useFigureMatte = keepFigureColor && isFigure;
   const canCopyImage =
     typeof navigator !== 'undefined' &&
     Boolean(navigator.clipboard?.write) &&
@@ -263,7 +277,7 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
               </span>
             )}
 
-            {theme !== 'light' && (
+            {theme !== 'light' && isFigure && (
               <button
                 type="button"
                 onClick={() => setKeepFigureColor(!keepFigureColor)}
@@ -369,15 +383,28 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
                 !dragging && 'transition-transform duration-100 ease-out',
               )}
             >
-              <img
-                src={activeItem.imageUrl}
-                alt={activeItem.title || t('lightbox.title')}
-                draggable={false}
+              <div
+                data-figure-matte={useFigureMatte ? 'true' : 'false'}
                 className={clsx(
-                  'max-h-[calc(90vh-160px)] max-w-[calc(92vw-64px)] rounded-lg border border-[color:var(--hairline)] object-contain shadow-[var(--paper-shadow)]',
-                  keepFigureColor ? 'bg-white' : 'pdf-image bg-paper-card',
+                  'overflow-hidden rounded-lg border border-[color:var(--hairline)] p-1.5 shadow-[var(--paper-shadow)]',
+                  useFigureMatte
+                    ? theme === 'dark'
+                      ? 'bg-[#e8e3da]'
+                      : 'bg-[#fbfaf7]'
+                    : 'bg-paper-bg',
                 )}
-              />
+              >
+                <img
+                  src={activeItem.imageUrl}
+                  alt={activeItem.title || t('lightbox.title')}
+                  draggable={false}
+                  style={useFigureMatte ? { filter: 'var(--fig-filter)' } : undefined}
+                  className={clsx(
+                    'block max-h-[calc(90vh-172px)] max-w-[calc(92vw-76px)] rounded object-contain',
+                    !useFigureMatte && 'pdf-image',
+                  )}
+                />
+              </div>
             </div>
           </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import {
   ChevronRight,
@@ -122,8 +122,10 @@ export function PaperIndexDrawer({
   const setOpen = useLayoutStore((s) => s.setDrawerOpen);
   const drawerSection = useLayoutStore((s) => s.drawerSection);
   const setDrawerSection = useLayoutStore((s) => s.setDrawerSection);
+  const theme = usePreferencesStore((s) => s.theme);
   const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
   const setLightboxItem = useOverlayStore((s) => s.setLightboxItem);
+  const tabListRef = useRef<HTMLDivElement>(null);
 
   const resolvedTabId = useTabsStore((s) => tabId ?? s.activeTabId);
   const storeHighlights = useTabsStore((s) => {
@@ -139,6 +141,17 @@ export function PaperIndexDrawer({
   useEffect(() => {
     setTab(drawerSection);
   }, [drawerSection]);
+
+  // Keep active tab scrolled into view when EN tab strip overflows horizontally
+  useEffect(() => {
+    if (!open) return;
+    const activeEl = tabListRef.current?.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    );
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [open, tab]);
 
   const resolvedHighlights = highlights ?? storeHighlights;
   const sortedHighlights = useMemo(
@@ -231,6 +244,7 @@ export function PaperIndexDrawer({
       title: asset.label,
       subtitle: asset.caption || undefined,
       pageNumber: asset.pageNumber,
+      kind: asset.kind,
     });
   };
 
@@ -311,9 +325,10 @@ export function PaperIndexDrawer({
 
       {/* Quiet borderless tab strip with 1.5px amber underline on active tab */}
       <div
+        ref={tabListRef}
         role="tablist"
         aria-label={t('assets.title')}
-        className="flex shrink-0 items-center gap-1 border-b border-[color:var(--hairline)] px-2.5"
+        className="quiet-tab-mask flex shrink-0 items-center gap-0.5 border-b border-[color:var(--hairline)] px-2.5 pr-5"
       >
         {tabs.map((item) => {
           const active = tab === item.key;
@@ -325,13 +340,13 @@ export function PaperIndexDrawer({
               aria-selected={active}
               onClick={() => handleSelectTab(item.key)}
               className={clsx(
-                'relative flex min-w-0 flex-1 items-center justify-center gap-1 px-1 py-2 text-[11.5px] transition-colors',
+                'relative flex shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 py-2 text-[11.5px] transition-colors',
                 active
                   ? 'font-medium text-paper-ink'
                   : 'text-paper-muted hover:text-paper-ink',
               )}
             >
-              <span className="truncate">{item.label}</span>
+              <span>{item.label}</span>
               {item.count > 0 && (
                 <span className="font-mono text-[10px] text-paper-muted">{item.count}</span>
               )}
@@ -428,6 +443,7 @@ export function PaperIndexDrawer({
             ) : (
               filteredAssets.map((asset) => {
                 const pinned = pinnedIds.includes(asset.key);
+                const useFigureMatte = keepFigureColor && asset.kind === 'figure';
                 return (
                   <div
                     key={asset.key}
@@ -436,20 +452,26 @@ export function PaperIndexDrawer({
                     {asset.imageUrl && (
                       <button
                         type="button"
+                        data-figure-matte={useFigureMatte ? 'true' : 'false'}
                         onClick={() => handleOpenFullscreen(asset)}
                         title={t('lightbox.open')}
                         aria-label={t('asset.enlarge', { name: asset.label })}
                         className={clsx(
                           'relative h-11 w-14 shrink-0 overflow-hidden rounded-md border border-[color:var(--hairline)]',
-                          keepFigureColor ? 'bg-white' : 'bg-[var(--hover-wash)]',
+                          useFigureMatte
+                            ? theme === 'dark'
+                              ? 'bg-[#e8e3da]'
+                              : 'bg-[#fbfaf7]'
+                            : 'bg-paper-bg',
                         )}
                       >
                         <img
                           src={asset.imageUrl}
                           alt={asset.label}
+                          style={useFigureMatte ? { filter: 'var(--fig-filter)' } : undefined}
                           className={clsx(
                             'h-full w-full object-cover',
-                            !keepFigureColor && 'pdf-image',
+                            !useFigureMatte && 'pdf-image',
                           )}
                         />
                         <span

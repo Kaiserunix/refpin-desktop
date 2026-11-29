@@ -1556,7 +1556,7 @@ export function TermInspectorPane({
                 data-term-lock-toggle="true"
                 onClick={() => setLockEditorOpen((prev) => !prev)}
                 className={clsx(
-                  'inline-flex max-w-[55%] shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors',
+                  'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors',
                   lockEditorOpen
                     ? 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink'
                     : existingLockedTerm
@@ -1564,11 +1564,13 @@ export function TermInspectorPane({
                       : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                 )}
               >
-                <span className="truncate">
+                <span>
                   {lockEditorOpen
                     ? t('common.cancel')
                     : existingLockedTerm
-                      ? existingLockedTerm.translation
+                      ? locale === 'en'
+                        ? t('common.edit')
+                        : '修改'
                       : t('terms.lockSave')}
                 </span>
               </button>
@@ -1747,19 +1749,19 @@ export function TermInspectorPane({
         className="space-y-2.5 border-t border-[color:var(--hairline)] pt-4"
       >
         <div className="flex items-center justify-between gap-2">
-          <h4 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
-            <Sparkles className="h-3 w-3 text-paper-gold" />
-            <span>{t('terms.aiContextTitle')}</span>
+          <h4 className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
+            <Sparkles className="h-3 w-3 shrink-0 text-paper-gold" />
+            <span className="truncate">{t('terms.aiContextTitle')}</span>
           </h4>
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {aiCached && (
-              <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-paper-muted">
+              <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap font-mono text-[10px] text-paper-muted">
                 <Database className="h-2.5 w-2.5 text-paper-gold" />
                 {t('explain.cached')}
               </span>
             )}
             {aiConfigured && (profile.providerKind === 'deterministic_eval' || profile.model) && (
-              <span className="max-w-[136px] truncate font-mono text-[10px] text-paper-muted">
+              <span className="max-w-[104px] truncate font-mono text-[10px] text-paper-muted">
                 {profile.providerKind === 'deterministic_eval'
                   ? t('translate.providerEval')
                   : profile.model}
@@ -1924,20 +1926,22 @@ export function TermInspectorPane({
         data-term-layer="mentions"
         className="space-y-2 border-t border-[color:var(--hairline)] pt-4"
       >
-        <div className="flex items-center justify-between gap-1.5">
-          <h4 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
-            <MapPin className="h-3 w-3 text-paper-gold" />
-            <span>{t('terms.mentionsTitle', { count: mentions.length })}</span>
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
+            <MapPin className="h-3 w-3 shrink-0 text-paper-gold" />
+            <span className="truncate">{t('terms.mentionsTitle', { count: mentions.length })}</span>
           </h4>
           {mentions.length > INITIAL_MENTIONS_LIMIT && (
             <button
               type="button"
               onClick={() => setMentionsExpanded((v) => !v)}
-              className="text-[10.5px] font-medium text-paper-goldtext hover:underline"
+              className="shrink-0 whitespace-nowrap text-[10.5px] font-medium text-paper-goldtext hover:underline"
             >
               {mentionsExpanded
                 ? t('backlinks.collapse')
-                : t('backlinks.more', { count: remainingMentions })}
+                : locale === 'en'
+                  ? `Show remaining (${remainingMentions})`
+                  : t('backlinks.more', { count: remainingMentions })}
             </button>
           )}
         </div>

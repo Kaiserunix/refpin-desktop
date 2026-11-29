@@ -237,13 +237,21 @@ function extractAssetNumber(asset: PaperAsset): string {
 }
 
 function subsequenceScore(token: string, target: string): number {
+  const requireBoundaryOrAdjacent = target.length > 40;
   let ti = 0;
   let score = 0;
   let streak = 0;
+  let prevMatchIdx = -2;
   for (let i = 0; i < target.length && ti < token.length; i += 1) {
     if (target[i] === token[ti]) {
-      streak += 1;
       const boundary = i === 0 || /[\s\-_.:/([（]/.test(target[i - 1]);
+      const adjacent = i === prevMatchIdx + 1;
+      if (requireBoundaryOrAdjacent && !boundary && !adjacent) {
+        streak = 0;
+        continue;
+      }
+      streak += 1;
+      prevMatchIdx = i;
       score += 8 + streak * 4 + (boundary ? 12 : 0);
       ti += 1;
     } else {
@@ -259,7 +267,6 @@ function fuzzyMatchScore(rawQuery: string, primary: string, secondary = ''): num
 
   const p = primary.toLowerCase();
   const s = secondary.toLowerCase();
-  const combined = s ? `${p} ${s}` : p;
 
   if (p === q) return 520;
   if (p.startsWith(q)) return 420;
@@ -283,7 +290,7 @@ function fuzzyMatchScore(rawQuery: string, primary: string, secondary = ''): num
       total += sIdx === 0 ? 190 : 150;
       continue;
     }
-    const sub = subsequenceScore(token, combined);
+    const sub = subsequenceScore(token, p);
     if (sub <= 0) return 0;
     total += sub;
   }
@@ -514,7 +521,7 @@ export function CommandPaletteDialog({
         title: action.label,
         shortcut: action.shortcut,
         score,
-        icon: <Zap className="h-3.5 w-3.5 text-paper-gold" />,
+        icon: <Zap className="h-3.5 w-3.5 text-paper-muted" />,
         run: () => {
           onClose();
           action.run();
@@ -899,7 +906,7 @@ export function CommandPaletteDialog({
           id={listboxId}
           role="listbox"
           aria-label={t('palette.title')}
-          className="min-h-0 flex-1 overflow-y-auto p-2"
+          className="min-h-0 flex-1 overflow-y-auto p-2 pb-3 scroll-pb-3"
         >
           {grouped.flat.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center">
@@ -930,7 +937,7 @@ export function CommandPaletteDialog({
                           onMouseEnter={() => setActiveIndex(idx)}
                           onClick={() => item.run()}
                           className={clsx(
-                            'flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-colors',
+                            'flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors',
                             active
                               ? 'bg-[var(--amber-soft)] text-paper-ink'
                               : 'text-[var(--paper-ink-2)] hover:bg-[var(--hover-wash)] hover:text-paper-ink',

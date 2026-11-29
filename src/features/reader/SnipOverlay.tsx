@@ -41,7 +41,9 @@ export function SnipOverlay({
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
+        if (overlayRef.current?.closest('[data-workspace-stage]')) return;
         e.preventDefault();
         setDrag(null);
         onCancel();

@@ -1,6 +1,13 @@
 import { create } from 'zustand';
-import type { ExplainTargetRequest, LightboxPayload } from '../domain/desktop';
+import type {
+  ExplainTargetRequest,
+  LightboxPayload as BaseLightboxPayload,
+} from '../domain/desktop';
 import type { DisplayMessage } from '../i18n/types';
+
+export type LightboxPayload = BaseLightboxPayload & {
+  kind?: string;
+};
 
 export interface ToastItem {
   id: number;

@@ -503,6 +503,10 @@ export default function App() {
     if (layout.workspaceStage !== targetStage) {
       layout.setWorkspaceStage(targetStage);
     }
+    if (targetStage !== 'full' && layout.canvasScope === 'cross') {
+      layout.setCanvasScope('paper');
+      layout.setReturnToCompare(false);
+    }
     if (
       (targetStage === 'split' || targetStage === 'full') &&
       usePreferencesStore.getState().translateViewMode === 'split'
@@ -534,7 +538,7 @@ export default function App() {
         prefs.setTranslateViewMode('overlay');
       }
       const layout = useLayoutStore.getState();
-      if (stage === 'split' && layout.canvasScope === 'cross') {
+      if (stage !== 'full' && layout.canvasScope === 'cross') {
         layout.setCanvasScope('paper');
         layout.setReturnToCompare(false);
       }

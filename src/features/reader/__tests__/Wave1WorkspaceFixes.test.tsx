@@ -440,9 +440,10 @@ describe('Wave 1 Hydrogen Workspace, Translation, Settings & Popover Fixes', () 
     expect(termSpan).toBeTruthy();
     expect(termSpan?.className).not.toContain('truncate');
 
-    // Opening editor changes toggle label to 取消
+    // Locked toggle shows concise 修改 (never repeats truncated locked translation) and switches to 取消 when editing
     const toggleBtn = container.querySelector<HTMLButtonElement>('[data-term-lock-toggle="true"]')!;
-    expect(toggleBtn.textContent).toContain('缩放点积注意力');
+    expect(toggleBtn.textContent).toContain('修改');
+    expect(toggleBtn.textContent).not.toContain('缩放点积注意力');
     act(() => {
       toggleBtn.click();
     });
