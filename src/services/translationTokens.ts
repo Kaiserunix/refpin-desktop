@@ -114,12 +114,12 @@ const FUZZY_TOKEN_RE =
 const INLINE_MATH_PATTERNS: RegExp[] = [
   // Delimited LaTeX: $...$ (never spans currency amounts like "$16.7 billion ... $") or \(...\)
   /\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s*(?:million|billion|trillion|thousand|k|m|b|t|%|\/[A-Za-z]+)|\s+[A-Za-z]{2,}|\$))(?:[^$\n]{0,118}[^\s$])\$|\\\([^)\n]{1,120}\\\)/gi,
-  // Asymptotic complexity O(...), Θ(...), Ω(...)
-  /(?<![A-Za-z0-9_])[OΘΩ]\([^()\n]{1,64}(?:\([^()\n]{1,32}\)[^()\n]{0,32})?\)/g,
+  // Asymptotic complexity O(...), Θ(...), Ω(...) and named math/layer operators (LayerNorm(x + Sublayer(x)), Sublayer(x))
+  /(?<![A-Za-z0-9_])(?:[OΘΩ]|LayerNorm|BatchNorm|Sublayer|MultiHead|FFN)\([^()\n]{1,64}(?:\([^()\n]{1,32}\)[^()\n]{0,32})?\)/g,
   // LaTeX commands with optional scripts/groups
   /\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega|frac|sqrt|sum|prod|int|infty|partial|nabla|approx|leq|geq|neq|times|cdot|pm|to|rightarrow|leftarrow|in|subset|forall|exists|mathbb|mathcal|mathrm|mathbf|text|hat|bar|tilde|vec|norm)(?:\{[^}\n]{0,40}\}|[_^](?:\{[^}\n]{0,30}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·+\-*/])\s*[A-Za-z0-9\\α-ωΑ-Ω_{}^()./+-]+)*/g,
-  // Subscripted / superscripted variable or power expressions (including QK^T, d_k, d_v, d_{model}, d_model)
-  /(?<![A-Za-z0-9_])(?:[A-Z]{1,2}|[a-zα-ωΑ-Ωℝℤℕℂ]|10)(?:_\{[^}\n]{1,32}\}|_[A-Za-z0-9]+|\^\{[^}\n]{1,32}\}|\^[A-Za-z0-9+-]+)+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·÷/+\-*])\s*(?:[A-Za-zα-ωΑ-Ω0-9]+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*|\([^()\n]{1,32}\)))*/g,
+  // Subscripted / superscripted variable or power expressions (including QK^T, d_k, d_v, d_{model}, d_model; never swallow hyphenated English adjectives like d_model-dimensional)
+  /(?<![A-Za-z0-9_])(?:[A-Z]{1,2}|[a-zα-ωΑ-Ωℝℤℕℂ]|10)(?:_\{[^}\n]{1,32}\}|_[A-Za-z0-9]+|\^\{[^}\n]{1,32}\}|\^[A-Za-z0-9+-]+)+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·÷/+*]|-(?![a-z]{2,}\b))\s*(?:[A-Za-zα-ωΑ-Ω0-9]+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*|\([^()\n]{1,32}\)))*/g,
   // Expressions containing Greek math letters or mathematical Unicode operators (1/√d_k, √d_k, β₁ = 0.9)
   // Only attach numeric or single-variable mathematical prefixes (never preceding English prose words like "where ")
   /(?<![A-Za-z0-9_])(?:[0-9]+(?:\.[0-9]+)?(?:\s*[/·×*+-]\s*)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,16}\}|[A-Za-z0-9]+))?\s*(?=[∈∀∃≈≠≤≥±×÷·→←↔]))?[α-ωΑ-Ωℝℤℕℂ∈∀∃∑∏∫√∞≈≠≤≥±×÷·→←↔∂∇](?:[A-Za-z0-9α-ωΑ-Ωℝℤℕℂ₀-₉⁰-⁹¹²³⁺⁻_{}^()./×·÷±=<>≤≥≈≠∈∀∃∑∏∫√∞→←↔∂∇+-]|\s+(?=[=<>≤≥≈≠±×÷·∈→←↔+\-*/]|[0-9α-ωΑ-Ωℝℤℕℂ√])|\s*(?<=[=<>≤≥≈≠±×÷·∈→←↔+\-*/])\s*){0,48}/g,

@@ -148,7 +148,9 @@ export function normalizeShowcaseSkeleton(text: string): string {
     .replace(/\bd\s*_?\s*\{?\s*k\s*\}?\b/gi, ' dk ')
     .replace(/\bd\s*_?\s*\{?\s*v\s*\}?\b/gi, ' dv ')
     .replace(/\bq\s*_?\s*i\s*k\s*_?\s*i\b/gi, ' qiki ')
-    .replace(/∑\s*_?\{?i=1\}?\s*\^?\{?d_?k\}?/gi, ' ');
+    .replace(/∑\s*_?\{?i=1\}?\s*\^?\{?d_?k\}?/gi, ' ')
+    // Collapse general single-letter math subscript underscores (N_sig ≈ Nsig, E_PE ≈ EPE, R_saddle ≈ Rsaddle)
+    .replace(/\b([A-Za-zα-ωΑ-Ω])_\{?([A-Za-z0-9]+)\}?\b/g, '$1$2');
 
   // Strip fused footnote trailing digits on 3+ letter words ("gradients4" -> "gradients", "GPU5" -> "gpu")
   out = out.replace(/\b([A-Za-z]{3,})(\d{1,2})\b/g, (_m, word: string, digits: string) =>
@@ -1196,6 +1198,16 @@ const ATTENTION_ENTRIES: readonly ShowcaseTranslationEntry[] = [
       'our model, we share the same weight matrix between the two embedding layers and the pre-softmax linear transformation, similar to [30]. In the embedding layers, we multiply those weights by √d_{model}.',
     ],
     zh: '在本模型中，我们在两个嵌入层与归一化指数前的线性变换层之间共享同一权重矩阵（与 [30] 类似），并在嵌入层中将这些权重乘以 √d_model。',
+  },
+  {
+    id: 'att-p5-15-merged',
+    paper: 'attention',
+    page: 5,
+    en: 'Similarly to other sequence transduction models, we use learned embeddings to convert the input tokens and output tokens to vectors of dimension d_model. We also use the usual learned linear transformation and softmax function to convert the decoder output to predicted next-token probabilities. In our model, we share the same weight matrix between the two embedding layers and the pre-softmax linear transformation, similar to [30]. In the embedding layers, we multiply those weights by √d_model.',
+    enVariants: [
+      'Similarly to other sequence transduction models, we use learned embeddings to convert the input tokens and output tokens to vectors of dimension d_{model}. We also use the usual learned linear transformation and softmax function to convert the decoder output to predicted next-token probabilities. In our model, we share the same weight matrix between the two embedding layers and the pre-softmax linear transformation, similar to [30]. In the embedding layers, we multiply those weights by √d_{model}.',
+    ],
+    zh: '与其他序列转导模型类似，我们利用可学习的嵌入层将输入词元与输出词元映射为 d_model 维向量，并采用常规的可学习线性变换与归一化指数函数将解码器输出转化为下一词元的预测概率。在本模型中，我们在两个嵌入层与归一化指数前的线性变换层之间共享同一权重矩阵 [30]，并在嵌入层中将这些权重乘以 √d_model。',
   },
 
   // --- Page 6 (11 blocks) ---
@@ -2499,6 +2511,10 @@ const TOPOLOGICAL_PK_ENTRIES: readonly ShowcaseTranslationEntry[] = [
     paper: 'topological-pk',
     page: 7,
     en: 'Nsig ≡ β1 , Pers_Ratio ≡ Pratio , Entropy_PE ≡ EPE , Integral_PI ≡ Πint , Dev ≡ Ddev , Pers_main ≡ Pmain , and Decouple ≡ Rsaddle; NH , NPTP, ΛNL, and Δt carry over unchanged.',
+    enVariants: [
+      'N_sig ≡ β_1 , Pers_Ratio ≡ Pratio, Entropy_PE ≡ E_PE, Integral_PI ≡ Π_int, Dev ≡ D_dev, Pers_main ≡ Pmain, and Decouple ≡ R_saddle; N_H , N_PTP, Λ_NL, and Δt carry over unchanged.',
+      '≡ , Pers_Ratio ≡ Pratio, Entropy_PE ≡ , Integral_PI ≡ , Dev ≡ , Pers_main ≡ Pmain, and Decouple ≡ ; , , , and carry over unchanged.',
+    ],
     zh: 'N_sig ≡ β₁、Pers_Ratio ≡ P_ratio、Entropy_PE ≡ E_PE、Integral_PI ≡ Π_int、Dev ≡ D_dev、Pers_main ≡ P_main、Decouple ≡ R_saddle；而 N_H、N_PTP、Λ_NL 与 Δt 保持原符号不变。',
   },
   {

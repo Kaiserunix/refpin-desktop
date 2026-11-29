@@ -1,8 +1,10 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-28T21:15:13.968Z",
-  "gitCommit": "6247833",
-  "stressFactor": 1.08,
+  "generatedAt": "2026-11-29T01:21:19.046Z",
+  "gitCommit": "424b255",
+  "stressFactor": 1.25,
+  "rubyMode": "smart",
+  "rubyAnnotatorActive": true,
   "engineDeterministicEvalActive": true,
   "staticThemeAudit": {
     "hasCalibratedSurfaceVar": true,
@@ -14,22 +16,35 @@
     "mean": {
       "M1": 100,
       "M2": 97.74,
-      "M3": 97.47,
-      "M4": 97.41,
-      "M5": 99.63,
-      "M6": 100,
-      "S_total": 98.74
+      "M3": 95.82,
+      "M4": 97.4,
+      "M5": 99.75,
+      "M6": 99.18,
+      "M7": 98.9,
+      "S_total": 98.44
     },
-    "minPaperScore": 97.77,
+    "minPaperScore": 97.51,
     "minPaperId": "resnet",
     "maxChartPixelMaePct": 0.02,
+    "maxEnglishResidueRatePct": 0.24,
+    "totalFunctionWordResidue": 0,
+    "totalShowcaseFunctionWordResidue": 0,
+    "totalGibberishRepetitions": 0,
+    "totalTruncatedBlocks": 0,
+    "totalFusedFootnotes": 0,
+    "totalRubyTermCount": 822,
+    "totalRubyTopClipCount": 0,
     "gates": {
       "meanScoreTarget": 95,
       "minPaperTarget": 92,
       "chartPixelMaeMaxPct": 0.1,
+      "englishResidueMaxPct": 1,
       "meanPassed": true,
       "minPaperPassed": true,
       "pixelMaePassed": true,
+      "domOverflowPassed": true,
+      "cleanlinessPassed": true,
+      "rubyPassed": true,
       "allPassed": true
     },
     "papers": [
@@ -38,15 +53,16 @@
         "title": "Attention Is All You Need",
         "domain": "NLP / Deep Learning",
         "pagesEvaluated": 15,
-        "totalBlocks": 111,
+        "totalBlocks": 109,
         "metrics": {
           "M1": 100,
           "M2": 97.81,
-          "M3": 98.2,
+          "M3": 99.08,
           "M4": 99.86,
-          "M5": 99.78,
-          "M6": 100,
-          "S_total": 99.25
+          "M5": 100,
+          "M6": 98.5,
+          "M7": 97.12,
+          "S_total": 99.03
         },
         "details": {
           "m1": {
@@ -65,12 +81,12 @@
             "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 98.2,
-            "m3Stress125": 98.2,
-            "collisionRateNormal": 1.8,
-            "collisionRateStress": 1.8,
-            "clipRateNormal": 0,
-            "clipRateStress": 0,
+            "m3Normal108": 99.08,
+            "m3Stress125": 99.08,
+            "collisionRateNormal": 0,
+            "collisionRateStress": 0,
+            "clipRateNormal": 0.92,
+            "clipRateStress": 0.92,
             "gutterCrossRate": 0
           },
           "m4": {
@@ -83,19 +99,54 @@
             "falseCaptionCount": 0
           },
           "m5": {
-            "citationTotal": 91,
+            "citationTotal": 89,
             "citationInlineRecall": 100,
             "citationDedupDrops": 0,
             "glossaryTotal": 10,
             "glossaryRecall": 100,
-            "mathRetention": 99.14
+            "mathRetention": 100
           },
           "m6": {
             "source": "cdp-proof",
             "chartPixelMaePct": 0,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 8.97
+            "minFontPx": 6.8,
+            "domOverflowCount": 0
+          },
+          "m7": {
+            "englishResidueWords": 8,
+            "englishResidueRatePct": 0.24,
+            "functionWordResidueCount": 0,
+            "showcaseFunctionWordResidueCount": 0,
+            "gibberishRepetitionCount": 0,
+            "truncatedBlockCount": 0,
+            "fusedFootnoteCount": 0,
+            "rubyTermCount": 200,
+            "showcaseRubyTermCount": 149,
+            "showcasePageCount": 8,
+            "rubyVisibleCount": 447,
+            "rubyTopClipCount": 0,
+            "rubyProofAudited": true,
+            "sampleEnglishResidues": [
+              "pos",
+              "transformer",
+              "Nal",
+              "Kalchbrenner",
+              "Stephan",
+              "Gouws"
+            ],
+            "sampleDefects": [],
+            "gates": {
+              "englishResiduePassed": true,
+              "functionWordPassed": true,
+              "gibberishPassed": true,
+              "truncationPassed": true,
+              "fusedFootnotePassed": true,
+              "rubyCoveragePassed": true,
+              "rubyTopClipPassed": true,
+              "allPassed": true
+            }
           }
         },
         "passed": true
@@ -109,11 +160,12 @@
         "metrics": {
           "M1": 100,
           "M2": 94.73,
-          "M3": 93.53,
+          "M3": 91.73,
           "M4": 98.68,
-          "M5": 99.92,
-          "M6": 100,
-          "S_total": 97.77
+          "M5": 99.42,
+          "M6": 99.15,
+          "M7": 99.28,
+          "S_total": 97.51
         },
         "details": {
           "m1": {
@@ -133,11 +185,11 @@
           },
           "m3": {
             "m3Normal108": 93.53,
-            "m3Stress125": 93.53,
+            "m3Stress125": 89.93,
             "collisionRateNormal": 2.88,
             "collisionRateStress": 2.88,
             "clipRateNormal": 3.6,
-            "clipRateStress": 3.6,
+            "clipRateStress": 7.19,
             "gutterCrossRate": 0
           },
           "m4": {
@@ -150,19 +202,51 @@
             "falseCaptionCount": 0
           },
           "m5": {
-            "citationTotal": 219,
+            "citationTotal": 214,
             "citationInlineRecall": 100,
             "citationDedupDrops": 0,
             "glossaryTotal": 16,
             "glossaryRecall": 100,
-            "mathRetention": 99.67
+            "mathRetention": 97.67
           },
           "m6": {
             "source": "cdp-proof",
             "chartPixelMaePct": 0.02,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 8.5
+            "minFontPx": 7.54,
+            "domOverflowCount": 0
+          },
+          "m7": {
+            "englishResidueWords": 3,
+            "englishResidueRatePct": 0.06,
+            "functionWordResidueCount": 0,
+            "showcaseFunctionWordResidueCount": 0,
+            "gibberishRepetitionCount": 0,
+            "truncatedBlockCount": 0,
+            "fusedFootnoteCount": 0,
+            "rubyTermCount": 146,
+            "showcaseRubyTermCount": 95,
+            "showcasePageCount": 6,
+            "rubyVisibleCount": 271,
+            "rubyTopClipCount": 0,
+            "rubyProofAudited": true,
+            "sampleEnglishResidues": [
+              "kahe",
+              "v-xiangz",
+              "v-shren"
+            ],
+            "sampleDefects": [],
+            "gates": {
+              "englishResiduePassed": true,
+              "functionWordPassed": true,
+              "gibberishPassed": true,
+              "truncationPassed": true,
+              "fusedFootnotePassed": true,
+              "rubyCoveragePassed": true,
+              "rubyTopClipPassed": true,
+              "allPassed": true
+            }
           }
         },
         "passed": true
@@ -176,11 +260,12 @@
         "metrics": {
           "M1": 100,
           "M2": 100,
-          "M3": 96.36,
-          "M4": 91.53,
-          "M5": 98.5,
-          "M6": 100,
-          "S_total": 98.03
+          "M3": 92.27,
+          "M4": 91.52,
+          "M5": 99.75,
+          "M6": 99.31,
+          "M7": 99.16,
+          "S_total": 97.56
         },
         "details": {
           "m1": {
@@ -200,15 +285,15 @@
           },
           "m3": {
             "m3Normal108": 96.36,
-            "m3Stress125": 96.36,
+            "m3Stress125": 88.18,
             "collisionRateNormal": 3.64,
             "collisionRateStress": 3.64,
             "clipRateNormal": 0,
-            "clipRateStress": 0,
+            "clipRateStress": 8.18,
             "gutterCrossRate": 0
           },
           "m4": {
-            "proseRecall": 85.88,
+            "proseRecall": 85.86,
             "proseGuardRecall": 100,
             "captionRecall": 100,
             "kendallTau": 1,
@@ -222,14 +307,46 @@
             "citationDedupDrops": 0,
             "glossaryTotal": 7,
             "glossaryRecall": 100,
-            "mathRetention": 94
+            "mathRetention": 99
           },
           "m6": {
             "source": "cdp-proof",
             "chartPixelMaePct": 0,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 8.5
+            "minFontPx": 7.72,
+            "domOverflowCount": 0
+          },
+          "m7": {
+            "englishResidueWords": 3,
+            "englishResidueRatePct": 0.07,
+            "functionWordResidueCount": 0,
+            "showcaseFunctionWordResidueCount": 0,
+            "gibberishRepetitionCount": 0,
+            "truncatedBlockCount": 0,
+            "fusedFootnoteCount": 0,
+            "rubyTermCount": 184,
+            "showcaseRubyTermCount": 103,
+            "showcasePageCount": 5,
+            "rubyVisibleCount": 306,
+            "rubyTopClipCount": 0,
+            "rubyProofAudited": true,
+            "sampleEnglishResidues": [
+              "ligo",
+              "North-Holland",
+              "Amsterdam"
+            ],
+            "sampleDefects": [],
+            "gates": {
+              "englishResiduePassed": true,
+              "functionWordPassed": true,
+              "gibberishPassed": true,
+              "truncationPassed": true,
+              "fusedFootnotePassed": true,
+              "rubyCoveragePassed": true,
+              "rubyTopClipPassed": true,
+              "allPassed": true
+            }
           }
         },
         "passed": true
@@ -243,11 +360,12 @@
         "metrics": {
           "M1": 100,
           "M2": 100,
-          "M3": 99.24,
+          "M3": 96.95,
           "M4": 99.93,
-          "M5": 99.94,
+          "M5": 100,
           "M6": 100,
-          "S_total": 99.87
+          "M7": 99.52,
+          "S_total": 99.51
         },
         "details": {
           "m1": {
@@ -267,11 +385,11 @@
           },
           "m3": {
             "m3Normal108": 99.24,
-            "m3Stress125": 99.24,
+            "m3Stress125": 94.66,
             "collisionRateNormal": 0,
             "collisionRateStress": 0,
             "clipRateNormal": 0.76,
-            "clipRateStress": 0.76,
+            "clipRateStress": 5.34,
             "gutterCrossRate": 0
           },
           "m4": {
@@ -289,14 +407,46 @@
             "citationDedupDrops": 0,
             "glossaryTotal": 38,
             "glossaryRecall": 100,
-            "mathRetention": 99.76
+            "mathRetention": 100
           },
           "m6": {
             "source": "cdp-proof",
             "chartPixelMaePct": 0,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 8.5
+            "minFontPx": 8.5,
+            "domOverflowCount": 0
+          },
+          "m7": {
+            "englishResidueWords": 3,
+            "englishResidueRatePct": 0.04,
+            "functionWordResidueCount": 0,
+            "showcaseFunctionWordResidueCount": 0,
+            "gibberishRepetitionCount": 0,
+            "truncatedBlockCount": 0,
+            "fusedFootnoteCount": 0,
+            "rubyTermCount": 139,
+            "showcaseRubyTermCount": 44,
+            "showcasePageCount": 4,
+            "rubyVisibleCount": 132,
+            "rubyTopClipCount": 0,
+            "rubyProofAudited": true,
+            "sampleEnglishResidues": [
+              "ii",
+              "Dev",
+              "Decouple"
+            ],
+            "sampleDefects": [],
+            "gates": {
+              "englishResiduePassed": true,
+              "functionWordPassed": true,
+              "gibberishPassed": true,
+              "truncationPassed": true,
+              "fusedFootnotePassed": true,
+              "rubyCoveragePassed": true,
+              "rubyTopClipPassed": true,
+              "allPassed": true
+            }
           }
         },
         "passed": true
@@ -310,11 +460,12 @@
         "metrics": {
           "M1": 100,
           "M2": 96.18,
-          "M3": 100,
+          "M3": 99.09,
           "M4": 97.03,
-          "M5": 100,
-          "M6": 100,
-          "S_total": 98.79
+          "M5": 99.58,
+          "M6": 98.94,
+          "M7": 99.4,
+          "S_total": 98.58
         },
         "details": {
           "m1": {
@@ -334,11 +485,11 @@
           },
           "m3": {
             "m3Normal108": 100,
-            "m3Stress125": 100,
+            "m3Stress125": 98.18,
             "collisionRateNormal": 0,
             "collisionRateStress": 0,
             "clipRateNormal": 0,
-            "clipRateStress": 0,
+            "clipRateStress": 1.82,
             "gutterCrossRate": 0
           },
           "m4": {
@@ -356,14 +507,46 @@
             "citationDedupDrops": 0,
             "glossaryTotal": 30,
             "glossaryRecall": 100,
-            "mathRetention": 100
+            "mathRetention": 98.34
           },
           "m6": {
             "source": "cdp-proof",
             "chartPixelMaePct": 0,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 9.22
+            "minFontPx": 7.3,
+            "domOverflowCount": 0
+          },
+          "m7": {
+            "englishResidueWords": 3,
+            "englishResidueRatePct": 0.05,
+            "functionWordResidueCount": 0,
+            "showcaseFunctionWordResidueCount": 0,
+            "gibberishRepetitionCount": 0,
+            "truncatedBlockCount": 0,
+            "fusedFootnoteCount": 0,
+            "rubyTermCount": 153,
+            "showcaseRubyTermCount": 60,
+            "showcasePageCount": 5,
+            "rubyVisibleCount": 180,
+            "rubyTopClipCount": 0,
+            "rubyProofAudited": true,
+            "sampleEnglishResidues": [
+              "transformers",
+              "transformer",
+              "texas"
+            ],
+            "sampleDefects": [],
+            "gates": {
+              "englishResiduePassed": true,
+              "functionWordPassed": true,
+              "gibberishPassed": true,
+              "truncationPassed": true,
+              "fusedFootnotePassed": true,
+              "rubyCoveragePassed": true,
+              "rubyTopClipPassed": true,
+              "allPassed": true
+            }
           }
         },
         "passed": true

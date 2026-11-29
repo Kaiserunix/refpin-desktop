@@ -802,6 +802,7 @@ const M7_COMMON_ENGLISH_PROSE_WORDS = new Set([
 /** Safe lowercase technical stems that legitimately carry trailing digits (never fused footnotes) */
 const M7_FUSED_FOOTNOTE_SAFE_STEMS = new Set([
   'conv', 'val', 'fig', 'tab', 'eq', 'sec', 'ref', 'dim', 'top', 'deg',
+  'gpc', 'mpc', 'kpc', 'km', 'cm', 'mm',
   'pool', 'relu', 'res', 'float', 'int', 'uint', 'log', 'norm', 'block', 'layer',
   'wmt', 'vgg', 'resnet', 'cifar', 'voc', 'coco', 'ilsvrc', 'bit',
 ]);
@@ -826,7 +827,7 @@ const M7_ALLOWED_PROPER_NOUNS = new Set([
   'Transformer', 'Transformers', 'ResNet', 'AlexNet', 'GoogLeNet', 'ByteNet',
   'ConvS2S', 'Highway', 'Dropout', 'Softmax', 'Adam', 'AdamW', 'Momentum',
   'BatchNorm', 'LayerNorm', 'Word2Vec', 'GloVe', 'FastText', 'Seq2Seq',
-  'BERT', 'GPT', 'RoBERTa', 'DeBERTa', 'LLaMA', 'ViT', 'Swin', 'YOLO', 'CLIP', 'DeiT',
+  'BERT', 'GPT', 'RoBERTa', 'DeBERTa', 'LLaMA', 'ViT', 'Swin', 'YOLO', 'CLIP', 'DeiT', 'R-CNN',
   'Tensor2Tensor', 'PyTorch', 'TensorFlow', 'NumPy', 'SciPy', 'MATLAB', 'Python', 'Rust',
   'Tauri', 'WebView2', 'Edge', 'Chrome', 'Chromium', 'LaTeX', 'BibTeX', 'GitHub', 'arXiv',
   'CUDA', 'cuDNN', 'cuBLAS', 'BLAS', 'NVIDIA', 'Tesla', 'Titan', 'GeForce', 'Intel', 'Xeon',
@@ -1003,16 +1004,18 @@ export function auditBlockCleanliness(block: TranslatedBlock): BlockCleanlinessA
     .replace(/\$(?!\s*\d)(?=[^$\n]{0,80}[\\^_{}=<>±×÷∑∫√α-ωΑ-Ω])[^$\n]{1,80}\$/g, ' ')
     // Inline subscripted math symbols (d_k, d_{model}, d_ff, W_Q, q_i, H_0)
     .replace(/(?<![A-Za-z0-9_])[A-Za-z]_(?:\{[A-Za-z0-9+-]+\}|[A-Za-z0-9]+)(?![A-Za-z0-9_])/g, ' ')
-    // Layer / stage underscore identifiers (conv3_x, conv4_x, res2_a)
-    .replace(/\b[a-z]+\d+_[a-z0-9]+\b/gi, ' ')
-    // Math function calls (softmax(, max(, log(, exp(, ReLU()
+    // Snake_case code/math/metric identifiers (conv3_x, warmup_steps, Pers_Ratio, Entropy_PE)
+    .replace(/\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b/g, ' ')
+    // Named multi-word model proper nouns (Fast R-CNN, Faster R-CNN, Mask R-CNN)
+    .replace(/\b(?:Fast|Faster|Mask)\s+R-CNN\b/g, ' ')
+    // Math & layer operator function calls (softmax(, LayerNorm(, Sublayer(, log(, exp(, ReLU()
     .replace(
-      /\b(?:softmax|ReLU|GELU|SiLU|tanh|sigmoid|exp|log|ln|sin|cos|tan|min|max|argmax|argmin|det|diag|dim|cov|var|std|lim|sup|inf)\s*(?=\()/g,
+      /\b(?:softmax|ReLU|GELU|SiLU|LayerNorm|BatchNorm|Sublayer|MultiHead|FFN|tanh|sigmoid|exp|log|ln|sin|cos|tan|min|max|argmax|argmin|det|diag|dim|cov|var|std|lim|sup|inf)\s*(?=\()/g,
       ' ',
     )
-    // Numeric quantities with attached or spaced scientific units
+    // Numeric quantities with attached or spaced scientific units (incl. deg2, Gpc3, Mpc3, km2)
     .replace(
-      /\b\d+(?:\.\d+)?\s*(?:kHz|MHz|GHz|Hz|TWh|GWh|MWh|kWh|GW|MW|kW|Mpc|Gpc|kpc|pc|km|cm|mm|nm|ms|ns|us|μs|kg|mg|ug|μg|mL|dL|Gyr|yr|hrs|hr|min|sec|deg2?|mol|TeV|GeV|MeV|keV|eV|USD|FLOPs?|MACs?)\b/g,
+      /\b\d+(?:\.\d+)?\s*(?:kHz|MHz|GHz|Hz|TWh|GWh|MWh|kWh|GW|MW|kW|Mpc[23]?|Gpc[23]?|kpc[23]?|pc[23]?|km[23]?|cm[23]?|mm[23]?|nm|ms|ns|us|μs|kg|mg|ug|μg|mL|dL|Gyr|yr|hrs|hr|min|sec|deg[23]?|mol|TeV|GeV|MeV|keV|eV|USD|FLOPs?|MACs?)\b/g,
       ' ',
     )
     // Scholarly abbreviations (Fig. 1, Eq. (1), et al., e.g., i.e., vs.)

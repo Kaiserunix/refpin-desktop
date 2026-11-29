@@ -262,7 +262,7 @@ const ASCII_SUPERSCRIPTS: Record<string, string> = {
 };
 
 const NON_FOOTNOTE_TECH_STEM_RE =
-  /^(?:conv|val|layer|block|stage|fig|tab|eq|sec|ref|dim|top|deg|resnet|resnext|vgg|gpt|llama|qwen|bert|wmt|cifar|float|bfloat|fp|bf|uint|int|log|norm|exp|step|tier|phase|level|rank|type|part|case|node|zone|band|cell|port|bus|line|gen|unit|sub|aux|img|vec|mat|var|col|row|bit|sha|md|utf|http|tls|ipv|html|css|cuda|win|gw|lvt|p0|l|h)$/i;
+  /^(?:conv|val|layer|block|stage|fig|tab|eq|sec|ref|dim|top|deg|gpc|mpc|kpc|km|cm|mm|resnet|resnext|vgg|gpt|llama|qwen|bert|wmt|cifar|float|bfloat|fp|bf|uint|int|log|norm|exp|step|tier|phase|level|rank|type|part|case|node|zone|band|cell|port|bus|line|gen|unit|sub|aux|img|vec|mat|var|col|row|bit|sha|md|utf|http|tls|ipv|html|css|cuda|win|gw|lvt|p0|l|h)$/i;
 
 /**
  * Multi-word scholarly phrase translations (ordered longest/most-specific first).
@@ -379,7 +379,7 @@ const LEXICON_PHRASE_MAP_ZH: Array<[RegExp, string]> = [...ACADEMIC_RUBY_LEXICON
   .sort((a, b) => b.en.length - a.en.length)
   .map((entry) => {
     const pat = escapeRegex(entry.en).replace(/\\[- ]/g, '[-\\s]+');
-    return [new RegExp(`(?<![A-Za-z0-9])${pat}(?:s|es)?(?![A-Za-z0-9])`, 'gi'), entry.zh];
+    return [new RegExp(`(?<![A-Za-z0-9_])${pat}(?:s|es)?(?![A-Za-z0-9_])`, 'gi'), entry.zh];
   });
 
 /**
@@ -1610,6 +1610,42 @@ function cleanSourcePdfGlitchesForFallback(raw: string): string {
   );
 }
 
+function isValidFallbackEndingCompound(prevChar: string, endChar: string): boolean {
+  const pair = prevChar + endChar;
+  if (endChar === '在') return /^(?:存在|所在|内在|外在|自在|实在)$/.test(pair);
+  if (endChar === '与') return pair === '参与';
+  if (endChar === '及') return /^(?:普及|波及|触及|涉及|提及|不及|企及)$/.test(pair);
+  if (endChar === '的') return /^(?:目的|标的)$/.test(pair);
+  return false;
+}
+
+function polishFallbackChinese(raw: string): string {
+  let out = normalizeChineseTypography(raw);
+  // Iteratively collapse adjacent duplicated 2-4 char CJK sequences (preserving 一X一X idioms)
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = out
+      .replace(/([的在与为于将和])\1+/g, '$1')
+      .replace(/([\u4e00-\u9fff]{2,4})\1+/g, (full, unit: string) =>
+        /^一[\u4e00-\u9fff]$/.test(unit) ? full : unit,
+      );
+    if (next === out) break;
+    out = next;
+  }
+  // Remove dangling fallback prepositions/conjunctions immediately before sentence punctuation
+  out = out.replace(
+    /([\u4e00-\u9fff]?)([于与及或在把将被])([。！？])/g,
+    (full, prev: string, particle: string, punct: string) =>
+      isValidFallbackEndingCompound(prev, particle) ? full : `${prev}${punct}`,
+  );
+  // Remove unpunctuated trailing dangling particle
+  out = out.replace(
+    /([\u4e00-\u9fff]?)([于与及或在把将被的])$/,
+    (full, prev: string, particle: string) =>
+      isValidFallbackEndingCompound(prev, particle) ? full : prev,
+  );
+  return out;
+}
+
 /**
  * Clean, zero-gibberish, dictionary + phrase-structure Chinese fallback for arbitrary unseen text
  * not covered by the curated 5-paper showcase corpus.
@@ -1655,6 +1691,8 @@ function translateChunkDeterministicZh(chunk: string): string {
     /(?<![A-Za-z0-9_])[A-Za-zα-ωΑ-Ω](?:_\{[^}\n]{1,24}\}|_[A-Za-z0-9]+|\^\{[^}\n]{1,24}\}|\^[A-Za-z0-9+-]+)+/g,
     hold,
   );
+  // Protect multi-letter snake_case code/math identifiers (e.g. warmup_steps, Pers_Ratio)
+  out = out.replace(/(?<![A-Za-z0-9_])[A-Za-z]{2,}_[A-Za-z0-9_]+(?![A-Za-z0-9_])/g, hold);
   out = out.replace(/(?<![A-Za-z0-9_])[OΘΩ]\([^()\n]{1,64}\)/g, hold);
 
   // 1. Multi-word discourse & domain phrases (longest-first)
@@ -1733,13 +1771,10 @@ function translateChunkDeterministicZh(chunk: string): string {
     return gloss;
   });
 
-  // 4. Deduplicate accidental adjacent particle/bigram repeats and restore protected spans
-  out = out
-    .replace(/([的在与为于将和])\1+/g, '$1')
-    .replace(/([\u4e00-\u9fff]{2,3})\1+/g, '$1')
-    .replace(/\uE002H(\d+)\uE003/g, (_m, idxStr: string) => stash[Number(idxStr)] ?? '');
+  // 4. Restore protected spans, normalize typography, and deduplicate adjacent CJK repeats
+  out = out.replace(/\uE002H(\d+)\uE003/g, (_m, idxStr: string) => stash[Number(idxStr)] ?? '');
 
-  return normalizeChineseTypography(out);
+  return polishFallbackChinese(out);
 }
 
 function translateChunkDeterministicEn(chunk: string): string {
@@ -1882,7 +1917,7 @@ export function translateDeterministicEval(
     .trim();
 
   if (targetLang === 'zh-CN') {
-    result = normalizeChineseTypography(result);
+    result = polishFallbackChinese(result);
     if (
       !isShortHeading &&
       result.length > 0 &&
