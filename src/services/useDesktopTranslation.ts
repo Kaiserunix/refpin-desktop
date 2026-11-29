@@ -14,8 +14,9 @@ import type {
   PageLayoutZones,
   PaperAsset,
   RefRange,
+  RichSegment,
 } from '../types/paper';
-import type { TranslateProfile, TranslateViewMode } from '../domain/desktop';
+import type { RubyTermMode, TranslateProfile, TranslateViewMode } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
 import { t } from '../i18n/core';
 import {
@@ -29,6 +30,7 @@ import {
   providerCacheKey,
   translateBatchViaLlm,
 } from './desktopTranslator';
+import { annotateRubySegments } from './termRuby';
 import {
   restoreTranslatedSegments,
   tokenizeBlockText,
@@ -109,6 +111,45 @@ function collectBlockGlossaryMentions(
   return sortReadingOrder(pageMentions.filter((m) => rectContainsOrOverlaps(blockRect, m.rect)));
 }
 
+function segmentsStructurallyEqual(
+  a: RichSegment[] | undefined,
+  b: RichSegment[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const sa = a[i];
+    const sb = b[i];
+    if (sa.kind !== sb.kind) return false;
+    if (sa.kind === 'text' && sb.kind === 'text') {
+      if (sa.text !== sb.text) return false;
+    } else if (sa.kind === 'math' && sb.kind === 'math') {
+      if (sa.text !== sb.text) return false;
+    } else if (sa.kind === 'ruby' && sb.kind === 'ruby') {
+      if (
+        sa.text !== sb.text ||
+        sa.ruby !== sb.ruby ||
+        sa.termId !== sb.termId ||
+        sa.entry !== sb.entry
+      ) {
+        return false;
+      }
+    } else if (sa.kind === 'citation' && sb.kind === 'citation') {
+      if (sa.label !== sb.label || sa.citation.id !== sb.citation.id) return false;
+    } else if (sa.kind === 'glossary' && sb.kind === 'glossary') {
+      if (
+        sa.term !== sb.term ||
+        sa.label !== sb.label ||
+        sa.ruby !== sb.ruby ||
+        sa.entry !== sb.entry
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 interface PreparedBlock {
   block: TranslatedBlock;
   tokenized: TokenizedBlock;
@@ -174,15 +215,20 @@ export function useDesktopTranslation(
   const abortRef = useRef<AbortController | null>(null);
   const lastParseSigRef = useRef<string>('');
 
+  const rubyTermMode: RubyTermMode = profile.rubyTermMode ?? 'smart';
+  const cacheProviderKey = providerCacheKey(profile);
+
+  // Keep profile.rubyTermMode strictly OUT of profileSig so toggling ruby mode triggers
+  // 0 LLM calls and 0 SQLite cache invalidations.
   const profileSig = useMemo(
     () =>
       JSON.stringify([
         paperHash ?? '',
-        providerCacheKey(profile),
+        cacheProviderKey,
         profile.model,
         profile.targetLang,
       ]),
-    [paperHash, profile],
+    [paperHash, cacheProviderKey, profile.model, profile.targetLang],
   );
 
   const parseSig = useMemo(() => {
@@ -275,7 +321,12 @@ export function useDesktopTranslation(
         sqliteCacheRef.current.get(tokenHash) ?? sqliteCacheRef.current.get(plainHash);
 
       if (cachedRaw) {
-        const restored = restoreTranslatedSegments(cachedRaw, tokenized, glossaryRef.current);
+        const restored = restoreTranslatedSegments(cachedRaw, tokenized, glossaryRef.current, {
+          mode: profileRef.current.rubyTermMode ?? 'smart',
+          glossaryMap: glossaryRef.current,
+          sourceText: rawBlock.text,
+          isHeading: rawBlock.isHeading,
+        });
         return {
           block: {
             ...rawBlock,
@@ -421,18 +472,26 @@ export function useDesktopTranslation(
               {
                 paperTitle,
                 glossaryMap: glossaryRef.current,
+                sourceTexts: batch.map((item) => item.block.text),
                 signal: controller.signal,
               },
             );
             if (token !== runTokenRef.current || controller.signal.aborted) return;
 
             const toPersist: Array<{ blockHash: string; translatedText: string }> = [];
+            const activeRubyMode: RubyTermMode = profileRef.current.rubyTermMode ?? 'smart';
             batch.forEach((item, i) => {
               const rawTranslated = results[i] || item.tokenized.tokenizedText;
               const restored = restoreTranslatedSegments(
                 rawTranslated,
                 item.tokenized,
                 glossaryRef.current,
+                {
+                  mode: activeRubyMode,
+                  glossaryMap: glossaryRef.current,
+                  sourceText: item.block.text,
+                  isHeading: item.block.isHeading,
+                },
               );
               item.block.translated = restored.text;
               item.block.segments = restored.segments;
@@ -574,6 +633,46 @@ export function useDesktopTranslation(
     };
   }, [resolvedTabId, pdfDoc, paperHash, parseSig, ensureSqliteHydrated, prepareBlock, runLoop]);
 
+  // Live <1ms ruby terminology re-annotation when rubyTermMode or glossaryMap changes (0 LLM calls!)
+  useEffect(() => {
+    const store = useTranslationStore.getState();
+    const existing = store.getTabState(resolvedTabId);
+    const pageEntries = Object.entries(existing.blocksByPage);
+    if (pageEntries.length === 0) return;
+
+    for (const [pageStr, pageBlocks] of pageEntries) {
+      const pageNumber = Number(pageStr);
+      if (!Number.isFinite(pageNumber) || !pageBlocks?.length) continue;
+
+      let pageChanged = false;
+      const nextBlocks = pageBlocks.map((block) => {
+        if (!block.translated) return block;
+        const baseSegments: RichSegment[] =
+          block.segments && block.segments.length > 0
+            ? block.segments
+            : [{ kind: 'text', text: block.translated }];
+        const nextSegments = annotateRubySegments(baseSegments, {
+          mode: rubyTermMode,
+          glossaryMap,
+          sourceText: block.text,
+          isHeading: block.isHeading,
+        });
+        if (segmentsStructurallyEqual(block.segments, nextSegments)) {
+          return block;
+        }
+        pageChanged = true;
+        return {
+          ...block,
+          segments: nextSegments,
+        };
+      });
+
+      if (pageChanged) {
+        store.setPageBlocks(resolvedTabId, pageNumber, nextBlocks);
+      }
+    }
+  }, [resolvedTabId, rubyTermMode, glossaryMap]);
+
   // Trigger translation loop when mode turns on or pages remain
   useEffect(() => {
     if (mode === 'off') {
@@ -616,8 +715,14 @@ export function useDesktopTranslation(
         const [rawTranslated] = await translateBatchViaLlm([tokenized.tokenizedText], cfg, {
           paperTitle,
           glossaryMap: glossaryRef.current,
+          sourceTexts: [target.text],
         });
-        const restored = restoreTranslatedSegments(rawTranslated, tokenized, glossaryRef.current);
+        const restored = restoreTranslatedSegments(rawTranslated, tokenized, glossaryRef.current, {
+          mode: profileRef.current.rubyTermMode ?? 'smart',
+          glossaryMap: glossaryRef.current,
+          sourceText: target.text,
+          isHeading: target.isHeading,
+        });
         const h = hashBlockText(tokenized.tokenizedText);
         sqliteCacheRef.current.set(h, rawTranslated);
 
