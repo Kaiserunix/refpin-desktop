@@ -51,7 +51,7 @@
 
 ### 4.2 `credentials`（`backend/src/credentials/mod.rs`）
 
-- **`CredentialSlot`**：
+- **`CredentialSlot`**（`#[serde(rename_all = "snake_case")]`）：
   - `LlmApiKey`（`"llm_api_key"`）、`ExternalParserToken`（`"external_parser_token"`）、`WebdavPassword`（`"webdav_password"`）、`SyncE2ePassphrase`（`"sync_e2e_passphrase"`）。
 - **`CredentialVault: Send + Sync`**：`get_secret` / `set_secret` / `delete_secret`。
   - 生产实现接入 **Windows Credential Manager / OS Keyring**（统一 service 标识如 `top.refpin.desktop` 与 `slot.account_name()`）；单测使用隔离内存实现，不得污染宿主系统凭证库。
@@ -67,12 +67,12 @@
   - `export_atomic_snapshot` **必须**通过 SQLite `VACUUM INTO ?1` 生成自洽单文件快照（若 `out_path` 已存在须先安全替换或写临时文件后原子重命名）；**严禁**直接拷贝、读取或同步在线 `-wal` / `-shm` 文件。
   - 快照与同步载荷**严禁**携带任何明文凭证（如 `kv` `preferences.v1` 中遗留的 `apiKey` / `externalApiKey` / `webdavPassword` 必须剥离，合并时保留本地已存凭证）。
 - **合并与冲突策略**：
-  - 支持 `CloudSyncMode::Folder`（本地同步盘目录）与 `CloudSyncMode::Webdav`。尊重 `sync_notes`（`pins`/`highlights`）、`sync_translations`（`translations`/`paper_terms`）、`sync_pdf_cache` 开关。
-  - 元数据/翻译/术语采用**字段级 LWW**（按 `updated_at` / `last_opened_at` 决胜，锁定术语不降级）；`pins` 与 `highlights` 采用按 `(paper_hash, id)` 的**集合并集（set-union）+ 时间戳消解**，并在 `SyncReportDto` 如实汇报 `papers_merged` / `terms_merged` / `translations_merged` / `conflicts_resolved`。
+  - 支持 `CloudSyncMode::Folder`（本地同步盘目录）与 `CloudSyncMode::Webdav`。尊重 `sync_notes`（`pins`/`highlights`）、`sync_translations`（`translations`/`paper_terms`）、`sync_pdf_cache` 开关（`Folder` 模式下双向同步常规非符号链接 `.pdf` 且校验 `%PDF-` 头与 128 MiB 上限并执行本地 LRU 上限）。
+  - 元数据/翻译/术语采用**字段级 LWW**（按 `updated_at` / `last_opened_at` 决胜，锁定术语不降级，保留本地已有 `papers.file_path`）；`pins` 与 `highlights` 采用按 `(paper_hash, id)` 的**集合并集（set-union）+ 时间戳消解**，并在 `SyncReportDto` 如实汇报 `papers_merged` / `terms_merged` / `translations_merged` / `conflicts_resolved`；合并在单事务内完成并重算受影响论文的 `library_fts` 索引。
 - **WebDAV 并发安全与 E2E 加密**：
-  - WebDAV 读写必须使用 `ETag` 与 `If-Match`（首次创建用 `If-None-Match: *`）实现乐观并发控制；远端 ETag 失配（HTTP `412`）必须返回 `BackendError::Conflict` 或显式拉取重合并，禁止盲目覆盖。
-  - WebDAV 端点仅允许 `http` / `https`，禁止自动重定向（防止向第三方跳转泄露 Basic/Bearer 凭证），并屏蔽云元数据与链路本地地址（`169.254.169.254`、`fe80::/10` 等）。
-  - 当 `config.encrypt_e2e == true` 时，从 `CredentialSlot::SyncE2ePassphrase` 取口令经强 KDF（如 Argon2id 或 PBKDF2-HMAC-SHA256 + 随机盐）派生 256 位密钥，采用 **AES-256-GCM**（每包独立 96-bit 随机 nonce）加密远端载荷；缺失口令或 GCM 校验失败返回 `BackendError::Security`。
+  - WebDAV 读写必须使用 `ETag` 与 `If-Match`（首次创建用 `If-None-Match: *`）实现乐观并发控制；远端 ETag 失配（HTTP `412`）必须返回 `BackendError::Conflict`，`401`/`403` 返回 `BackendError::Security`，禁止盲目覆盖。
+  - WebDAV 端点仅允许 `http` / `https`，禁止自动与手动重定向（`Policy::none()`，任何 `3xx` 响应直接返回 `BackendError::Security`，防止跳转泄露 Basic/Bearer 凭证）；通过 `resolve_to_addrs` 固定 DNS 与校验 `remote_addr()`，屏蔽云元数据与链路本地地址（`169.254.169.254`、`fe80::/10`、`metadata.google.internal` 等），同时允许显式配置的局域网/自托管 NAS 端点。
+  - 当 `config.encrypt_e2e == true` 时，从 `CredentialSlot::SyncE2ePassphrase` 取口令经强 KDF（PBKDF2-HMAC-SHA256，校验迭代次数在 `100_000..=2_000_000` 之间 + 随机 16B 盐）派生 256 位密钥，采用 **AES-256-GCM**（每包独立 96-bit 随机 nonce）加密远端载荷；明文临时库仅可置于隔离系统临时目录（严禁落盘于同步盘目录），缺失口令、未开 E2E 却遇加密魔数或 GCM 校验失败返回 `BackendError::Security`。
 
 ### 4.4 `cache`（`backend/src/cache/mod.rs`）
 
@@ -87,17 +87,17 @@
 
 - 统一实现 `LayoutParserBackend: Send + Sync`（`kind` / `version` / `is_ready` / `parse_page(&PageParseRequest)`），坐标严格输出 `[0.0, 1.0]` `NormalizedRectDto`。
 - **`OnnxDocLayoutParser`（纯 Rust `ort`，零 Python）**：
-  - 通过 `ort` 加载本地 DocLayout ONNX 模型，在 Rust 内完成图像解码、letterbox 预处理、张量推理、置信度过滤与 NMS 后处理，映射至 `VisualZoneKind`，`engine` 返回 `LayoutEngineKind::LocalOnnx`。模型不存在或损坏时 `is_ready() == false` 且 `parse_page` 返回明确错误。
+  - 通过可选特性 `onnx-runtime`（`ort` `load-dynamic`，按 `ORT_DYLIB_PATH` / 可执行目录 / 模型目录探测 `onnxruntime.dll` 并在缺失时安全报错而非 panic）加载本地 DocLayout ONNX 模型，在 Rust 内完成图像解码（含解压炸弹尺寸上限）、letterbox 预处理、张量推理、置信度过滤与 NMS 后处理，映射至 `VisualZoneKind`，`engine` 返回 `LayoutEngineKind::LocalOnnx`。未启用 `onnx-runtime`、模型不存在或空/损坏时 `is_ready() == false` 且 `parse_page` 返回明确错误。
 - **`ExternalLayoutApiParser`（MinerU / BabelDOC / Docling / Custom）**：
   - 按 `ExternalParserPreset` 构造请求并从 `CredentialSlot::ExternalParserToken` 注入认证头；`engine` 返回 `LayoutEngineKind::ExternalApi`。
-  - **SSRF 防护（对齐 `src-tauri/src/http.rs`）**：仅允许 `http` / `https`（`validate_http_url`）；使用无自动重定向客户端（`reqwest::redirect::Policy::none()`，上限 `MAX_REDIRECT_HOPS` = 10，禁止在跳转中转发 `ExternalParserToken`）；响应体受超时与 `MAX_JSON_RESPONSE_BYTES`（32 MiB）限制；复用 `is_blocked_ip` / `is_blocked_hostname` 与 DNS/对端 IP 校验，封锁云元数据（`169.254.169.254`）、链路本地、CGNAT、内网私网（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`、`fe80::/10`）及 `.local`/`.internal`；仅当用户显式配置本机解析服务（如默认 `http://127.0.0.1:8000`）时允许直连回环地址（`127.0.0.1` / `::1` / `localhost`），严禁任何外部重定向跳入回环或私网。
+  - **SSRF 防护（对齐 `src-tauri/src/http.rs`）**：仅允许 `http` / `https`（`validate_http_url`）；使用无自动重定向客户端（`reqwest::redirect::Policy::none()`，POST+Bearer 请求遇到任何 `3xx` 重定向直接返回 `BackendError::Security`，严禁跳转或转发 `ExternalParserToken`）；响应体受超时与 `MAX_JSON_RESPONSE_BYTES`（32 MiB）限制；复用 `is_blocked_ip` / `is_blocked_hostname`、DNS 固定（`resolve_to_addrs`）与对端 `remote_addr()` 校验，封锁云元数据（`169.254.169.254`）、链路本地、CGNAT、保留/基准/文档网段、内网私网（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`、`fe80::/10`）及 `.local`/`.internal`；仅当用户显式配置本机解析服务（如默认 `http://127.0.0.1:8000`）时允许直连回环地址（`127.0.0.1` / `::1` / `localhost`），严禁非回环域名解析到回环地址。
 
 ---
 
 ## 5. 验收门禁（Acceptance Gates）
 
 每次提交前必须全部通过以下检查，且**零编译器警告**：
-1. `cargo test --manifest-path backend/Cargo.toml` 全绿，且无任何编译器/Cargo 警告（含清理或实际使用 `Cargo.toml` 中 `serde_json`）。
+1. `cargo test --manifest-path backend/Cargo.toml --offline` 与 `cargo test --manifest-path backend/Cargo.toml --offline --features onnx-runtime` 全绿，且无任何编译器/Cargo 警告。
 2. `cargo test --manifest-path src-tauri/Cargo.toml --lib` 全绿，零告警。
 3. 未修改任何 `src/` 文件且无前端回归（若触及 `src-tauri/` 薄 IPC，须同步验证 `pnpm exec tsc --noEmit` 与 `pnpm test`）。
 4. 确认未新增或擅自修改任何 `.md` / 设计说明文件（`backend/CONTRACT.md` 仅可由 Hydrogen 变更）。

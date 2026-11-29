@@ -20,7 +20,9 @@ pub enum BackendError {
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotImplemented(feature) => write!(f, "backend feature not implemented: {feature}"),
+            Self::NotImplemented(feature) => {
+                write!(f, "backend feature not implemented: {feature}")
+            }
             Self::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Self::Io(msg) => write!(f, "io error: {msg}"),
             Self::Network(msg) => write!(f, "network error: {msg}"),

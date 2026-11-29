@@ -4,8 +4,24 @@ version = "0.1.0"
 edition = "2021"
 description = "Isolated Rust backend boundary for RefPin Desktop (storage, credentials, sync, cache, and pluggable layout parsers)."
 
+[features]
+default = []
+onnx-runtime = ["dep:ort"]
+
 [dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+keyring = { version = "3", features = ["windows-native"] }
+ort = { version = "2.0.0-rc.9", optional = true, default-features = false, features = ["load-dynamic"] }
+pbkdf2 = { version = "0.12", features = ["hmac", "simple"] }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
 
 [dev-dependencies]
-serde_json = "1"
+tempfile = "3"
