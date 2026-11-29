@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-29T01:42:38.027Z",
-  "gitCommit": "500e67e",
+  "generatedAt": "2026-11-29T04:02:00.680Z",
+  "gitCommit": "4aa7459",
   "stressFactor": 1.25,
   "rubyMode": "smart",
   "rubyAnnotatorActive": true,
@@ -19,12 +19,12 @@
       "M3": 95.63,
       "M4": 97.42,
       "M5": 99.66,
-      "M6": 99.37,
+      "M6": 99.54,
       "M7": 98.9,
-      "S_total": 98.42
+      "S_total": 98.44
     },
-    "minPaperScore": 97.51,
-    "minPaperId": "resnet",
+    "minPaperScore": 97.54,
+    "minPaperId": "ligo-gw150914",
     "maxChartPixelMaePct": 0.02,
     "maxEnglishResidueRatePct": 0.24,
     "totalFunctionWordResidue": 0,
@@ -60,9 +60,9 @@
           "M3": 98.17,
           "M4": 99.85,
           "M5": 99.57,
-          "M6": 99.44,
+          "M6": 99.21,
           "M7": 97.12,
-          "S_total": 98.95
+          "S_total": 98.93
         },
         "details": {
           "m1": {
@@ -111,7 +111,7 @@
             "chartPixelMaePct": 0,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 7.87,
+            "minFontPx": 7.6,
             "domOverflowCount": 0
           },
           "m7": {
@@ -125,7 +125,7 @@
             "rubyTermCount": 200,
             "showcaseRubyTermCount": 149,
             "showcasePageCount": 8,
-            "rubyVisibleCount": 447,
+            "rubyVisibleCount": 219,
             "rubyTopClipCount": 0,
             "rubyProofAudited": true,
             "sampleEnglishResidues": [
@@ -163,9 +163,9 @@
           "M3": 91.73,
           "M4": 98.68,
           "M5": 99.42,
-          "M6": 99.15,
+          "M6": 100,
           "M7": 99.28,
-          "S_total": 97.51
+          "S_total": 97.58
         },
         "details": {
           "m1": {
@@ -214,7 +214,7 @@
             "chartPixelMaePct": 0.02,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 7.54,
+            "minFontPx": 9,
             "domOverflowCount": 0
           },
           "m7": {
@@ -228,7 +228,7 @@
             "rubyTermCount": 146,
             "showcaseRubyTermCount": 95,
             "showcasePageCount": 6,
-            "rubyVisibleCount": 271,
+            "rubyVisibleCount": 39,
             "rubyTopClipCount": 0,
             "rubyProofAudited": true,
             "sampleEnglishResidues": [
@@ -263,9 +263,9 @@
           "M3": 92.52,
           "M4": 91.61,
           "M5": 99.75,
-          "M6": 99.31,
+          "M6": 98.5,
           "M7": 99.16,
-          "S_total": 97.61
+          "S_total": 97.54
         },
         "details": {
           "m1": {
@@ -314,7 +314,7 @@
             "chartPixelMaePct": 0,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 7.72,
+            "minFontPx": 6.8,
             "domOverflowCount": 0
           },
           "m7": {
@@ -328,7 +328,7 @@
             "rubyTermCount": 180,
             "showcaseRubyTermCount": 104,
             "showcasePageCount": 5,
-            "rubyVisibleCount": 306,
+            "rubyVisibleCount": 123,
             "rubyTopClipCount": 0,
             "rubyProofAudited": true,
             "sampleEnglishResidues": [
@@ -414,7 +414,7 @@
             "chartPixelMaePct": 0,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 8.5,
+            "minFontPx": 8.8,
             "domOverflowCount": 0
           },
           "m7": {
@@ -428,7 +428,7 @@
             "rubyTermCount": 139,
             "showcaseRubyTermCount": 44,
             "showcasePageCount": 4,
-            "rubyVisibleCount": 132,
+            "rubyVisibleCount": 3,
             "rubyTopClipCount": 0,
             "rubyProofAudited": true,
             "sampleEnglishResidues": [
@@ -463,9 +463,9 @@
           "M3": 99.09,
           "M4": 97.03,
           "M5": 99.58,
-          "M6": 98.94,
+          "M6": 100,
           "M7": 99.4,
-          "S_total": 98.58
+          "S_total": 98.67
         },
         "details": {
           "m1": {
@@ -514,7 +514,7 @@
             "chartPixelMaePct": 0,
             "seamDeltaE": 0.17,
             "minWcagContrast": 12.96,
-            "minFontPx": 7.3,
+            "minFontPx": 9.53,
             "domOverflowCount": 0
           },
           "m7": {
@@ -528,7 +528,7 @@
             "rubyTermCount": 153,
             "showcaseRubyTermCount": 60,
             "showcasePageCount": 5,
-            "rubyVisibleCount": 180,
+            "rubyVisibleCount": 9,
             "rubyTopClipCount": 0,
             "rubyProofAudited": true,
             "sampleEnglishResidues": [
