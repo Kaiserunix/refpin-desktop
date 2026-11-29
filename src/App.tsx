@@ -3,8 +3,11 @@ import { useI18n } from './i18n';
 import {
   DEFAULT_TRANSLATE_PROFILE,
   TRANSLATE_PRESETS,
+  type ReaderSourceMode,
   type RecentPaperRecord,
+  type RightSidebarTab,
   type RubyTermMode,
+  type TermLookupPayload,
   type Theme,
   type TranslateTargetLang,
   type TranslateViewMode,
@@ -46,12 +49,21 @@ export interface RefPinEvalReadyState {
   evalStress: number;
   translatedBlocks: number;
   donePages: number;
+  termInspected?: string | null;
+  rightSidebarTab?: RightSidebarTab;
   error: string | null;
+}
+
+export interface RefPinEvalApi {
+  inspectTerm: (termOrPayload: string | TermLookupPayload) => boolean;
+  setMode: (mode: TranslateViewMode) => void;
+  setReaderSourceMode: (mode: ReaderSourceMode) => void;
 }
 
 declare global {
   interface Window {
     __REFPIN_EVAL_READY__?: false | RefPinEvalReadyState;
+    __REFPIN_EVAL_API__?: RefPinEvalApi;
   }
 }
 
@@ -76,7 +88,11 @@ interface ParsedEvalQuery {
   evalStress: number;
   targetLang: TranslateTargetLang;
   rubyTermMode: RubyTermMode;
+  readerSource: ReaderSourceMode;
+  clickTerm?: string;
+  rightTab?: RightSidebarTab;
   dockOpen: boolean;
+  dockExplicitlyClosed: boolean;
 }
 
 function parseDevEvalQuery(): ParsedEvalQuery | null {
@@ -126,7 +142,19 @@ function parseDevEvalQuery(): ParsedEvalQuery | null {
       ? rawRuby
       : 'smart';
 
-  const dockOpen = params.get('dock') === 'open';
+  const rawReaderSource = params.get('readerSource') ?? params.get('readerSourceMode');
+  const readerSource: ReaderSourceMode =
+    rawReaderSource === 'bilingual' ? 'bilingual' : 'translated';
+
+  const clickTerm = params.get('clickTerm')?.trim() || undefined;
+
+  const rawRightTab = params.get('rightTab');
+  const rightTab: RightSidebarTab | undefined =
+    rawRightTab === 'terms' || rawRightTab === 'pins' ? rawRightTab : undefined;
+
+  const rawDock = params.get('dock');
+  const dockOpen = rawDock === 'open';
+  const dockExplicitlyClosed = rawDock === 'closed' || rawDock === 'false' || rawDock === '0';
 
   return {
     evalPdf,
@@ -138,7 +166,11 @@ function parseDevEvalQuery(): ParsedEvalQuery | null {
     evalStress,
     targetLang,
     rubyTermMode,
+    readerSource,
+    clickTerm,
+    rightTab,
     dockOpen,
+    dockExplicitlyClosed,
   };
 }
 
@@ -213,9 +245,14 @@ export default function App() {
           rubyTermMode: evalQuery.rubyTermMode,
         });
         prefs.setTranslateViewMode(evalQuery.mode);
-        if (!evalQuery.dockOpen) {
-          useLayoutStore.getState().setDockCollapsed(true);
+        const layout = useLayoutStore.getState();
+        layout.setReaderSourceMode(evalQuery.readerSource);
+        if (evalQuery.rightTab) {
+          layout.setRightSidebarTab(evalQuery.rightTab);
         }
+        const shouldOpenDock =
+          !evalQuery.dockExplicitlyClosed && (evalQuery.dockOpen || Boolean(evalQuery.rightTab));
+        layout.setDockCollapsed(!shouldOpenDock);
 
         const evalPromise = openEvalPdfFromPath(evalQuery.evalPdf, {
           page: evalQuery.page,
@@ -228,6 +265,8 @@ export default function App() {
             page: evalQuery.page,
             mode: evalQuery.mode,
             evalStress: evalQuery.evalStress,
+            clickTerm: evalQuery.clickTerm,
+            rightTab: evalQuery.rightTab,
           });
         }
         const resolvedTabId = await evalPromise;
@@ -237,6 +276,8 @@ export default function App() {
             page: evalQuery.page,
             mode: evalQuery.mode,
             evalStress: evalQuery.evalStress,
+            clickTerm: evalQuery.clickTerm,
+            rightTab: evalQuery.rightTab,
           });
         }
         return;

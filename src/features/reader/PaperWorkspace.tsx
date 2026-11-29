@@ -1,16 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Loader2, Search, X } from 'lucide-react';
-import type { PaperTabSession, Theme, TranslateViewMode } from '../../domain/desktop';
+import type {
+  ExplainTargetRequest,
+  PaperTabSession,
+  ReaderSourceMode,
+  RightSidebarTab,
+  TermLookupPayload,
+  Theme,
+  TranslateViewMode,
+} from '../../domain/desktop';
 import { recropPageRegion } from '../../engine/assetExtractor';
 import { getCachedPageLines, searchPageLines } from '../../engine/pageLinesCache';
+import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
+import { buildExplanationContext } from '../../services/explanationContext';
 import { buildStudyNotesMarkdown, exportStudyPackZip } from '../../services/noteExporter';
+import { lookupTermDefinition } from '../../services/termDefinitions';
+import { ACADEMIC_RUBY_LEXICON } from '../../services/termRuby';
 import { useDesktopTranslation } from '../../services/useDesktopTranslation';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTabsStore } from '../../state/tabsStore';
+import { useTranslationStore } from '../../state/translationStore';
 import type {
   GlossaryEntry,
   Highlight,
@@ -30,6 +43,7 @@ import { CitationPeekCard, type PeekTrigger } from '../peek/CitationPeekCard';
 import { PinDock } from '../pinboard/PinDock';
 import { BilingualSidePane } from '../translation/BilingualSidePane';
 import { PdfViewport, type PdfViewportHandle } from './PdfViewport';
+import { ReflowReaderView, type ReflowReaderHandle } from './ReflowReaderView';
 import { TopBar } from './TopBar';
 
 export interface EvalTargetConfig {
@@ -37,6 +51,8 @@ export interface EvalTargetConfig {
   page: number;
   mode: TranslateViewMode;
   evalStress: number;
+  clickTerm?: string;
+  rightTab?: RightSidebarTab;
 }
 
 interface PaperWorkspaceProps {
@@ -68,18 +84,223 @@ function isEditableElement(target: EventTarget | null): boolean {
   );
 }
 
+function findGlossaryEntry(
+  glossaryMap: Record<string, GlossaryEntry>,
+  query: string,
+): GlossaryEntry | undefined {
+  const trimmed = query.trim();
+  if (!trimmed) return undefined;
+  if (glossaryMap[trimmed]) return glossaryMap[trimmed];
+  const lower = trimmed.toLowerCase();
+  return Object.values(glossaryMap).find(
+    (entry) =>
+      entry.term.toLowerCase() === lower || entry.expansion.trim().toLowerCase() === lower,
+  );
+}
+
+function rectContainsOrOverlaps(a: NormalizedRect, b: NormalizedRect): boolean {
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  if (cx >= a.x - 0.01 && cx <= a.x + a.width + 0.01 && cy >= a.y - 0.01 && cy <= a.y + a.height + 0.01) {
+    return true;
+  }
+  const ix = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const iy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return ix > 0 && iy > 0;
+}
+
+function findBlockForContext(
+  blocks: TranslatedBlock[] | undefined,
+  opts: { rect?: NormalizedRect; needles?: Array<string | undefined> },
+): TranslatedBlock | undefined {
+  if (!blocks?.length) return undefined;
+  if (opts.rect) {
+    const byRect = blocks.find((block) => rectContainsOrOverlaps(block.rect, opts.rect!));
+    if (byRect) return byRect;
+  }
+  const needles = (opts.needles ?? [])
+    .map((n) => n?.trim().toLowerCase())
+    .filter((n): n is string => Boolean(n));
+  if (!needles.length) return undefined;
+  return blocks.find((block) => {
+    const zhHay = (block.translated ?? '').toLowerCase();
+    const enHay = block.text.toLowerCase();
+    if (needles.some((needle) => zhHay.includes(needle) || enHay.includes(needle))) {
+      return true;
+    }
+    return Boolean(
+      block.segments?.some((seg) => {
+        if (seg.kind === 'ruby') {
+          return needles.some(
+            (n) =>
+              seg.termId?.toLowerCase() === n ||
+              seg.text.toLowerCase() === n ||
+              seg.ruby.toLowerCase() === n,
+          );
+        }
+        if (seg.kind === 'glossary') {
+          return needles.some(
+            (n) =>
+              seg.termId?.toLowerCase() === n ||
+              seg.term.toLowerCase() === n ||
+              seg.label.toLowerCase() === n ||
+              seg.ruby?.toLowerCase() === n,
+          );
+        }
+        if (seg.kind === 'math') {
+          return needles.some((n) => seg.text.toLowerCase().includes(n));
+        }
+        return false;
+      }),
+    );
+  });
+}
+
+function extractElementBaseText(el: Element): string {
+  let out = '';
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out += node.textContent ?? '';
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      const tag = (node as Element).tagName.toLowerCase();
+      if (tag === 'rt' || tag === 'rp') continue;
+      out += extractElementBaseText(node as Element);
+    }
+  }
+  return out.trim();
+}
+
+const CLICKABLE_TERM_SELECTOR =
+  '[data-term-id], [data-segment-kind="ruby"], [data-segment-kind="glossary"], .overlay-math-interactive';
+
+function findMatchingTermElement(root: ParentNode, query: string): HTMLElement | null {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return null;
+
+  const candidates = Array.from(root.querySelectorAll<HTMLElement>(CLICKABLE_TERM_SELECTOR));
+  let bestEl: HTMLElement | null = null;
+  let bestScore = 0;
+
+  for (const el of candidates) {
+    const termId = el.getAttribute('data-term-id')?.trim().toLowerCase() ?? '';
+    const mathSym = el.getAttribute('data-math-symbol')?.trim().toLowerCase() ?? '';
+    const title = el.getAttribute('title')?.trim().toLowerCase() ?? '';
+    const ariaLabel = el.getAttribute('aria-label')?.trim().toLowerCase() ?? '';
+    const baseText = extractElementBaseText(el).toLowerCase();
+    const rtText = el.querySelector('rt')?.textContent?.trim().toLowerCase() ?? '';
+    const fullText = el.textContent?.trim().toLowerCase() ?? '';
+
+    let score = 0;
+    if (
+      termId === needle ||
+      mathSym === needle ||
+      baseText === needle ||
+      rtText === needle ||
+      fullText === needle
+    ) {
+      score = 100;
+    } else if (
+      termId.includes(needle) ||
+      mathSym.includes(needle) ||
+      baseText.includes(needle) ||
+      rtText.includes(needle)
+    ) {
+      score = 60;
+    } else if (title.includes(needle) || ariaLabel.includes(needle) || fullText.includes(needle)) {
+      score = 30;
+    }
+
+    if (score > 0) {
+      if (el.tagName === 'BUTTON') score += 5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
+      }
+    }
+  }
+
+  return bestEl;
+}
+
+function buildSynthesizedTermPayload(
+  query: string,
+  pageNumber: number,
+  glossaryMap: Record<string, GlossaryEntry>,
+  pageBlocks: TranslatedBlock[] | undefined,
+): TermLookupPayload {
+  const trimmed = query.trim();
+  const lower = trimmed.toLowerCase();
+  const glossaryEntry = findGlossaryEntry(glossaryMap, trimmed);
+  const lexEntry = ACADEMIC_RUBY_LEXICON.find(
+    (item) =>
+      item.id.toLowerCase() === lower ||
+      item.zh === trimmed ||
+      item.en.toLowerCase() === lower ||
+      item.zhAliases?.some((a) => a === trimmed) ||
+      item.enAliases?.some((a) => a.toLowerCase() === lower),
+  );
+  const def = lookupTermDefinition({
+    termId: lexEntry?.id ?? trimmed,
+    zh: lexEntry?.zh ?? trimmed,
+    en: lexEntry?.en ?? glossaryEntry?.expansion ?? trimmed,
+    symbol: trimmed,
+    glossaryEntry,
+  });
+
+  const matchingBlock = findBlockForContext(pageBlocks, {
+    needles: [trimmed, def?.zh, def?.en, lexEntry?.zh, lexEntry?.en, glossaryEntry?.term],
+  });
+
+  const isSymbol = Boolean(def?.isSymbol || glossaryEntry?.kind === 'symbol');
+  const sourceKind: TermLookupPayload['sourceKind'] = isSymbol
+    ? 'math'
+    : glossaryEntry && !lexEntry && (!def || def.id.startsWith('glossary:'))
+      ? 'glossary'
+      : 'lexicon';
+
+  const resolvedTermId =
+    def && !def.id.startsWith('glossary:') ? def.id : lexEntry?.id;
+  const key = resolvedTermId
+    ? isSymbol
+      ? `sym:${resolvedTermId}`
+      : `id:${resolvedTermId}`
+    : glossaryEntry
+      ? `gloss:${glossaryEntry.term}`
+      : `query:${lower}`;
+
+  return {
+    key,
+    sourceKind,
+    termId: resolvedTermId,
+    zh: def?.zh || lexEntry?.zh || (glossaryEntry ? glossaryEntry.term : trimmed),
+    en: def?.en || lexEntry?.en || glossaryEntry?.expansion || trimmed,
+    symbol: isSymbol ? (def?.en || glossaryEntry?.term || trimmed) : undefined,
+    glossaryEntry,
+    sourcePage: pageNumber,
+    sourceRect: matchingBlock?.rect ?? glossaryEntry?.definedRect,
+    sourceBlockId: matchingBlock?.id,
+    sourceBlockText: matchingBlock?.text,
+    translatedBlockText: matchingBlock?.translated,
+  };
+}
+
 export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   const { t } = useI18n();
   const viewerRef = useRef<PdfViewportHandle>(null);
+  const readerRef = useRef<ReflowReaderHandle>(null);
   const mainRef = useRef<HTMLElement>(null);
   const saveTimerRef = useRef<number>();
   const latestScrollTopRef = useRef(tab.scrollTop);
+  const pendingPdfLocateRef = useRef<{ pageNumber: number; rect?: NormalizedRect } | null>(null);
+  const appliedEvalClickTermRef = useRef<string | null>(null);
+  const scrolledEvalReaderRef = useRef<string | null>(null);
 
   const theme = usePreferencesStore((s) => s.theme);
   const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
   const readingRulerEnabled = usePreferencesStore((s) => s.readingRulerEnabled);
   const translateMode = usePreferencesStore((s) => s.translateViewMode);
   const translateProfile = usePreferencesStore((s) => s.translateProfile);
+  const rubyTermMode = usePreferencesStore((s) => s.translateProfile.rubyTermMode ?? 'smart');
 
   const bilingualWidth = useLayoutStore((s) => s.bilingualWidth);
   const snipMode = useLayoutStore((s) => s.snipMode);
@@ -140,6 +361,63 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     [cachedLines, searchOpen, searchQuery],
   );
 
+  const handleTermClick = useCallback(
+    (payload: TermLookupPayload, _anchor?: HTMLElement) => {
+      useTabsStore.getState().inspectTerm(tab.id, payload);
+      useLayoutStore.getState().openTermSidebar();
+      setHoverTrigger(null);
+    },
+    [tab.id],
+  );
+
+  const inspectTermByQuery = useCallback(
+    (termOrPayload: string | TermLookupPayload, preferredPage?: number): boolean => {
+      if (typeof termOrPayload !== 'string') {
+        handleTermClick(termOrPayload);
+        return true;
+      }
+      const trimmed = termOrPayload.trim();
+      if (!trimmed) return false;
+
+      const currentTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
+      const targetPage = preferredPage ?? currentTab?.currentPage ?? 1;
+      const modeNow = usePreferencesStore.getState().translateViewMode;
+      const pageSelector =
+        modeNow === 'reader'
+          ? `[data-reader-page="${targetPage}"]`
+          : `[data-page="${targetPage}"]`;
+      const pageScope =
+        mainRef.current?.querySelector(pageSelector) ??
+        document.querySelector(pageSelector) ??
+        mainRef.current ??
+        document;
+
+      const matchedEl =
+        findMatchingTermElement(pageScope, trimmed) ??
+        (pageScope !== document ? findMatchingTermElement(document, trimmed) : null);
+
+      if (matchedEl) {
+        const beforeLookup = currentTab?.activeTermLookup ?? null;
+        matchedEl.click();
+        const afterTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
+        if (afterTab?.activeTermLookup && afterTab.activeTermLookup !== beforeLookup) {
+          return true;
+        }
+      }
+
+      const pageBlocks = useTranslationStore.getState().getTabState(tab.id).blocksByPage[targetPage];
+      const synthesized = buildSynthesizedTermPayload(
+        trimmed,
+        targetPage,
+        currentTab?.glossaryMap ?? {},
+        pageBlocks,
+      );
+      handleTermClick(synthesized);
+      return true;
+    },
+    [tab.id, handleTermClick],
+  );
+
   // Exit transient snip mode when switching away from this workspace
   useEffect(() => {
     return () => {
@@ -147,11 +425,62 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     };
   }, []);
 
+  // DEV-only interactive CDP eval API (`window.__REFPIN_EVAL_API__`)
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    window.__REFPIN_EVAL_API__ = {
+      inspectTerm: (termOrPayload) => inspectTermByQuery(termOrPayload),
+      setMode: (mode: TranslateViewMode) => {
+        usePreferencesStore.getState().setTranslateViewMode(mode);
+      },
+      setReaderSourceMode: (mode: ReaderSourceMode) => {
+        useLayoutStore.getState().setReaderSourceMode(mode);
+      },
+    };
+    return () => {
+      delete window.__REFPIN_EVAL_API__;
+    };
+  }, [inspectTermByQuery]);
+
+  // Complete deferred PDF locate/flash after switching out of Reader mode into PdfViewport
+  useEffect(() => {
+    if (translateMode === 'reader') return;
+    const pending = pendingPdfLocateRef.current;
+    if (!pending) return;
+
+    let cancelled = false;
+    let timer = 0;
+    const deadline = Date.now() + 2000;
+
+    const attempt = () => {
+      if (cancelled) return;
+      const result = viewerRef.current?.scrollToPosition(
+        pending.pageNumber,
+        pending.rect,
+        true,
+        pending.rect,
+      );
+      if (result || Date.now() >= deadline) {
+        pendingPdfLocateRef.current = null;
+        return;
+      }
+      timer = window.setTimeout(attempt, 40);
+    };
+
+    const raf = window.requestAnimationFrame(attempt);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [translateMode]);
+
   // DEV-only headless CDP eval readiness marker (`window.__REFPIN_EVAL_READY__`)
   useEffect(() => {
     if (!import.meta.env.DEV || !evalTarget || evalTarget.tabId !== tab.id) return;
 
     if (tab.error) {
+      const freshTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
       window.__REFPIN_EVAL_READY__ = {
         ready: true,
         ok: false,
@@ -166,6 +495,8 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
         evalStress: evalTarget.evalStress,
         translatedBlocks: 0,
         donePages: translation.donePages,
+        termInspected: freshTab?.activeTermLookup?.key ?? null,
+        rightSidebarTab: useLayoutStore.getState().rightSidebarTab,
         error: tab.error,
       };
       return;
@@ -187,6 +518,9 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
 
     if (!translationReady) return;
 
+    const isReaderMode = translateMode === 'reader';
+    const hasTranslatedOnTarget = Boolean(pageBlocks?.some((b) => Boolean(b.translated)));
+
     let cancelled = false;
     let raf1 = 0;
     let raf2 = 0;
@@ -198,6 +532,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
       raf1 = window.requestAnimationFrame(() => {
         raf2 = window.requestAnimationFrame(() => {
           if (cancelled) return;
+          const freshTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
           window.__REFPIN_EVAL_READY__ = {
             ready: true,
             ok: !translation.error,
@@ -212,25 +547,66 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
             evalStress: evalTarget.evalStress,
             translatedBlocks: pageBlocks?.filter((b) => Boolean(b.translated)).length ?? 0,
             donePages: translation.donePages,
+            termInspected: freshTab?.activeTermLookup?.key ?? null,
+            rightSidebarTab: useLayoutStore.getState().rightSidebarTab,
             error: translation.error,
           };
         });
       });
     };
 
-    const waitForCanvas = () => {
+    const finalize = () => {
       if (cancelled) return;
-      const canvas = mainRef.current?.querySelector<HTMLCanvasElement>(
-        `[data-page="${targetPage}"] canvas`,
-      );
-      if ((canvas && canvas.width > 0 && canvas.height > 0) || Date.now() >= deadline) {
-        publish();
-        return;
+      if (evalTarget.clickTerm) {
+        const clickKey = `${tab.id}:${targetPage}:${translateMode}:${evalTarget.clickTerm}`;
+        if (appliedEvalClickTermRef.current !== clickKey) {
+          appliedEvalClickTermRef.current = clickKey;
+          inspectTermByQuery(evalTarget.clickTerm, targetPage);
+        }
       }
-      pollTimer = window.setTimeout(waitForCanvas, 50);
+      publish();
     };
 
-    waitForCanvas();
+    const waitForReadySurface = () => {
+      if (cancelled) return;
+      if (isReaderMode) {
+        const readerPageEl =
+          mainRef.current?.querySelector(`[data-reader-page="${targetPage}"]`) ??
+          document.querySelector(`[data-reader-page="${targetPage}"]`);
+        if (readerPageEl) {
+          const scrollKey = `${tab.id}:${targetPage}:reader`;
+          if (targetPage > 1 && scrolledEvalReaderRef.current !== scrollKey) {
+            scrolledEvalReaderRef.current = scrollKey;
+            readerRef.current?.scrollToPage(targetPage);
+          }
+          finalize();
+          return;
+        }
+        if (Date.now() >= deadline) {
+          finalize();
+          return;
+        }
+        pollTimer = window.setTimeout(waitForReadySurface, 50);
+        return;
+      }
+
+      const pageEl = mainRef.current?.querySelector(`[data-page="${targetPage}"]`);
+      const canvas = pageEl?.querySelector<HTMLCanvasElement>('canvas');
+      const canvasReady = Boolean(canvas && canvas.width > 0 && canvas.height > 0);
+      const overlayBlocksReady =
+        translateMode !== 'overlay' ||
+        !evalTarget.clickTerm ||
+        !hasTranslatedOnTarget ||
+        Boolean(pageEl?.querySelector('[data-overlay-block-id]'));
+
+      if ((canvasReady && overlayBlocksReady) || Date.now() >= deadline) {
+        finalize();
+        return;
+      }
+      pollTimer = window.setTimeout(waitForReadySurface, 50);
+    };
+
+    waitForReadySurface();
 
     return () => {
       cancelled = true;
@@ -256,6 +632,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     translation.running,
     translation.donePages,
     translation.error,
+    inspectTermByQuery,
   ]);
 
   // Debounced SQLite reading-progress persistence (zero impact on scroll FPS)
@@ -282,9 +659,23 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
 
   useEffect(() => () => window.clearTimeout(saveTimerRef.current), []);
 
+  const navigateHistoryPos = useCallback(
+    (direction: 'back' | 'forward') => {
+      const pos = useTabsStore.getState().navigateHistory(tab.id, direction);
+      if (!pos) return;
+      if (usePreferencesStore.getState().translateViewMode === 'reader') {
+        readerRef.current?.scrollToPage(pos.pageNumber, pos.highlightRect);
+        useTabsStore.getState().setTabViewport(tab.id, { currentPage: pos.pageNumber });
+      } else {
+        viewerRef.current?.scrollToPosition(pos.pageNumber, pos.scrollTop, true, pos.highlightRect);
+      }
+    },
+    [tab.id],
+  );
+
   // Reader-scoped shortcuts:
-  // Ctrl+K palette, Ctrl+F search, T translate mode, R ruler, S snip, G keepFigureColor,
-  // [ index drawer, ] pin dock, Alt+Left/Right jump history, Esc close overlays/snip
+  // Ctrl+K palette, Ctrl+F search, T translate mode, Shift+R reader mode, I term inspector,
+  // R ruler, S snip, G keepFigureColor, [ index drawer, ] pin dock, Alt+Left/Right history, Esc close
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -318,10 +709,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
 
       if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
-        const pos = useTabsStore
-          .getState()
-          .navigateHistory(tab.id, e.key === 'ArrowLeft' ? 'back' : 'forward');
-        if (pos) viewerRef.current?.scrollToPosition(pos.pageNumber, pos.scrollTop, true, pos.highlightRect);
+        navigateHistoryPos(e.key === 'ArrowLeft' ? 'back' : 'forward');
         return;
       }
 
@@ -349,6 +737,12 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
         e.preventDefault();
         const prefs = usePreferencesStore.getState();
         prefs.setTranslateViewMode(NEXT_TRANSLATE_MODE[prefs.translateViewMode]);
+      } else if (lower === 'r' && e.shiftKey) {
+        e.preventDefault();
+        usePreferencesStore.getState().setTranslateViewMode('reader');
+      } else if (lower === 'i' && !e.shiftKey) {
+        e.preventDefault();
+        useLayoutStore.getState().openTermSidebar();
       } else if (lower === 'r') {
         e.preventDefault();
         const prefs = usePreferencesStore.getState();
@@ -364,7 +758,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tab.id]);
+  }, [tab.id, navigateHistoryPos]);
 
   const assetsList = useMemo(
     () =>
@@ -386,8 +780,33 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   );
   const pinnedIds = useMemo(() => tab.pinnedItems.map((i) => i.id), [tab.pinnedItems]);
 
+  const handlePageChange = useCallback(
+    (page: number) => {
+      useTabsStore.getState().setTabViewport(tab.id, { currentPage: page });
+      schedulePersistProgress();
+    },
+    [tab.id, schedulePersistProgress],
+  );
+
   const handleJump = useCallback(
     (pageNumber: number, rect?: NormalizedRect, sourceRect?: NormalizedRect, sourcePage?: number) => {
+      if (translateMode === 'reader') {
+        const origin = {
+          pageNumber: sourcePage ?? tab.currentPage,
+          scrollTop: 0,
+          highlightRect: sourceRect,
+        };
+        readerRef.current?.scrollToPage(pageNumber, rect);
+        useTabsStore.getState().setTabViewport(tab.id, { currentPage: pageNumber });
+        useTabsStore.getState().recordJump(tab.id, origin, {
+          pageNumber,
+          scrollTop: 0,
+          highlightRect: rect,
+        });
+        schedulePersistProgress();
+        setHoverTrigger(null);
+        return;
+      }
       const viewer = viewerRef.current;
       if (!viewer) return;
       const origin = {
@@ -405,7 +824,75 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
       }
       setHoverTrigger(null);
     },
-    [tab.id, tab.currentPage],
+    [translateMode, tab.id, tab.currentPage, schedulePersistProgress],
+  );
+
+  const handleLocateInPdf = useCallback(
+    (page: number, rect?: NormalizedRect) => {
+      setHoverTrigger(null);
+      const currentMode = usePreferencesStore.getState().translateViewMode;
+      if (currentMode === 'reader') {
+        const origin = { pageNumber: tab.currentPage, scrollTop: 0 };
+        pendingPdfLocateRef.current = { pageNumber: page, rect };
+        useTabsStore.getState().setTabViewport(tab.id, { currentPage: page, scrollTop: 0 });
+        useTabsStore.getState().recordJump(tab.id, origin, {
+          pageNumber: page,
+          scrollTop: 0,
+          highlightRect: rect,
+        });
+        usePreferencesStore.getState().setTranslateViewMode('overlay');
+        schedulePersistProgress();
+        return;
+      }
+      handleJump(page, rect);
+    },
+    [tab.id, tab.currentPage, schedulePersistProgress, handleJump],
+  );
+
+  const handleExplainAsset = useCallback(
+    (asset: PaperAsset) => {
+      const cached = tab.pdfDoc ? getCachedPageLines(tab.pdfDoc) : undefined;
+      let contextLines: string[] | undefined;
+      if (cached) {
+        const ctx = buildExplanationContext(
+          {
+            asset: {
+              key: asset.key,
+              label: asset.label,
+              caption: asset.caption,
+              pageNumber: asset.pageNumber,
+            },
+            rect: asset.cropRect,
+          },
+          cached,
+          tab.backlinksMap,
+          tab.glossaryMap,
+        );
+        if (ctx.text) {
+          contextLines = [ctx.text];
+        }
+      }
+
+      const haystack = `${asset.label} ${asset.caption}`;
+      const glossaryTerms = Object.values(tab.glossaryMap)
+        .filter((entry) => entry.term && haystack.includes(entry.term))
+        .slice(0, 12);
+
+      const request: ExplainTargetRequest = {
+        kind: asset.kind === 'equation' ? 'equation' : 'asset',
+        title: asset.label,
+        text: asset.caption || asset.label,
+        pageNumber: asset.pageNumber,
+        anchorRect: asset.cropRect,
+        assetKey: asset.key,
+        paperHash: tab.paperHash ?? 'local',
+        paperTitle,
+        contextLines,
+        glossaryTerms: glossaryTerms.length ? glossaryTerms : undefined,
+      };
+      useOverlayStore.getState().setExplainRequest(request);
+    },
+    [tab.pdfDoc, tab.backlinksMap, tab.glossaryMap, tab.paperHash, paperTitle],
   );
 
   const handlePinAsset = useCallback(
@@ -575,9 +1062,54 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   const handleMentionLeave = useCallback(() => {
     setHoverTrigger((prev) => (prev?.locked ? prev : null));
   }, []);
-  const handleMentionClick = useCallback((mention: ReaderMention, anchorEl: HTMLElement) => {
-    setHoverTrigger({ mention, anchorEl, locked: true });
-  }, []);
+  const handleMentionClick = useCallback(
+    (mention: ReaderMention, anchorEl: HTMLElement) => {
+      if ('term' in mention) {
+        const glossaryEntry = findGlossaryEntry(tab.glossaryMap, mention.term);
+        const def = lookupTermDefinition({
+          zh: mention.rawText,
+          en: glossaryEntry?.expansion || mention.term,
+          symbol: glossaryEntry?.kind === 'symbol' ? mention.term : undefined,
+          glossaryEntry,
+        });
+        const pageBlocks = useTranslationStore
+          .getState()
+          .getTabState(tab.id).blocksByPage[mention.pageNumber];
+        const block = findBlockForContext(pageBlocks, {
+          rect: mention.rect,
+          needles: [mention.rawText, mention.term, glossaryEntry?.expansion],
+        });
+        const isSymbol = Boolean(glossaryEntry?.kind === 'symbol' || def?.isSymbol);
+        const resolvedTermId = def && !def.id.startsWith('glossary:') ? def.id : undefined;
+        const payload: TermLookupPayload = {
+          key: glossaryEntry
+            ? `gloss:${glossaryEntry.term}`
+            : resolvedTermId
+              ? isSymbol
+                ? `sym:${resolvedTermId}`
+                : `id:${resolvedTermId}`
+              : `gloss:${mention.term}`,
+          sourceKind: isSymbol ? 'math' : 'glossary',
+          termId: resolvedTermId,
+          zh:
+            def?.zh ||
+            (mention.rawText && mention.rawText !== mention.term ? mention.rawText : mention.term),
+          en: glossaryEntry?.expansion || def?.en || mention.term,
+          symbol: isSymbol ? mention.term : undefined,
+          glossaryEntry,
+          sourcePage: mention.pageNumber,
+          sourceRect: mention.rect,
+          sourceBlockId: block?.id,
+          sourceBlockText: block?.text,
+          translatedBlockText: block?.translated,
+        };
+        handleTermClick(payload, anchorEl);
+        return;
+      }
+      setHoverTrigger({ mention, anchorEl, locked: true });
+    },
+    [tab.id, tab.glossaryMap, handleTermClick],
+  );
   const handleHighlightClick = useCallback((highlight: Highlight, anchorEl: HTMLElement) => {
     setHighlightTarget({ id: highlight.id, anchorEl });
   }, []);
@@ -591,6 +1123,22 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
         run: () => {
           const prefs = usePreferencesStore.getState();
           prefs.setTranslateViewMode(NEXT_TRANSLATE_MODE[prefs.translateViewMode]);
+        },
+      },
+      {
+        id: 'switch-reader-mode',
+        label: t('palette.switchReaderMode'),
+        shortcut: 'Shift+R',
+        run: () => {
+          usePreferencesStore.getState().setTranslateViewMode('reader');
+        },
+      },
+      {
+        id: 'open-term-inspector',
+        label: t('palette.openTermInspector'),
+        shortcut: 'I',
+        run: () => {
+          useLayoutStore.getState().openTermSidebar();
         },
       },
       {
@@ -717,14 +1265,12 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     keepFigureColor,
     snipMode,
     readingRulerEnabled,
+    rubyTermMode,
     onSnip: (pageNumber: number, rect: NormalizedRect) => void handleSnip(pageNumber, rect),
     onCancelSnip: () => useLayoutStore.getState().setSnipMode(false),
     onHighlightClick: handleHighlightClick,
     onRetryBlock: translation.retryBlock,
-    onPageChange: (page: number) => {
-      useTabsStore.getState().setTabViewport(tab.id, { currentPage: page });
-      schedulePersistProgress();
-    },
+    onPageChange: handlePageChange,
     onScaleChange: (s: number) => {
       useTabsStore.getState().setTabViewport(tab.id, { scale: s });
       schedulePersistProgress();
@@ -736,6 +1282,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     onMentionHover: handleMentionHover,
     onMentionLeave: handleMentionLeave,
     onMentionClick: handleMentionClick,
+    onTermClick: handleTermClick,
   };
 
   const bilingualPaneProps = {
@@ -750,6 +1297,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     onMentionHover: handleMentionHover,
     onMentionLeave: handleMentionLeave,
     onMentionClick: handleMentionClick,
+    onTermClick: handleTermClick,
   };
 
   const pinDockProps = {
@@ -760,6 +1308,11 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
     items: tab.pinnedItems,
     paperHash: tab.paperHash ?? undefined,
     paperTitle,
+    glossaryMap: tab.glossaryMap,
+    backlinksMap: tab.backlinksMap,
+    glossaryMentionsByPage: tab.glossaryMentionsByPage,
+    onOpenSettings: () => setTranslateSettingsOpen(true),
+    onPinGlossary: handlePinGlossary,
     onPinAsset: handlePinAsset,
     onUnpin: (id: string) => useTabsStore.getState().unpinItem(tab.id, id),
     onToggleCollapse: (id: string) => useTabsStore.getState().togglePinCollapse(tab.id, id),
@@ -901,10 +1454,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
               <button
                 type="button"
                 disabled={tab.historyCursor <= 0}
-                onClick={() => {
-                  const pos = useTabsStore.getState().navigateHistory(tab.id, 'back');
-                  if (pos) viewerRef.current?.scrollToPosition(pos.pageNumber, pos.scrollTop, true, pos.highlightRect);
-                }}
+                onClick={() => navigateHistoryPos('back')}
                 className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-paper-ink hover:bg-paper-bg disabled:opacity-30"
               >
                 <ArrowLeft className="h-3.5 w-3.5 text-paper-gold" /> {t('reader.backToLine')}
@@ -912,10 +1462,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
               <button
                 type="button"
                 disabled={tab.historyCursor >= tab.jumpHistory.length}
-                onClick={() => {
-                  const pos = useTabsStore.getState().navigateHistory(tab.id, 'forward');
-                  if (pos) viewerRef.current?.scrollToPosition(pos.pageNumber, pos.scrollTop, true, pos.highlightRect);
-                }}
+                onClick={() => navigateHistoryPos('forward')}
                 className="rounded-full p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink disabled:opacity-30"
                 aria-label={t('history.forward')}
               >
@@ -932,7 +1479,25 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
             </div>
           )}
 
-          <PdfViewport ref={viewerRef} {...viewportProps} />
+          {translateMode === 'reader' ? (
+            <ReflowReaderView
+              ref={readerRef}
+              tab={tab}
+              translation={translation}
+              rubyTermMode={rubyTermMode}
+              onPageChange={handlePageChange}
+              onLocateInPdf={handleLocateInPdf}
+              onPinAsset={handlePinAsset}
+              onExplainAsset={handleExplainAsset}
+              onOpenSettings={() => setTranslateSettingsOpen(true)}
+              onMentionHover={handleMentionHover}
+              onMentionLeave={handleMentionLeave}
+              onMentionClick={handleMentionClick}
+              onTermClick={handleTermClick}
+            />
+          ) : (
+            <PdfViewport ref={viewerRef} {...viewportProps} />
+          )}
 
           <SelectionToolbar
             tabId={tab.id}

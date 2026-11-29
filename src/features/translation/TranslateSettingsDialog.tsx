@@ -21,6 +21,7 @@ import {
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 import { testDesktopTranslation } from '../../services/desktopTranslator';
+import { resolveTermDisplayStyle } from '../../services/termDefinitions';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTranslationStore } from '../../state/translationStore';
@@ -306,6 +307,16 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
 
   const currentStress = draft.stressFactor ?? 1.08;
   const currentRubyMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
+  const shortSpecimenStyle = resolveTermDisplayStyle({
+    baseZh: '词元',
+    enRuby: 'token',
+    mode: currentRubyMode,
+  });
+  const longSpecimenStyle = resolveTermDisplayStyle({
+    baseZh: '缩放点积注意力',
+    enRuby: 'scaled dot-product attention',
+    mode: currentRubyMode,
+  });
 
   return (
     <ModalDialog
@@ -711,37 +722,22 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
           <span>{t('translate.useGlossaryPrompt')}</span>
         </label>
 
-        {/* Term Ruby Annotations (EN over ZH) */}
+        {/* Term Annotations (Choice 1.1: smart / underline / all / off) */}
         <div className="mt-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-paper-muted">
-              {t('translate.rubyModeLabel')}
-            </span>
-            {currentRubyMode !== 'off' && (
-              <span
-                aria-hidden="true"
-                className="rounded border border-paper-border/80 bg-paper-bg px-1.5 py-0.5 font-serif text-[11px] leading-[1.7] text-paper-ink"
-              >
-                <ruby className="overlay-ruby-term">
-                  词元
-                  <rp>(</rp>
-                  <rt className="overlay-ruby-rt">token</rt>
-                  <rp>)</rp>
-                </ruby>
-              </span>
-            )}
-          </div>
+          <span className="text-[11px] font-medium text-paper-muted">
+            {t('translate.rubyModeLabel')}
+          </span>
           <p className="mt-0.5 text-[11px] leading-relaxed text-paper-muted">
             {t('translate.rubyModeHint')}
           </p>
           <div
             role="group"
             aria-label={t('translate.rubyModeLabel')}
-            className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg border border-paper-border bg-paper-bg p-0.5"
+            className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg border border-paper-border bg-paper-bg p-1"
           >
             {(
               [
-                ['smart', t('translate.rubyModeSmart')],
+                ['smart', t('translate.rubyModeSmart11')],
                 ['underline', t('translate.rubyModeUnderline')],
                 ['all', t('translate.rubyModeAll')],
                 ['off', t('translate.rubyModeOff')],
@@ -752,19 +748,81 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
                 <button
                   key={modeValue}
                   type="button"
+                  data-ruby-mode-option={modeValue}
                   aria-pressed={selected}
                   onClick={() => setDraft((prev) => ({ ...prev, rubyTermMode: modeValue }))}
                   className={clsx(
-                    'rounded-md px-2 py-1 text-[11px] font-medium transition',
+                    'rounded-md px-2.5 py-1.5 text-left text-[11px] font-medium transition',
                     selected
-                      ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-border'
-                      : 'text-paper-muted hover:text-paper-ink',
+                      ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-goldborder'
+                      : 'text-paper-muted hover:bg-paper-card/50 hover:text-paper-ink',
                   )}
                 >
                   {label}
                 </button>
               );
             })}
+          </div>
+
+          {/* Live Visual Preview Specimen */}
+          <div
+            data-ruby-specimen={currentRubyMode}
+            className="mt-2 rounded-lg border border-paper-border/80 bg-paper-bg/75 px-3 py-2"
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px] text-paper-muted">
+              <span>{locale === 'zh-CN' ? '排版实时预览' : 'Live Typography Preview'}</span>
+              <span className="font-mono text-[10px] text-paper-goldtext">
+                {currentRubyMode === 'smart'
+                  ? '1.1 · ruby + dotted'
+                  : currentRubyMode === 'underline'
+                    ? 'dotted · 0 <rt>'
+                    : currentRubyMode === 'all'
+                      ? 'all <ruby>'
+                      : 'plain'}
+              </span>
+            </div>
+            <p className="mt-1.5 font-serif text-[13px] leading-[1.95] text-paper-ink">
+              每个{' '}
+              {shortSpecimenStyle === 'ruby' ? (
+                <ruby className="overlay-ruby-term" title="词元 · token">
+                  词元
+                  <rp>(</rp>
+                  <rt className="overlay-ruby-rt">token</rt>
+                  <rp>)</rp>
+                </ruby>
+              ) : shortSpecimenStyle === 'underline' ? (
+                <span
+                  className="overlay-term-underline border-b border-dotted border-paper-gold/80 pb-[1px]"
+                  title="词元 · token"
+                >
+                  词元
+                </span>
+              ) : (
+                <span>词元</span>
+              )}{' '}
+              均通过{' '}
+              {longSpecimenStyle === 'ruby' ? (
+                <ruby
+                  className="overlay-ruby-term"
+                  title="缩放点积注意力 · scaled dot-product attention"
+                >
+                  缩放点积注意力
+                  <rp>(</rp>
+                  <rt className="overlay-ruby-rt">scaled dot-product attention</rt>
+                  <rp>)</rp>
+                </ruby>
+              ) : longSpecimenStyle === 'underline' ? (
+                <span
+                  className="overlay-term-underline border-b border-dotted border-paper-gold/80 pb-[1px]"
+                  title="缩放点积注意力 · scaled dot-product attention"
+                >
+                  缩放点积注意力
+                </span>
+              ) : (
+                <span>缩放点积注意力</span>
+              )}{' '}
+              聚合上下文信息。
+            </p>
           </div>
         </div>
 

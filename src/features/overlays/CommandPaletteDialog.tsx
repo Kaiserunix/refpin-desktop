@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { Theme, TranslateViewMode } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
+import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import type {
@@ -359,6 +360,22 @@ export function CommandPaletteDialog({
         },
       },
       {
+        id: 'builtin-switch-reader-mode',
+        label: t('palette.switchReaderMode'),
+        shortcut: 'Shift+R',
+        run: () => {
+          usePreferencesStore.getState().setTranslateViewMode('reader');
+        },
+      },
+      {
+        id: 'builtin-open-term-inspector',
+        label: t('palette.openTermInspector'),
+        shortcut: 'I',
+        run: () => {
+          useLayoutStore.getState().openTermSidebar();
+        },
+      },
+      {
         id: 'builtin-toggle-theme',
         label: t('palette.toggleTheme'),
         run: () => {
@@ -610,7 +627,7 @@ export function CommandPaletteDialog({
     const perGroupCap: Record<GroupId, number> = trimmed
       ? {
           page: 1,
-          actions: 8,
+          actions: 12,
           assets: 10,
           outline: 8,
           glossary: 8,
@@ -619,7 +636,7 @@ export function CommandPaletteDialog({
         }
       : {
           page: 1,
-          actions: 10,
+          actions: 14,
           assets: 6,
           outline: 6,
           glossary: 4,

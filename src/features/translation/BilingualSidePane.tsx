@@ -17,11 +17,17 @@ import {
   Trash2,
 } from 'lucide-react';
 import clsx from 'clsx';
-import type { OllamaModelInfo, TranslateProfile } from '../../domain/desktop';
+import type {
+  OllamaModelInfo,
+  RubyTermMode,
+  TermLookupPayload,
+  TranslateProfile,
+} from '../../domain/desktop';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 import { probeOllamaModels } from '../../services/desktopTranslator';
+import { resolveTermDisplayStyle } from '../../services/termDefinitions';
 import type { DesktopTranslationController } from '../../services/useDesktopTranslation';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
@@ -46,27 +52,29 @@ export interface BilingualSidePaneProps {
   onMentionHover?: (mention: ReaderMention, anchor: HTMLElement) => void;
   onMentionLeave?: () => void;
   onMentionClick?: (mention: ReaderMention, anchor: HTMLElement) => void;
+  onTermClick?: (payload: TermLookupPayload, anchor: HTMLElement) => void;
 }
 
 type GlobalSourceMode = 'bilingual' | 'only' | 'original';
 
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 760;
-const HAS_HAN_RE = /\p{Script=Han}/u;
-const HAS_LATIN_RE = /[A-Za-z]/;
 
-function blockHasRubySegments(block: TranslatedBlock): boolean {
-  if (!block.segments?.length) return false;
+function blockHasRubySegments(block: TranslatedBlock, mode: RubyTermMode): boolean {
+  if (!block.segments?.length || mode === 'off' || mode === 'underline' || block.isHeading) {
+    return false;
+  }
   return block.segments.some((seg) => {
     if (seg.kind !== 'ruby' && seg.kind !== 'glossary') return false;
     const base = (seg.kind === 'ruby' ? seg.text : seg.label || seg.term).trim();
     const ruby = seg.ruby?.trim() ?? '';
-    return Boolean(
-      base &&
-        ruby &&
-        HAS_HAN_RE.test(base) &&
-        HAS_LATIN_RE.test(ruby) &&
-        base.toLowerCase() !== ruby.toLowerCase(),
+    return (
+      resolveTermDisplayStyle({
+        baseZh: base,
+        enRuby: ruby,
+        mode,
+        isHeading: block.isHeading,
+      }) === 'ruby'
     );
   });
 }
@@ -114,11 +122,13 @@ export function BilingualSidePane({
   onMentionHover,
   onMentionLeave,
   onMentionClick,
+  onTermClick,
 }: BilingualSidePaneProps) {
   const { t } = useI18n();
   const storeWidth = useLayoutStore((s) => s.bilingualWidth);
   const resolvedWidth = width ?? storeWidth;
   const profile = usePreferencesStore((s) => s.translateProfile);
+  const rubyTermMode = usePreferencesStore((s) => s.translateProfile.rubyTermMode ?? 'smart');
   const setTranslateProfile = usePreferencesStore((s) => s.setTranslateProfile);
   const showToast = useOverlayStore((s) => s.showToast);
 
@@ -611,7 +621,7 @@ export function BilingualSidePane({
             const isHovered = hoveredBlockId === block.id;
             const isRetrying = Boolean(retryingIds[block.id]);
             const isFlipped = Boolean(cardSourceOverrides[block.id]);
-            const hasRuby = blockHasRubySegments(block);
+            const hasRuby = blockHasRubySegments(block, rubyTermMode);
 
             // Resolve per-card display behavior from global sourceMode + per-card toggle:
             // - 'bilingual': default shows translated + full original; toggled flips to original-only
@@ -685,9 +695,19 @@ export function BilingualSidePane({
                     <OverlayRichText
                       text={block.translated}
                       segments={block.segments}
+                      rubyTermMode={rubyTermMode}
+                      isHeading={block.isHeading}
+                      blockContext={{
+                        pageNumber: block.pageNumber,
+                        blockId: block.id,
+                        rect: block.rect,
+                        sourceText: block.text,
+                        translatedText: block.translated,
+                      }}
                       onMentionHover={onMentionHover}
                       onMentionLeave={onMentionLeave}
                       onMentionClick={onMentionClick}
+                      onTermClick={onTermClick}
                     />
                   ) : block.error ? (
                     <button
