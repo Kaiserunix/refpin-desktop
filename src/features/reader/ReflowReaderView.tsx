@@ -467,7 +467,7 @@ const ReaderPageSection = memo(function ReaderPageSection({
     <section
       data-reader-page={pageNumber}
       aria-label={t('readerMode.pageBadge', { page: pageNumber })}
-      className={clsx(pageNumber > 1 && 'mt-10 pt-2')}
+      className={clsx('scroll-mt-14', pageNumber > 1 && 'mt-10 pt-2')}
     >
       {/* Subtle editorial folio / page divider */}
       <div
@@ -590,10 +590,13 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
     const translateProfile = usePreferencesStore((s) => s.translateProfile);
 
     const scrollRef = useRef<HTMLDivElement>(null);
+    const sheetRef = useRef<HTMLElement>(null);
     const rafRef = useRef<number | null>(null);
     const highlightTimerRef = useRef<number | null>(null);
     const lastReportedPageRef = useRef<number>(Math.max(1, tab.currentPage || 1));
     const didInitialScrollTabRef = useRef<string | null>(null);
+    const initialAnchorPageRef = useRef<number | null>(null);
+    const userScrolledRef = useRef(false);
     const triggeredTranslatePagesRef = useRef<Set<number>>(new Set());
     const extractingPagesRef = useRef<Set<number>>(new Set());
 
@@ -652,6 +655,8 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
       setExpandedOriginalIds({});
       setRetryingIds({});
       setHighlightedItemId(null);
+      userScrolledRef.current = false;
+      initialAnchorPageRef.current = initial > 1 ? initial : null;
       triggeredTranslatePagesRef.current = new Set();
       extractingPagesRef.current = new Set();
       setExtractingSet(new Set());
@@ -938,27 +943,59 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
       [scrollToPage],
     );
 
-    // On initial mount or tab switch, align viewport to tab.currentPage
-    useLayoutEffect(() => {
-      if (didInitialScrollTabRef.current === tab.id) return;
-      didInitialScrollTabRef.current = tab.id;
-      const targetPage = Math.min(totalPages, Math.max(1, tab.currentPage || 1));
-      if (targetPage > 1) {
-        const container = scrollRef.current;
-        const pageEl = container?.querySelector<HTMLElement>(
-          `[data-reader-page="${targetPage}"]`,
-        );
-        if (container && pageEl) {
-          const cRect = container.getBoundingClientRect();
-          const pRect = pageEl.getBoundingClientRect();
-          if (cRect.height > 0 && pRect.top !== cRect.top) {
-            container.scrollTop += pRect.top - cRect.top - 72;
-          } else if (typeof pageEl.scrollIntoView === 'function') {
-            pageEl.scrollIntoView({ block: 'start' });
-          }
-        }
+    const alignToTargetPageTop = useCallback((targetPage: number) => {
+      const container = scrollRef.current;
+      const pageEl = container?.querySelector<HTMLElement>(
+        `[data-reader-page="${targetPage}"]`,
+      );
+      if (!container || !pageEl) return;
+      const cRect = container.getBoundingClientRect();
+      const pRect = pageEl.getBoundingClientRect();
+      if (cRect.height > 0 && pRect.top !== cRect.top) {
+        container.scrollTop = Math.max(0, container.scrollTop + pRect.top - cRect.top - 52);
+      } else if (typeof pageEl.scrollIntoView === 'function') {
+        pageEl.scrollIntoView({ block: 'start' });
       }
-    }, [tab.id, tab.currentPage, totalPages]);
+    }, []);
+
+    // On initial mount or tab switch, align viewport to tab.currentPage and re-anchor
+    // while pre-target observed pages settle before the user's first manual scroll.
+    useLayoutEffect(() => {
+      const targetPage = Math.min(totalPages, Math.max(1, tab.currentPage || 1));
+      if (didInitialScrollTabRef.current !== tab.id) {
+        didInitialScrollTabRef.current = tab.id;
+        userScrolledRef.current = false;
+        initialAnchorPageRef.current = targetPage > 1 ? targetPage : null;
+        if (targetPage > 1) {
+          alignToTargetPageTop(targetPage);
+        }
+        return;
+      }
+      if (!userScrolledRef.current && initialAnchorPageRef.current && initialAnchorPageRef.current > 1) {
+        alignToTargetPageTop(initialAnchorPageRef.current);
+      }
+    }, [tab.id, tab.currentPage, totalPages, fallbackVersion, translation.blocksByPage, alignToTargetPageTop]);
+
+    useEffect(() => {
+      const anchorPage = initialAnchorPageRef.current;
+      const sheet = sheetRef.current;
+      if (!anchorPage || anchorPage <= 1 || !sheet || typeof ResizeObserver === 'undefined') {
+        return;
+      }
+      const ro = new ResizeObserver(() => {
+        if (userScrolledRef.current || !initialAnchorPageRef.current) {
+          ro.disconnect();
+          return;
+        }
+        alignToTargetPageTop(initialAnchorPageRef.current);
+      });
+      ro.observe(sheet);
+      const timer = window.setTimeout(() => ro.disconnect(), 3000);
+      return () => {
+        window.clearTimeout(timer);
+        ro.disconnect();
+      };
+    }, [tab.id, alignToTargetPageTop]);
 
     useEffect(
       () => () => {
@@ -1007,6 +1044,15 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
         ref={scrollRef}
         data-reader-root
         data-reader-source-mode={readerSourceMode}
+        onWheel={() => {
+          userScrolledRef.current = true;
+        }}
+        onTouchStart={() => {
+          userScrolledRef.current = true;
+        }}
+        onPointerDown={() => {
+          userScrolledRef.current = true;
+        }}
         onScroll={handleScroll}
         className="relative flex h-full w-full flex-col overflow-y-auto bg-paper-bg"
       >
@@ -1137,7 +1183,10 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
 
         {/* Centered Editorial Reading Sheet */}
         <div className="mx-auto w-full max-w-[860px] flex-1 px-3 py-5 sm:px-6 sm:py-8">
-          <article className="rounded-2xl border border-paper-border/75 bg-paper-surface shadow-paper">
+          <article
+            ref={sheetRef}
+            className="rounded-2xl border border-paper-border/75 bg-paper-surface shadow-paper"
+          >
             <div className="mx-auto max-w-[74ch] px-6 py-8 sm:px-10 sm:py-10">
               {/* Unconfigured API Prompt (non-blocking: still shows extracted prose & figures below) */}
               {!configured && !hasAnyTranslatedBlocks && (

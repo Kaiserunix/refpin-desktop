@@ -369,4 +369,27 @@ describe('detectPageLayoutZones', () => {
     const ligoZones = await detectPageLayoutZones(ligoPage, ligoLines, { docIsTwoCol: true });
     expect(ligoZones.zones.filter((z) => z.kind === 'equation')).toHaveLength(0);
   });
+
+  it('absorbs panel tags (a, b) and decimal quantity callouts ("38.9 GW announced") above charts instead of treating them as heading barriers', async () => {
+    const page = mockOpPage(
+      3,
+      [OPS.save, OPS.transform, OPS.paintImageXObject, OPS.restore],
+      [[], [760, 0, 0, 340, 120, 235], ['energy_fig1'], []],
+    );
+    const lines: TextLine[] = [
+      textLine('a', { pageNumber: 3, x: 0.19, y: 0.215, width: 0.009 }),
+      textLine('b', { pageNumber: 3, x: 0.42, y: 0.215, width: 0.009 }),
+      textLine('38.9 GW announced', { pageNumber: 3, x: 0.193, y: 0.227, width: 0.093 }),
+      textLine('120', { pageNumber: 3, x: 0.428, y: 0.233, width: 0.017 }),
+      textLine('Fig. 1 | Nearly flat 38.9 GW data-centre demand and supply expansion.', {
+        pageNumber: 3,
+        x: 0.12,
+        y: 0.6,
+        width: 0.76,
+      }),
+    ];
+    const result = await detectPageLayoutZones(page, lines, { docIsTwoCol: false });
+    expect(result.figureRects).toHaveLength(1);
+    expect(result.figureRects[0].y).toBeLessThanOrEqual(0.216);
+  });
 });

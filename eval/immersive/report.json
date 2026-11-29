@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-29T04:02:00.680Z",
-  "gitCommit": "4aa7459",
+  "generatedAt": "2026-11-29T04:34:33.900Z",
+  "gitCommit": "b3f601f",
   "stressFactor": 1.25,
   "rubyMode": "smart",
   "rubyAnnotatorActive": true,
@@ -20,13 +20,13 @@
       "M4": 97.42,
       "M5": 99.66,
       "M6": 99.54,
-      "M7": 98.9,
-      "S_total": 98.44
+      "M7": 99.04,
+      "S_total": 98.45
     },
     "minPaperScore": 97.54,
     "minPaperId": "ligo-gw150914",
     "maxChartPixelMaePct": 0.02,
-    "maxEnglishResidueRatePct": 0.24,
+    "maxEnglishResidueRatePct": 0.18,
     "totalFunctionWordResidue": 0,
     "totalShowcaseFunctionWordResidue": 0,
     "totalGibberishRepetitions": 0,
@@ -61,8 +61,8 @@
           "M4": 99.85,
           "M5": 99.57,
           "M6": 99.21,
-          "M7": 97.12,
-          "S_total": 98.93
+          "M7": 97.84,
+          "S_total": 99
         },
         "details": {
           "m1": {
@@ -115,8 +115,8 @@
             "domOverflowCount": 0
           },
           "m7": {
-            "englishResidueWords": 8,
-            "englishResidueRatePct": 0.24,
+            "englishResidueWords": 6,
+            "englishResidueRatePct": 0.18,
             "functionWordResidueCount": 0,
             "showcaseFunctionWordResidueCount": 0,
             "gibberishRepetitionCount": 0,

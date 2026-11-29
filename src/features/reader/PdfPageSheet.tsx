@@ -478,14 +478,17 @@ export const PdfPageSheet = memo(function PdfPageSheet({
     const cornerRadius = 6 * dpr;
     const strokeWidth = Math.max(1, dpr);
     const strokeInset = strokeWidth / 2;
+    const padX = Math.round(3 * dpr);
+    const padTop = Math.round(2 * dpr);
+    const padBottom = Math.round(2 * dpr);
     const borderColor =
       theme === 'dark' ? 'rgba(255, 255, 255, 0.11)' : 'rgba(41, 35, 30, 0.09)';
 
     for (const rect of figureRects ?? []) {
-      const sx = Math.max(0, Math.floor(rect.x * cw));
-      const sy = Math.max(0, Math.floor(rect.y * ch));
-      const ex = Math.min(cw, Math.ceil((rect.x + rect.width) * cw));
-      const ey = Math.min(ch, Math.ceil((rect.y + rect.height) * ch));
+      const sx = Math.max(0, Math.floor(rect.x * cw) - padX);
+      const sy = Math.max(0, Math.floor(rect.y * ch) - padTop);
+      const ex = Math.min(cw, Math.ceil((rect.x + rect.width) * cw) + padX);
+      const ey = Math.min(ch, Math.ceil((rect.y + rect.height) * ch) + padBottom);
       const sw = ex - sx;
       const sh = ey - sy;
       if (sw <= 1 || sh <= 1) continue;

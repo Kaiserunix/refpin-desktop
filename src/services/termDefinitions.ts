@@ -1651,7 +1651,7 @@ export function resolveTermDisplayStyle(params: ResolveTermDisplayStyleParams): 
 
   const hasWhitespace = /\s/.test(enRuby);
   const estimatedRtWidthEm = enRuby.length * 0.54 * 0.48;
-  const maxBaseWidthEm = baseZh.length * 1.15;
+  const maxBaseWidthEm = baseZh.length * 0.92;
 
   if (!hasWhitespace && enRuby.length <= 10 && estimatedRtWidthEm <= maxBaseWidthEm) {
     return 'ruby';

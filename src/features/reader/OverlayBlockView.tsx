@@ -379,9 +379,10 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     block.rect.x >= 0.14 &&
     Math.abs(block.rect.x + block.rect.width / 2 - 0.5) <= 0.09;
 
-  const { visualUnits, rubyCount, rubySignature } = useMemo(() => {
+  const { visualUnits, mathUnits, rubyCount, rubySignature } = useMemo(() => {
     if (block.segments?.length) {
       let total = 0;
+      let mathTotal = 0;
       let count = 0;
       let rtChars = 0;
       for (const seg of block.segments) {
@@ -416,7 +417,11 @@ export const OverlayBlockView = memo(function OverlayBlockView({
           } else {
             total += baseUnits;
           }
-        } else if (seg.kind === 'text' || seg.kind === 'math') {
+        } else if (seg.kind === 'math') {
+          const units = measureVisualEmUnits(seg.text);
+          total += units;
+          mathTotal += units;
+        } else if (seg.kind === 'text') {
           total += measureVisualEmUnits(seg.text);
         } else if (seg.kind === 'citation') {
           total += measureVisualEmUnits(seg.label || seg.citation.rawText) * 0.9 + 0.9;
@@ -424,6 +429,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       }
       return {
         visualUnits: Math.max(1, total),
+        mathUnits: mathTotal,
         rubyCount: count,
         rubySignature: `${rubyTermMode}:${count}:${rtChars}`,
       };
@@ -434,6 +440,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     }
     return {
       visualUnits: Math.max(1, total),
+      mathUnits: 0,
       rubyCount: 0,
       rubySignature: `${rubyTermMode}:0:0`,
     };
@@ -445,6 +452,11 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     rubyTermMode,
     trailingCitations,
   ]);
+
+  const isShortMathBridge =
+    overlayKind === 'body' &&
+    mathUnits > 0 &&
+    (visualUnits < 24 || mathUnits / Math.max(1, visualUnits) > 0.42);
 
   const hasRuby = rubyCount > 0;
   const canonicalTarget = useMemo(
@@ -791,6 +803,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       data-page={block.pageNumber}
       data-overlay-kind={overlayKind}
       data-centered={isCenteredHeading ? 'true' : undefined}
+      data-align-left={isShortMathBridge ? 'true' : undefined}
       data-body-fs={String(pageTypoScale?.bodyFs ?? activeFit.fontSize)}
       data-overlay-peeking={isPeeking ? 'true' : 'false'}
       data-overlay-overflow={activeFit.clipped ? 'true' : 'false'}
@@ -806,7 +819,11 @@ export const OverlayBlockView = memo(function OverlayBlockView({
           : 'overflow-hidden',
         !isExpanded && hovered && 'z-20',
         isPeeking && 'rounded-[2px] ring-1 ring-dashed ring-paper-gold/60',
-        overlayKind === 'heading' ? 'text-left font-semibold tracking-tight' : 'text-justify',
+        overlayKind === 'heading'
+          ? 'text-left font-semibold tracking-tight'
+          : isShortMathBridge
+            ? 'text-left'
+            : 'text-justify',
         overlayKind === 'caption' && 'text-paper-ink/90',
         overlayKind === 'footnote' && 'text-paper-ink/85',
       )}

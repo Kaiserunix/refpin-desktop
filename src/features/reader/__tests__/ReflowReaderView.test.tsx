@@ -408,6 +408,71 @@ describe('interleavePageContent pure helper', () => {
       'asset:tab-1',
     ]);
   });
+
+  it('upgrades truncated multi-panel assetsMap figures to fuller pageZones union BEFORE step 2 and merges adjacent top banners', () => {
+    // Simulates energy-econ-dc p.3 (assetsMap only cropped bottom panels c/d/e, while pageZones.figureRects
+    // covers all 5 panels a-e) and topological-pk p.4 (separate captionless top banner zone right above fig-1).
+    const blocks: TranslatedBlock[] = [
+      makeBlock({
+        id: 'p3-top-prose',
+        pageNumber: 3,
+        text: 'Results overview paragraph.',
+        translated: '结果概述段落。',
+        rect: { x: 0.08, y: 0.06, width: 0.84, height: 0.08 },
+      }),
+      makeBlock({
+        id: 'p3-cap',
+        pageNumber: 3,
+        text: 'Fig. 1 | Multi-panel capacity outlook.',
+        translated: '图 1｜多面板装机容量展望。',
+        isCaption: true,
+        rect: { x: 0.08, y: 0.62, width: 0.84, height: 0.04 },
+      }),
+    ];
+
+    const truncatedFig = makeAsset({
+      key: 'fig-1',
+      kind: 'figure',
+      label: 'Figure 1',
+      pageNumber: 3,
+      cropRect: { x: 0.08, y: 0.36, width: 0.84, height: 0.24 },
+      imageUrl: 'data:image/png;base64,TRUNCATED_BOTTOM_ONLY',
+    });
+
+    const fullPanelsRect = { x: 0.07, y: 0.22, width: 0.86, height: 0.38 };
+    const topBannerRect = { x: 0.08, y: 0.175, width: 0.84, height: 0.032 };
+
+    const flow = interleavePageContent({
+      pageNumber: 3,
+      blocks,
+      assetsMap: { 'fig-1': truncatedFig },
+      pageZones: {
+        pageNumber: 3,
+        isTwoCol: false,
+        figureRects: [fullPanelsRect],
+        zones: [
+          { kind: 'figure', rect: topBannerRect },
+          { kind: 'figure', rect: fullPanelsRect, sourceKey: 'fig-1' },
+        ],
+      },
+    });
+
+    // Only ONE unified Figure 1 card — no duplicate orphan banner card!
+    const assets = flow.filter((item) => item.kind === 'asset');
+    expect(assets).toHaveLength(1);
+    const figItem = assets[0];
+    expect(figItem.id).toBe('asset:fig-1');
+    if (figItem.kind === 'asset') {
+      // Expanded upward to include both panels a/b (0.22) AND the adjacent top banner (0.175),
+      // clamped below p3-top-prose (bottom = 0.14)
+      expect(figItem.rect.y).toBeLessThanOrEqual(0.175);
+      expect(figItem.rect.y).toBeGreaterThanOrEqual(0.14);
+      expect(figItem.rect.y + figItem.rect.height).toBeGreaterThanOrEqual(0.6);
+      // Stale truncated imageUrl cleared so ReaderAssetCard triggers a fresh recrop
+      expect(figItem.asset.imageUrl).toBeUndefined();
+      expect(figItem.captionBlock?.id).toBe('p3-cap');
+    }
+  });
 });
 
 describe('ReflowReaderView component', () => {

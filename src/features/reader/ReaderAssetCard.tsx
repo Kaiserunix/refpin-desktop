@@ -188,6 +188,10 @@ function inferColumn(rect: NormalizedRect, isTwoCol: boolean, explicit?: PageCol
   return center < 0.5 ? 'left' : 'right';
 }
 
+function rectArea(r: NormalizedRect): number {
+  return Math.max(0, r.width) * Math.max(0, r.height);
+}
+
 function unionRect(a: NormalizedRect, b: NormalizedRect): NormalizedRect {
   const left = Math.min(a.x, b.x);
   const top = Math.min(a.y, b.y);
@@ -272,6 +276,183 @@ export function interleavePageContent({
         sortRect: asset.cropRect,
         column: inferColumn(asset.cropRect, isTwoCol),
       });
+    }
+  }
+
+  // 1b. Upgrade assetsMap figure/chart/table rects using fuller multi-panel pageZones
+  // BEFORE step 2 runs so truncated crops (e.g. Energy Fig. 1 missing a/b, Topological Fig. 1
+  // missing top banner, LIGO Fig. 1 tight axis borders) expand to the full visual union
+  // and step 2 naturally deduplicates overlapping sub-zones.
+  const visualUpgradeZones: Array<{
+    rect: NormalizedRect;
+    sourceKey?: string;
+    kind: VisualZoneKind;
+    fromFigureRects?: boolean;
+  }> = [];
+  if (pageZones?.zones?.length) {
+    for (const z of pageZones.zones) {
+      if (VISUAL_ZONE_KINDS.has(z.kind) && isZoneLargeEnough(z)) {
+        visualUpgradeZones.push({
+          rect: z.rect,
+          sourceKey: z.sourceKey,
+          kind: z.kind as VisualZoneKind,
+        });
+      }
+    }
+  }
+  if (pageZones?.figureRects?.length) {
+    for (const fr of pageZones.figureRects) {
+      if (fr.width >= 0.08 && fr.height >= 0.03) {
+        visualUpgradeZones.push({ rect: fr, kind: 'figure', fromFigureRects: true });
+      }
+    }
+  }
+
+  const hasNonCaptionProseBetween = (upper: NormalizedRect, lower: NormalizedRect): boolean => {
+    const bandTop = upper.y + upper.height;
+    const bandBottom = lower.y;
+    if (bandBottom <= bandTop + 0.002) return false;
+    const minX = Math.min(upper.x, lower.x);
+    const maxX = Math.max(upper.x + upper.width, lower.x + lower.width);
+    return blocks.some((b) => {
+      if (b.isCaption) return false;
+      const bCenterY = b.rect.y + b.rect.height / 2;
+      if (bCenterY < bandTop || bCenterY > bandBottom) return false;
+      const hOverlap = Math.min(maxX, b.rect.x + b.rect.width) - Math.max(minX, b.rect.x);
+      return hOverlap > 0.03;
+    });
+  };
+
+  const isVerticallyAdjacentSubPanel = (a: NormalizedRect, b: NormalizedRect): boolean => {
+    const upper = a.y <= b.y ? a : b;
+    const lower = a.y <= b.y ? b : a;
+    const gap = lower.y - (upper.y + upper.height);
+    if (gap < -0.005 || gap > 0.032) return false;
+    if (horizontalOverlapRatio(upper, lower) < 0.45) return false;
+    return !hasNonCaptionProseBetween(upper, lower);
+  };
+
+  const clampPadAwayFromBlocks = (
+    base: NormalizedRect,
+    padX: number,
+    padTop: number,
+    padBottom: number,
+  ): NormalizedRect => {
+    let x0 = Math.max(0, base.x - padX);
+    let y0 = Math.max(0, base.y - padTop);
+    let x1 = Math.min(1, base.x + base.width + padX);
+    let y1 = Math.min(1, base.y + base.height + padBottom);
+    const origY0 = base.y;
+    const origY1 = base.y + base.height;
+    for (const b of blocks) {
+      const bx0 = b.rect.x;
+      const by0 = b.rect.y;
+      const bx1 = b.rect.x + b.rect.width;
+      const by1 = b.rect.y + b.rect.height;
+      const hOverlap = Math.min(x1, bx1) - Math.max(x0, bx0);
+      if (hOverlap > 0.02) {
+        if (by1 <= origY0 + 0.002 && by1 > y0) {
+          y0 = Math.min(origY0, by1 + 0.002);
+        }
+        if (by0 >= origY1 - 0.002 && by0 < y1) {
+          y1 = Math.max(origY1, by0 - 0.002);
+        }
+      }
+      const vOverlap = Math.min(y1, by1) - Math.max(y0, by0);
+      if (vOverlap > 0.015) {
+        if (bx1 <= base.x + 0.002 && bx1 > x0) {
+          x0 = Math.min(base.x, bx1 + 0.002);
+        }
+        if (bx0 >= base.x + base.width - 0.002 && bx0 < x1) {
+          x1 = Math.max(base.x + base.width, bx0 - 0.002);
+        }
+      }
+    }
+    return {
+      x: x0,
+      y: y0,
+      width: Math.max(0.01, x1 - x0),
+      height: Math.max(0.01, y1 - y0),
+    };
+  };
+
+  for (const existing of assetItems) {
+    if (
+      existing.zoneKind !== 'figure' &&
+      existing.zoneKind !== 'chart' &&
+      existing.zoneKind !== 'table'
+    ) {
+      continue;
+    }
+    const origRect = existing.rect;
+    let mergedRect = origRect;
+    let expandedByZone = false;
+    let matchedFigureRect = false;
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      let passChanged = false;
+      for (const uz of visualUpgradeZones) {
+        const sameCategory =
+          existing.zoneKind === 'table'
+            ? uz.kind === 'table'
+            : uz.kind === 'figure' || uz.kind === 'chart';
+        if (!sameCategory) continue;
+        const keyMatch = Boolean(uz.sourceKey && uz.sourceKey === existing.asset.key);
+        const overlapMatch = rectOverlapRatio(uz.rect, mergedRect) > 0.3 + 1e-6;
+        const adjacentPanelMatch =
+          (existing.zoneKind === 'figure' || existing.zoneKind === 'chart') &&
+          (!uz.sourceKey || uz.sourceKey === existing.asset.key) &&
+          isVerticallyAdjacentSubPanel(uz.rect, mergedRect) &&
+          !assetItems.some(
+            (other) =>
+              other !== existing &&
+              rectOverlapRatio(uz.rect, other.rect) > 0.3 + 1e-6,
+          );
+        if (!keyMatch && !overlapMatch && !adjacentPanelMatch) continue;
+        const nextRect = unionRect(mergedRect, uz.rect);
+        if (
+          Math.abs(nextRect.x - mergedRect.x) > 1e-5 ||
+          Math.abs(nextRect.y - mergedRect.y) > 1e-5 ||
+          Math.abs(nextRect.width - mergedRect.width) > 1e-5 ||
+          Math.abs(nextRect.height - mergedRect.height) > 1e-5
+        ) {
+          mergedRect = nextRect;
+          passChanged = true;
+        }
+        expandedByZone = true;
+        if (uz.fromFigureRects) matchedFigureRect = true;
+      }
+      if (!passChanged) break;
+    }
+
+    const edgeGain = Math.max(
+      origRect.x - mergedRect.x,
+      origRect.y - mergedRect.y,
+      mergedRect.x + mergedRect.width - (origRect.x + origRect.width),
+      mergedRect.y + mergedRect.height - (origRect.y + origRect.height),
+    );
+    const areaGain = rectArea(mergedRect) / Math.max(1e-6, rectArea(origRect)) - 1;
+    const isFigureLike = existing.zoneKind === 'figure' || existing.zoneKind === 'chart';
+
+    if ((expandedByZone && (edgeGain > 0.008 || areaGain > 0.06)) || (isFigureLike && matchedFigureRect)) {
+      const finalRect = isFigureLike
+        ? clampPadAwayFromBlocks(mergedRect, 0.014, 0.01, 0.006)
+        : mergedRect;
+      const changedMaterially =
+        Math.abs(finalRect.x - origRect.x) > 0.004 ||
+        Math.abs(finalRect.y - origRect.y) > 0.004 ||
+        Math.abs(finalRect.width - origRect.width) > 0.004 ||
+        Math.abs(finalRect.height - origRect.height) > 0.004;
+      if (changedMaterially) {
+        existing.rect = finalRect;
+        existing.sortRect = finalRect;
+        existing.column = inferColumn(finalRect, isTwoCol);
+        existing.asset = {
+          ...existing.asset,
+          cropRect: finalRect,
+          imageUrl: undefined,
+        };
+      }
     }
   }
 
@@ -1000,7 +1181,21 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
             />
           </button>
         ) : cropLoading ? (
-          <div className="flex h-36 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-paper-border bg-paper-bg/50 text-xs text-paper-muted">
+          <div
+            data-reader-asset-loading="true"
+            style={{
+              aspectRatio: String(
+                asset.cropRect.width > 0.01 && asset.cropRect.height > 0.01
+                  ? Math.max(
+                      0.5,
+                      Math.min(3.8, asset.cropRect.width / (asset.cropRect.height * 1.32)),
+                    )
+                  : 1.8,
+              ),
+              maxHeight: '540px',
+            }}
+            className="flex min-h-[120px] w-full items-center justify-center gap-2 rounded-lg border border-dashed border-paper-border bg-paper-bg/50 text-xs text-paper-muted"
+          >
             <Loader2 className="h-4 w-4 animate-spin text-paper-gold" />
             <span>{t('pin.restoring')}</span>
           </div>

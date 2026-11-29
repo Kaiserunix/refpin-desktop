@@ -1284,7 +1284,7 @@ function resolveSegmentDisplayStyle(
 
   const hasWhitespace = /\s/.test(trimmedRuby);
   const estimatedRtWidthEm = trimmedRuby.length * 0.54 * 0.48;
-  const maxBaseWidthEm = trimmedBase.length * 1.15;
+  const maxBaseWidthEm = trimmedBase.length * 0.92;
   if (!hasWhitespace && trimmedRuby.length <= 10 && estimatedRtWidthEm <= maxBaseWidthEm) {
     return 'ruby';
   }

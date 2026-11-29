@@ -1578,10 +1578,16 @@ export async function detectPageLayoutZones(
     ? Math.max(0.048, Math.max(...topHeaderLines.map((l) => l.rect.y + l.rect.height)) + 0.004)
     : 0.04;
 
+  const QUANTITY_UNIT_CALLOUT_RE =
+    /^\d+(?:\.\d+)?\s*(?:%|°[CF]|GW|MW|kW|TW|kWh|MWh|GWh|Hz|kHz|MHz|GHz|ms|μs|us|ns|nm|μm|mm|cm|km|kg|mg|Pa|kPa|MPa|GPa|eV|keV|MeV|GeV|TeV|mol|mM|μM|nM|mL|μL|USD|EUR|GBP)\b/;
   const headingBarrierLines = lines.filter((line) => {
     if (captionSet.has(line) || headerFooterSet.has(line)) return false;
     const trimmed = line.text.trim();
     if (!trimmed || trimmed.length > 90) return false;
+    // Never treat chart quantity callouts ("38.9 GW announced", "120 MHz band") as section heading barriers.
+    if (QUANTITY_UNIT_CALLOUT_RE.test(trimmed)) return false;
+    const leadingNum = /^(\d{2,})\.\d+\s+/.exec(trimmed);
+    if (leadingNum && Number(leadingNum[1]) > 20) return false;
     return (
       parseStructureHeading(trimmed) !== null ||
       /^(?:XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)\.\s+[A-Z]{2,}/.test(trimmed)
@@ -1744,6 +1750,42 @@ export async function detectPageLayoutZones(
         const cy = line.rect.y + line.rect.height / 2;
         if (cy >= regionTop && cy <= regionBottom) {
           hull = unionRect(hull, line.rect);
+        }
+      }
+
+      // 2nd tight pass: absorb immediate panel letters (a, b, (a)) & short chart titles sitting
+      // just above newly absorbed chart labels (e.g. Energy Fig. 1 "a", "b", "38.9 GW announced")
+      if (isAbove) {
+        const panelStopY = Math.max(
+          topHeaderStopY,
+          ...bandProse
+            .filter((l) => l.rect.y + l.rect.height <= hull.y + 0.005)
+            .map((l) => l.rect.y + l.rect.height),
+          ...headingBarrierLines
+            .filter((l) => inBand(l.rect) && l.rect.y + l.rect.height <= hull.y + 0.005)
+            .map((l) => l.rect.y + l.rect.height),
+          ...otherCaps
+            .filter((c) => c.rect.y + c.rect.height <= hull.y + 0.005)
+            .map((c) => c.rect.y + c.rect.height),
+          ...bandTables
+            .filter((t) => t.y + t.height <= hull.y + 0.005)
+            .map((t) => t.y + t.height),
+        );
+        const panelTopFloor = Math.max(panelStopY + 0.002, 0.052, hull.y - 0.026);
+        for (const line of lines) {
+          if (captionSet.has(line) || proseSet.has(line) || headerFooterSet.has(line) || headingBarrierSet.has(line)) {
+            continue;
+          }
+          if (line.rect.y < panelTopFloor || line.rect.y >= hull.y) continue;
+          if (!inBand(line.rect)) continue;
+          if (line.rect.x < hull.x - 0.02 || line.rect.x + line.rect.width > hull.x + hull.width + 0.02) continue;
+          const trimmed = line.text.trim();
+          const isPanelTagOrShortCallout =
+            /^(?:\(?[a-h]\)?|[A-H]\.?)$/.test(trimmed) ||
+            (trimmed.length <= 36 && line.rect.width <= hull.width * 0.45);
+          if (isPanelTagOrShortCallout) {
+            hull = unionRect(hull, line.rect);
+          }
         }
       }
 

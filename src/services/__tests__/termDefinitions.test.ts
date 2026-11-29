@@ -129,7 +129,6 @@ describe('termDefinitions: resolveTermDisplayStyle (User Choice 1.1)', () => {
     const compactCases: Array<[string, string]> = [
       ['词元', 'token'],
       ['查询', 'query'],
-      ['梯度', 'gradient'],
       ['应变', 'strain'],
       ['注意力', 'attention'],
       ['编码器', 'encoder'],
@@ -154,9 +153,11 @@ describe('termDefinitions: resolveTermDisplayStyle (User Choice 1.1)', () => {
       ['序列转导', 'sequence transduction'],
       ['词元化', 'tokenization'],
       ['自注意力', 'self-attention'],
-      // Width ratio guard: 5*0.54*0.48=1.296 > 1*1.15=1.15; 9*0.54*0.48=2.3328 > 2*1.15=2.30
+      // Width ratio guard (0.92): prevents wide overhang gaps on 1-2 char bases
       ['值', 'value'],
       ['嵌入', 'embedding'],
+      ['梯度', 'gradient'],
+      ['波形', 'waveform'],
     ];
 
     for (const [baseZh, enRuby] of underlineCases) {

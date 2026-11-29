@@ -179,34 +179,36 @@ export function TopBar({
         <span className="font-mono text-xs text-paper-muted">/ {numPages}</span>
       </span>
 
-      <div className="flex shrink-0 items-center rounded-lg border border-paper-border bg-paper-card">
-        <button
-          type="button"
-          onClick={() => onZoom(scale - 0.15)}
-          aria-label={t('reader.zoomOut')}
-          title={t('reader.zoomOut')}
-          className="px-1.5 py-1 text-paper-muted hover:text-paper-ink"
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onFitWidth}
-          title={t('reader.fitWidth')}
-          className="w-11 py-0.5 text-center font-mono text-xs text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
-        >
-          {Math.round(scale * 100)}%
-        </button>
-        <button
-          type="button"
-          onClick={() => onZoom(scale + 0.15)}
-          aria-label={t('reader.zoomIn')}
-          title={t('reader.zoomIn')}
-          className="px-1.5 py-1 text-paper-muted hover:text-paper-ink"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      {translateMode !== 'reader' && (
+        <div className="flex shrink-0 items-center rounded-lg border border-paper-border bg-paper-card">
+          <button
+            type="button"
+            onClick={() => onZoom(scale - 0.15)}
+            aria-label={t('reader.zoomOut')}
+            title={t('reader.zoomOut')}
+            className="px-1.5 py-1 text-paper-muted hover:text-paper-ink"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onFitWidth}
+            title={t('reader.fitWidth')}
+            className="w-11 py-0.5 text-center font-mono text-xs text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => onZoom(scale + 0.15)}
+            aria-label={t('reader.zoomIn')}
+            title={t('reader.zoomIn')}
+            className="px-1.5 py-1 text-paper-muted hover:text-paper-ink"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Primary 4-Mode Bilingual Translation Switcher */}
       <div

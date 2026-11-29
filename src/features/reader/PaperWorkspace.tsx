@@ -211,7 +211,7 @@ function findMatchingTermElement(root: ParentNode, query: string): HTMLElement |
     }
 
     if (score > 0) {
-      if (el.tagName === 'BUTTON') score += 5;
+      if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') score += 5;
       if (score > bestScore) {
         bestScore = score;
         bestEl = el;

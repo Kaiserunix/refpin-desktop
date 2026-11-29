@@ -81,10 +81,11 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
       <OverlayRichText text={zhText} segments={segments} rubyTermMode="smart" />,
     );
 
-    const rubyBtn = view.container.querySelector<HTMLButtonElement>(
-      'button.overlay-ruby-btn[data-term-id="token"]',
+    const rubyBtn = view.container.querySelector<HTMLElement>(
+      '[role="button"].overlay-ruby-btn[data-term-id="token"]',
     );
     expect(rubyBtn).not.toBeNull();
+    expect(rubyBtn?.tagName).toBe('SPAN');
     expect(rubyBtn?.getAttribute('data-segment-kind')).toBe('ruby');
     expect(rubyBtn?.getAttribute('data-term-style')).toBe('ruby');
     const rubyEl = rubyBtn?.querySelector('ruby.overlay-ruby-term');
@@ -92,10 +93,11 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     expect(rubyEl).not.toBeNull();
     expect(rtEl?.textContent).toBe('token');
 
-    const underlineBtn = view.container.querySelector<HTMLButtonElement>(
-      'button.overlay-term-underline[data-term-id="scaled-dot-product-attention"]',
+    const underlineBtn = view.container.querySelector<HTMLElement>(
+      '[role="button"].overlay-term-underline[data-term-id="scaled-dot-product-attention"]',
     );
     expect(underlineBtn).not.toBeNull();
+    expect(underlineBtn?.tagName).toBe('SPAN');
     expect(underlineBtn?.getAttribute('data-segment-kind')).toBe('ruby');
     expect(underlineBtn?.getAttribute('data-term-style')).toBe('underline');
     expect(underlineBtn?.getAttribute('title')).toBe('缩放点积注意力 · scaled dot-product attention');
@@ -113,7 +115,7 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
       <OverlayRichText text={zhText} segments={underlineSegs} rubyTermMode="underline" />,
     );
     expect(underlineView.container.querySelectorAll('rt')).toHaveLength(0);
-    expect(underlineView.container.querySelectorAll('button.overlay-term-underline')).toHaveLength(2);
+    expect(underlineView.container.querySelectorAll('[role="button"].overlay-term-underline')).toHaveLength(2);
   });
 
   it('(b) headings NEVER render <rt> even in smart or all rubyTermMode', () => {
@@ -153,7 +155,7 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
       expect(root?.getAttribute('data-overlay-kind')).toBe('heading');
       expect(view.container.querySelectorAll('rt')).toHaveLength(0);
       expect(view.container.querySelectorAll('ruby')).toHaveLength(0);
-      expect(view.container.querySelectorAll('button.overlay-term-underline').length).toBeGreaterThan(0);
+      expect(view.container.querySelectorAll('[role="button"].overlay-term-underline').length).toBeGreaterThan(0);
     }
   });
 
@@ -209,8 +211,8 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     );
 
     // 1. Click curated ruby term (词元 / token)
-    const tokenBtn = view.container.querySelector<HTMLButtonElement>(
-      'button.overlay-ruby-btn[data-term-id="token"]',
+    const tokenBtn = view.container.querySelector<HTMLElement>(
+      '[role="button"].overlay-ruby-btn[data-term-id="token"]',
     );
     expect(tokenBtn).not.toBeNull();
     act(() => {
@@ -233,8 +235,8 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     expect(onTermClick.mock.calls[0][1]).toBe(tokenBtn);
 
     // 2. Click underlined term (缩放点积注意力 / scaled dot-product attention)
-    const sdpaBtn = view.container.querySelector<HTMLButtonElement>(
-      'button.overlay-term-underline[data-term-id="scaled-dot-product-attention"]',
+    const sdpaBtn = view.container.querySelector<HTMLElement>(
+      '[role="button"].overlay-term-underline[data-term-id="scaled-dot-product-attention"]',
     );
     expect(sdpaBtn).not.toBeNull();
     act(() => {
@@ -303,8 +305,8 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
         onMentionClick={onMentionClick}
       />,
     );
-    const glossBtn = fallbackView.container.querySelector<HTMLButtonElement>(
-      'button[data-segment-kind="glossary"]',
+    const glossBtn = fallbackView.container.querySelector<HTMLElement>(
+      '[role="button"][data-segment-kind="glossary"]',
     );
     expect(glossBtn).not.toBeNull();
     act(() => {
@@ -539,5 +541,77 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     expect(underlineEl.style.paddingTop).toBe('');
     expect(rubyEl.querySelectorAll('rt.overlay-ruby-rt')).toHaveLength(1);
     expect(underlineEl.querySelectorAll('rt.overlay-ruby-rt')).toHaveLength(0);
+  });
+
+  it('(f) left-aligns short math-heavy bridge clauses (data-align-left="true") while keeping standard body paragraphs justified', () => {
+    const pageWidth = 820;
+    const pageHeight = 1060;
+
+    const mathBridge: TranslatedBlock = {
+      id: 'p5-bridge',
+      pageNumber: 5,
+      text: 'and W^O ∈ ℝ^{h d_v×d_{model}}.',
+      translated: '及 W^O ∈ ℝ^{h d_v×d_{model}}。',
+      segments: [
+        { kind: 'text', text: '及 ' },
+        { kind: 'math', text: 'W^O ∈ ℝ^{h d_v×d_{model}}' },
+        { kind: 'text', text: '。' },
+      ],
+      rect: { x: 0.14, y: 0.45, width: 0.72, height: 0.025 },
+      lineCount: 1,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const standardBody: TranslatedBlock = {
+      id: 'p5-prose',
+      pageNumber: 5,
+      text: 'Multi-head attention allows the model to jointly attend to information from different representation subspaces at different positions.',
+      translated: '多头注意力使模型能够同时关注来自不同位置的不同表示子空间的信息，而单头平均操作会抑制这一能力。',
+      segments: [
+        {
+          kind: 'text',
+          text: '多头注意力使模型能够同时关注来自不同位置的不同表示子空间的信息，而单头平均操作会抑制这一能力。',
+        },
+      ],
+      rect: { x: 0.14, y: 0.5, width: 0.72, height: 0.06 },
+      lineCount: 3,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const scale = computePageTypographyScale([mathBridge, standardBody], pageWidth, pageHeight);
+    const view = renderIntoDom(
+      <div>
+        <OverlayBlockView
+          block={mathBridge}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+          pageTypoScale={scale}
+          rubyTermMode="smart"
+        />
+        <OverlayBlockView
+          block={standardBody}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+          pageTypoScale={scale}
+          rubyTermMode="smart"
+        />
+      </div>,
+    );
+
+    const bridgeEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p5-bridge"]',
+    )!;
+    const proseEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p5-prose"]',
+    )!;
+
+    expect(bridgeEl.getAttribute('data-align-left')).toBe('true');
+    expect(bridgeEl.className).toContain('text-left');
+    expect(bridgeEl.querySelector('.overlay-math-span')?.className).toContain('whitespace-nowrap');
+    expect(proseEl.getAttribute('data-align-left')).toBeNull();
   });
 });

@@ -41,6 +41,7 @@ import {
   lookupTermDefinition,
   type TermDefinitionRecord,
 } from '../../services/termDefinitions';
+import { splitTextWithInlineMath } from '../../services/translationTokens';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTabsStore } from '../../state/tabsStore';
@@ -125,6 +126,21 @@ function matchesBoundarySafe(haystack: string, needle: string): boolean {
     }
   }
   return false;
+}
+
+function renderTextWithMath(text: string): ReactNode {
+  if (!text) return null;
+  const parts = splitTextWithInlineMath(text);
+  if (parts.length <= 1 && parts[0]?.kind === 'text') {
+    return text;
+  }
+  return parts.map((part, idx) =>
+    part.kind === 'math' ? (
+      <InlineMath key={idx} text={part.text} />
+    ) : (
+      <Fragment key={idx}>{part.text}</Fragment>
+    ),
+  );
 }
 
 function buildSnippetAround(text: string, needles: string[], maxLen = 88): string {
@@ -1411,13 +1427,13 @@ export function TermInspectorPane({
       </section>
 
       {/* Layer 2 — In-Paper Contextual Definition */}
-      <section data-term-layer="in-paper" className="space-y-1.5">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-paper-ink">
-          <BookMarked className="h-3.5 w-3.5 text-paper-gold" />
-          <span>{t('terms.inPaperDef')}</span>
-        </div>
+      {matchedGlossary ? (
+        <section data-term-layer="in-paper" className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-paper-ink">
+            <BookMarked className="h-3.5 w-3.5 text-paper-gold" />
+            <span>{t('terms.inPaperDef')}</span>
+          </div>
 
-        {matchedGlossary ? (
           <div className="rounded-xl border border-paper-goldborder bg-paper-goldbg/55 p-3">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 flex-1 text-xs font-semibold text-paper-ink">
@@ -1441,16 +1457,20 @@ export function TermInspectorPane({
             </div>
             {matchedGlossary.contextSentence && (
               <p className="mt-2 border-t border-paper-goldborder/60 pt-2 font-serif text-[11.5px] leading-relaxed text-paper-ink/90">
-                {matchedGlossary.contextSentence}
+                {renderTextWithMath(matchedGlossary.contextSentence)}
               </p>
             )}
           </div>
-        ) : (
-          <div className="rounded-lg border border-dashed border-paper-border bg-paper-card/50 px-3 py-2 text-[11px] text-paper-muted">
-            {t('terms.noInPaperDef')}
-          </div>
-        )}
-      </section>
+        </section>
+      ) : (
+        <section
+          data-term-layer="in-paper"
+          className="flex items-center gap-1.5 rounded-lg border border-dashed border-paper-border/80 bg-paper-card/45 px-2.5 py-1.5 text-[11px] text-paper-muted"
+        >
+          <BookMarked className="h-3 w-3 shrink-0 text-paper-muted/80" />
+          <span className="truncate">{t('terms.noInPaperDef')}</span>
+        </section>
+      )}
 
       {/* Layer 3 — Instant Offline Academic Dictionary (Zero Latency) */}
       {offlineDef && (
@@ -1463,7 +1483,9 @@ export function TermInspectorPane({
             <span>{t('terms.offlineDef')}</span>
           </div>
 
-          <p className="text-xs leading-[1.68] text-paper-ink">{offlineDef.summaryZh}</p>
+          <p className="text-xs leading-[1.68] text-paper-ink">
+            {renderTextWithMath(offlineDef.summaryZh)}
+          </p>
 
           {offlineDef.intuitionZh && (
             <div className="rounded-lg border border-paper-goldborder/80 bg-paper-goldbg/60 p-2.5">
@@ -1472,7 +1494,7 @@ export function TermInspectorPane({
                 <span>{t('terms.intuitionLabel')}</span>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-paper-ink">
-                {offlineDef.intuitionZh}
+                {renderTextWithMath(offlineDef.intuitionZh)}
               </p>
             </div>
           )}
@@ -1494,7 +1516,7 @@ export function TermInspectorPane({
       {/* Layer 4 — On-Demand Streaming AI Contextual Explanation */}
       <section
         data-term-layer="ai"
-        className="space-y-2.5 rounded-xl border border-paper-border bg-paper-card p-3 shadow-paper"
+        className="space-y-2 rounded-xl border border-paper-border bg-paper-card p-3 shadow-paper"
       >
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-paper-ink">
@@ -1508,25 +1530,27 @@ export function TermInspectorPane({
                 {t('explain.cached')}
               </span>
             )}
-            {aiConfigured && profile.model && (
-              <span className="max-w-[115px] truncate rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 font-mono text-[10px] text-paper-muted">
-                {profile.model}
+            {aiConfigured && (profile.providerKind === 'deterministic_eval' || profile.model) && (
+              <span className="max-w-[148px] truncate rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 text-[10px] text-paper-muted">
+                {profile.providerKind === 'deterministic_eval'
+                  ? t('translate.providerEval')
+                  : profile.model}
               </span>
             )}
           </div>
         </div>
 
         {hasContextSnippet && (
-          <div className="rounded-lg border border-paper-border/80 bg-paper-bg/70 px-2.5 py-2">
+          <div className="rounded-lg border border-paper-border/80 bg-paper-bg/70 px-2.5 py-1.5">
             <p className="text-[10px] font-medium uppercase tracking-wide text-paper-muted">
               {t('terms.contextSnippet')}
             </p>
-            <p className="mt-1 line-clamp-3 text-[11.5px] leading-relaxed text-paper-ink/90">
-              {primaryContextSnippet}
+            <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-paper-ink/90">
+              {renderTextWithMath(primaryContextSnippet)}
             </p>
             {secondaryContextSnippet && (
-              <p className="mt-1 line-clamp-2 border-t border-paper-border/60 pt-1 text-[10.5px] leading-relaxed text-paper-muted">
-                {secondaryContextSnippet}
+              <p className="mt-1 line-clamp-1 border-t border-paper-border/60 pt-1 text-[10.5px] leading-relaxed text-paper-muted">
+                {renderTextWithMath(secondaryContextSnippet)}
               </p>
             )}
           </div>

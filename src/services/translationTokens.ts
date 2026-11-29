@@ -111,18 +111,29 @@ const FUZZY_TOKEN_RE =
  * 6. Compact single-variable equations/inequalities (`h = 8`, `p < 0.001`, `N = 6`)
  * 7. Flattened subscript model dimensions (`dk`, `dv`, `dmodel`, `dff`)
  */
+const NESTED_BRACE_GROUP = String.raw`\{(?:[^{}\n]|\{[^{}\n]{1,24}\}){1,40}\}`;
+
 const INLINE_MATH_PATTERNS: RegExp[] = [
   // Delimited LaTeX: $...$ (never spans currency amounts like "$16.7 billion ... $") or \(...\)
   /\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s*(?:million|billion|trillion|thousand|k|m|b|t|%|\/[A-Za-z]+)|\s+[A-Za-z]{2,}|\$))(?:[^$\n]{0,118}[^\s$])\$|\\\([^)\n]{1,120}\\\)/gi,
   // Asymptotic complexity O(...), Θ(...), Ω(...) and named math/layer operators (LayerNorm(x + Sublayer(x)), Sublayer(x))
   /(?<![A-Za-z0-9_])(?:[OΘΩ]|LayerNorm|BatchNorm|Sublayer|MultiHead|FFN)\([^()\n]{1,64}(?:\([^()\n]{1,32}\)[^()\n]{0,32})?\)/g,
-  // LaTeX commands with optional scripts/groups
-  /\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega|frac|sqrt|sum|prod|int|infty|partial|nabla|approx|leq|geq|neq|times|cdot|pm|to|rightarrow|leftarrow|in|subset|forall|exists|mathbb|mathcal|mathrm|mathbf|text|hat|bar|tilde|vec|norm)(?:\{[^}\n]{0,40}\}|[_^](?:\{[^}\n]{0,30}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·+\-*/])\s*[A-Za-z0-9\\α-ωΑ-Ω_{}^()./+-]+)*/g,
-  // Subscripted / superscripted variable or power expressions (including QK^T, d_k, d_v, d_{model}, d_model; never swallow hyphenated English adjectives like d_model-dimensional)
-  /(?<![A-Za-z0-9_])(?:[A-Z]{1,2}|[a-zα-ωΑ-Ωℝℤℕℂ]|10)(?:_\{[^}\n]{1,32}\}|_[A-Za-z0-9]+|\^\{[^}\n]{1,32}\}|\^[A-Za-z0-9+-]+)+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·÷/+*]|-(?![a-z]{2,}\b))\s*(?:[A-Za-zα-ωΑ-Ω0-9]+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*|\([^()\n]{1,32}\)))*/g,
-  // Expressions containing Greek math letters or mathematical Unicode operators (1/√d_k, √d_k, β₁ = 0.9)
+  // LaTeX commands with optional scripts/groups (1 level of nested braces)
+  new RegExp(
+    String.raw`\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega|frac|sqrt|sum|prod|int|infty|partial|nabla|approx|leq|geq|neq|times|cdot|pm|to|rightarrow|leftarrow|in|subset|forall|exists|mathbb|mathcal|mathrm|mathbf|text|hat|bar|tilde|vec|norm)(?:${NESTED_BRACE_GROUP}|[_^](?:${NESTED_BRACE_GROUP}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·+\-*/∈⊆⊂→↦])\s*[A-Za-z0-9\\α-ωΑ-Ωℝℤℕℂ_{}^()./+-]+)*`,
+    'g',
+  ),
+  // Subscripted / superscripted variable or power expressions (including W_i^Q ∈ ℝ^{d_{model}×d_k}, W^O ∈ ℝ^{h d_v×d_{model}}, QK^T, d_k = d_model / h; never swallow hyphenated English adjectives like d_model-dimensional)
+  new RegExp(
+    String.raw`(?<![A-Za-z0-9_])(?:[A-Z]{1,2}|[a-zα-ωΑ-Ωℝℤℕℂ]|10)(?:_${NESTED_BRACE_GROUP}|_[A-Za-z0-9]+|\^${NESTED_BRACE_GROUP}|\^[A-Za-z0-9+-]+)+(?:[_^](?:${NESTED_BRACE_GROUP}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·÷/+*∈⊆⊂→↦]|-(?![a-z]{2,}\b))\s*(?:[A-Za-zα-ωΑ-Ωℝℤℕℂ0-9]+(?:[_^](?:${NESTED_BRACE_GROUP}|[A-Za-z0-9+-]+))*|\([^()\n]{1,32}\)))*`,
+    'g',
+  ),
+  // Expressions containing Greek math letters or mathematical Unicode operators (1/√d_k, √d_k, β₁ = 0.9, ℝ^{d_{model}×d_k})
   // Only attach numeric or single-variable mathematical prefixes (never preceding English prose words like "where ")
-  /(?<![A-Za-z0-9_])(?:[0-9]+(?:\.[0-9]+)?(?:\s*[/·×*+-]\s*)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,16}\}|[A-Za-z0-9]+))?\s*(?=[∈∀∃≈≠≤≥±×÷·→←↔]))?[α-ωΑ-Ωℝℤℕℂ∈∀∃∑∏∫√∞≈≠≤≥±×÷·→←↔∂∇](?:[A-Za-z0-9α-ωΑ-Ωℝℤℕℂ₀-₉⁰-⁹¹²³⁺⁻_{}^()./×·÷±=<>≤≥≈≠∈∀∃∑∏∫√∞→←↔∂∇+-]|\s+(?=[=<>≤≥≈≠±×÷·∈→←↔+\-*/]|[0-9α-ωΑ-Ωℝℤℕℂ√])|\s*(?<=[=<>≤≥≈≠±×÷·∈→←↔+\-*/])\s*){0,48}/g,
+  new RegExp(
+    String.raw`(?<![A-Za-z0-9_])(?:[0-9]+(?:\.[0-9]+)?(?:\s*[/·×*+-]\s*)?|[A-Za-z](?:[_^](?:${NESTED_BRACE_GROUP}|[A-Za-z0-9]+))?\s*(?=[∈∀∃≈≠≤≥±×÷·→←↔]))?[α-ωΑ-Ωℝℤℕℂ∈∀∃∑∏∫√∞≈≠≤≥±×÷·→←↔∂∇](?:${NESTED_BRACE_GROUP}|[A-Za-z0-9α-ωΑ-Ωℝℤℕℂ₀-₉⁰-⁹¹²³⁺⁻_{}^()./×·÷±=<>≤≥≈≠∈∀∃∑∏∫√∞→←↔∂∇+-]|\s+(?=[=<>≤≥≈≠±×÷·∈→←↔+\-*/]|[0-9α-ωΑ-Ωℝℤℕℂ√])|\s*(?<=[=<>≤≥≈≠±×÷·∈→←↔+\-*/])\s*){0,48}`,
+    'g',
+  ),
   // Compact single-letter mathematical assignment/comparison (e.g. "h = 8", "p < 0.001", "N = 6")
   /(?<![A-Za-z0-9_])[A-Za-z]\s*(?:[=<>≤≥≈≠])\s*[-+]?(?:\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,24}\}|[A-Za-z0-9]+))?)(?:\s*[/·×*+-]\s*(?:\d+(?:\.\d+)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,24}\}|[A-Za-z0-9]+))?))*/g,
   // Flattened subscript dimension variables extracted from PDFs (dk, dv, dmodel, dff)
@@ -339,6 +350,33 @@ function collectMathSpans(text: string, claimed: TextSpan[]): Array<{ start: num
     accepted.push(cand);
   }
   return accepted;
+}
+
+/**
+ * Splits a plain string into alternating `'text'` and `'math'` runs using the
+ * shared inline-math detector (reused by post-restoration math promotion and TermInspectorPane).
+ */
+export function splitTextWithInlineMath(
+  text: string,
+): Array<{ kind: 'text' | 'math'; text: string }> {
+  if (!text) return [];
+  const spans = collectMathSpans(text, []);
+  if (spans.length === 0) {
+    return [{ kind: 'text', text }];
+  }
+  const out: Array<{ kind: 'text' | 'math'; text: string }> = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start > cursor) {
+      out.push({ kind: 'text', text: text.slice(cursor, span.start) });
+    }
+    out.push({ kind: 'math', text: span.text });
+    cursor = span.end;
+  }
+  if (cursor < text.length) {
+    out.push({ kind: 'text', text: text.slice(cursor) });
+  }
+  return out;
 }
 
 /**
@@ -771,7 +809,25 @@ export function restoreTranslatedSegments(
     usedCitations.add(i);
   }
 
-  const normalized = normalizeSegments(segments);
+  // --- Tier 2d: Post-pass to promote any untokenized inline math left in plain text segments
+  // (e.g. LLM-normalized `W_i^Q ∈ ℝ^{d_{model}×d_k}` differing from raw PDF-extracted `W_iQ ∈ Rdmodel×d_k`) ---
+  const mathPromotedSegments: RichSegment[] = [];
+  for (const seg of segments) {
+    if (seg.kind !== 'text' || !seg.text) {
+      mathPromotedSegments.push(seg);
+      continue;
+    }
+    const parts = splitTextWithInlineMath(seg.text);
+    for (const part of parts) {
+      if (part.kind === 'math') {
+        mathPromotedSegments.push({ kind: 'math', text: part.text });
+      } else if (part.text) {
+        mathPromotedSegments.push({ kind: 'text', text: part.text });
+      }
+    }
+  }
+
+  const normalized = normalizeSegments(mathPromotedSegments);
   const finalSegments = rubyOpts
     ? annotateRubySegments(normalized, { glossaryMap, ...rubyOpts })
     : normalized;

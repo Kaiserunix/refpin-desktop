@@ -340,4 +340,37 @@ describe('translationTokens outbound tokenizer & 3-tier fuzzy parser', () => {
     expect(explicitOff.segments.some((s) => s.kind === 'ruby')).toBe(false);
     expect(explicitOff.text).toBe('引入自定义术语机制。');
   });
+
+  it('promotes nested-brace matrix projection math via Tier 2d post-pass even when source PDF math was flattened', () => {
+    // Raw PDF extraction flattened superscripts/subscripts into `W_iQ` / `Rdmodel×d_k`
+    const tokA = tokenizeBlockText(
+      'Where the projections are parameter matrices WiQ ∈ Rdmodel×dk, WiK ∈ Rdmodel×dk, WiV ∈ Rdmodel×dv',
+    );
+    const restoredA = restoreTranslatedSegments(
+      '其中线性投影对应的参数矩阵分别为 W_i^Q ∈ ℝ^{d_{model}×d_k}、W_i^K ∈ ℝ^{d_{model}×d_k}、W_i^V ∈ ℝ^{d_{model}×d_v}',
+      tokA,
+      undefined,
+      { mode: 'smart' },
+    );
+    const mathTextsA = restoredA.segments
+      .filter((s) => s.kind === 'math')
+      .map((s) => (s.kind === 'math' ? s.text : ''));
+    expect(mathTextsA).toEqual([
+      'W_i^Q ∈ ℝ^{d_{model}×d_k}',
+      'W_i^K ∈ ℝ^{d_{model}×d_k}',
+      'W_i^V ∈ ℝ^{d_{model}×d_v}',
+    ]);
+
+    const tokB = tokenizeBlockText('and WO ∈ Rhdv×dmodel.');
+    const restoredB = restoreTranslatedSegments(
+      '及 W^O ∈ ℝ^{h d_v×d_{model}}。',
+      tokB,
+      undefined,
+      { mode: 'smart' },
+    );
+    const mathTextsB = restoredB.segments
+      .filter((s) => s.kind === 'math')
+      .map((s) => (s.kind === 'math' ? s.text : ''));
+    expect(mathTextsB).toEqual(['W^O ∈ ℝ^{h d_v×d_{model}}']);
+  });
 });

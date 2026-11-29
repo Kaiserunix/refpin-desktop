@@ -175,14 +175,23 @@ export function OverlayRichText({
               ? `${seg.text} · ${trimmedRuby}`
               : undefined;
 
+          const handleRubyActivate = (anchor: HTMLElement, rubyLabel: string) => {
+            if (onTermClick) {
+              onTermClick(buildRubyLookupPayload(seg, rubyLabel, blockContext, text), anchor);
+            } else if (mention) {
+              onMentionClick?.(mention, anchor);
+            }
+          };
+
           if (resolvedStyle === 'none') {
             if (!isGlossaryLinked) {
               return <Fragment key={idx}>{seg.text}</Fragment>;
             }
             return (
-              <button
+              <span
                 key={idx}
-                type="button"
+                role="button"
+                tabIndex={0}
                 data-segment-kind="ruby"
                 data-term-style="underline"
                 data-term-id={seg.termId}
@@ -195,27 +204,29 @@ export function OverlayRichText({
                 onClick={(e) => {
                   if (hasActiveTextSelection()) return;
                   e.stopPropagation();
-                  if (onTermClick) {
-                    onTermClick(
-                      buildRubyLookupPayload(seg, trimmedRuby, blockContext, text),
-                      e.currentTarget,
-                    );
-                  } else if (mention) {
-                    onMentionClick?.(mention, e.currentTarget);
+                  handleRubyActivate(e.currentTarget, trimmedRuby);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (hasActiveTextSelection()) return;
+                    e.stopPropagation();
+                    handleRubyActivate(e.currentTarget, trimmedRuby);
                   }
                 }}
                 className="overlay-term-underline"
               >
                 {seg.text}
-              </button>
+              </span>
             );
           }
 
           if (resolvedStyle === 'ruby' && validRuby) {
             return (
-              <button
+              <span
                 key={idx}
-                type="button"
+                role="button"
+                tabIndex={0}
                 data-segment-kind="ruby"
                 data-term-style="ruby"
                 data-term-id={seg.termId}
@@ -228,13 +239,14 @@ export function OverlayRichText({
                 onClick={(e) => {
                   if (hasActiveTextSelection()) return;
                   e.stopPropagation();
-                  if (onTermClick) {
-                    onTermClick(
-                      buildRubyLookupPayload(seg, validRuby, blockContext, text),
-                      e.currentTarget,
-                    );
-                  } else if (mention) {
-                    onMentionClick?.(mention, e.currentTarget);
+                  handleRubyActivate(e.currentTarget, validRuby);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (hasActiveTextSelection()) return;
+                    e.stopPropagation();
+                    handleRubyActivate(e.currentTarget, validRuby);
                   }
                 }}
                 className="overlay-ruby-btn"
@@ -245,14 +257,15 @@ export function OverlayRichText({
                   <rt className="overlay-ruby-rt">{validRuby}</rt>
                   <rp>)</rp>
                 </ruby>
-              </button>
+              </span>
             );
           }
 
           return (
-            <button
+            <span
               key={idx}
-              type="button"
+              role="button"
+              tabIndex={0}
               data-segment-kind="ruby"
               data-term-style="underline"
               data-term-id={seg.termId}
@@ -265,19 +278,20 @@ export function OverlayRichText({
               onClick={(e) => {
                 if (hasActiveTextSelection()) return;
                 e.stopPropagation();
-                if (onTermClick) {
-                  onTermClick(
-                    buildRubyLookupPayload(seg, trimmedRuby, blockContext, text),
-                    e.currentTarget,
-                  );
-                } else if (mention) {
-                  onMentionClick?.(mention, e.currentTarget);
+                handleRubyActivate(e.currentTarget, trimmedRuby);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (hasActiveTextSelection()) return;
+                  e.stopPropagation();
+                  handleRubyActivate(e.currentTarget, trimmedRuby);
                 }
               }}
               className="overlay-term-underline"
             >
               {seg.text}
-            </button>
+            </span>
           );
         }
 
@@ -291,7 +305,7 @@ export function OverlayRichText({
             >
               <InlineMath
                 text={seg.text}
-                className={seg.text.length <= 14 ? 'whitespace-nowrap' : undefined}
+                className={seg.text.length <= 28 ? 'whitespace-nowrap' : undefined}
                 interactive={Boolean(onTermClick)}
                 onSymbolClick={
                   onTermClick
@@ -366,10 +380,19 @@ export function OverlayRichText({
             ? `${label} · ${validRuby}`
             : undefined;
 
+        const handleGlossaryActivate = (anchor: HTMLElement) => {
+          if (onTermClick) {
+            onTermClick(buildGlossaryLookupPayload(seg, label, blockContext, text), anchor);
+          } else {
+            onMentionClick?.(mention, anchor);
+          }
+        };
+
         return (
-          <button
+          <span
             key={idx}
-            type="button"
+            role="button"
+            tabIndex={0}
             data-segment-kind="glossary"
             data-term-style={showRubyRt ? 'ruby' : 'underline'}
             data-term-id={seg.termId}
@@ -382,13 +405,14 @@ export function OverlayRichText({
             onClick={(e) => {
               if (hasActiveTextSelection()) return;
               e.stopPropagation();
-              if (onTermClick) {
-                onTermClick(
-                  buildGlossaryLookupPayload(seg, label, blockContext, text),
-                  e.currentTarget,
-                );
-              } else {
-                onMentionClick?.(mention, e.currentTarget);
+              handleGlossaryActivate(e.currentTarget);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                if (hasActiveTextSelection()) return;
+                e.stopPropagation();
+                handleGlossaryActivate(e.currentTarget);
               }
             }}
             className={
@@ -407,7 +431,7 @@ export function OverlayRichText({
             ) : (
               label
             )}
-          </button>
+          </span>
         );
       })}
     </span>

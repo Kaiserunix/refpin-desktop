@@ -111,6 +111,11 @@
   line-break: strict;
 }
 
+.overlay-block[data-align-left='true'] {
+  text-align: left;
+  line-break: auto;
+}
+
 .overlay-block[data-overlay-kind='heading'] {
   text-align: left;
   font-weight: 600;
@@ -191,6 +196,7 @@
 
 .overlay-ruby-term {
   ruby-position: over;
+  -webkit-ruby-position: before;
   ruby-align: center;
   margin-inline: 0.02em;
   border-bottom: 1px dotted rgb(var(--paper-muted-rgb) / 36%);
@@ -298,6 +304,11 @@
   font-variant-numeric: tabular-nums;
   line-height: 1;
   letter-spacing: 0.005em;
+}
+
+.overlay-math-span sub,
+.overlay-math-span sup {
+  white-space: nowrap;
 }
 
 .overlay-math-interactive {
