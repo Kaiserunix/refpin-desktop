@@ -118,6 +118,10 @@
   line-break: auto;
 }
 
+.overlay-block[data-overlay-kind='heading'][data-centered='true'] {
+  text-align: center;
+}
+
 .overlay-block[data-overlay-kind='heading'] .overlay-term-underline {
   border-bottom-color: rgb(var(--paper-gold-rgb) / 40%);
 }

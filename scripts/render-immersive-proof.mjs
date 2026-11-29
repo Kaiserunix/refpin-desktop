@@ -49,10 +49,11 @@ const themes = cli.themes
 if (themes.length === 0) throw new Error('At least one valid theme (light, sepia, dark) is required.');
 
 const stress = Number.isFinite(Number(cli.stress)) ? Number(cli.stress) : 1.08;
-if (cli.ruby && !['smart', 'all', 'off'].includes(cli.ruby)) {
-  throw new Error(`Invalid --ruby "${cli.ruby}". Expected smart, all, or off.`);
+if (cli.ruby && !['smart', 'underline', 'all', 'off'].includes(cli.ruby)) {
+  throw new Error(`Invalid --ruby "${cli.ruby}". Expected smart, underline, all, or off.`);
 }
-const rubyMode = cli.ruby === 'all' || cli.ruby === 'off' ? cli.ruby : 'smart';
+const rubyMode =
+  cli.ruby === 'underline' || cli.ruby === 'all' || cli.ruby === 'off' ? cli.ruby : 'smart';
 const maxPages = cli['max-pages']
   ? Math.max(1, parseInt(cli['max-pages'], 10))
   : cli.smoke

@@ -69,6 +69,17 @@ function detectOverlayBlockKind(
 ): OverlayBlockKind {
   if (block.isHeading) return 'heading';
   if (block.isCaption) return 'caption';
+  // Page-1 display titles (e.g. centered paper title above authors) may not always carry `isHeading`
+  if (
+    block.pageNumber === 1 &&
+    block.lineCount <= 2 &&
+    block.rect.y < 0.36 &&
+    Boolean(pageTypoScale && pageTypoScale.medianBodyLinePx > 0) &&
+    origLinePx >= pageTypoScale!.medianBodyLinePx * 1.32 &&
+    block.text.trim().length <= 160
+  ) {
+    return 'heading';
+  }
   const nearBottom = block.rect.y >= 0.76;
   if (nearBottom) {
     const raw = (block.translated ?? block.text).trim();
@@ -356,6 +367,18 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     return citations.filter((cite) => isRectCenterInside(cite.rect, block.rect));
   }, [hasSegments, hasTranslated, citations, block.rect]);
 
+  const origLinePx = (block.rect.height * pageHeight) / Math.max(1, block.lineCount);
+  const overlayKind = useMemo(
+    () => detectOverlayBlockKind(block, origLinePx, pageTypoScale),
+    [block, origLinePx, pageTypoScale],
+  );
+  const isEffectiveHeading = overlayKind === 'heading';
+  const isCenteredHeading =
+    isEffectiveHeading &&
+    block.pageNumber === 1 &&
+    block.rect.x >= 0.14 &&
+    Math.abs(block.rect.x + block.rect.width / 2 - 0.5) <= 0.09;
+
   const { visualUnits, rubyCount, rubySignature } = useMemo(() => {
     if (block.segments?.length) {
       let total = 0;
@@ -368,7 +391,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
             baseZh: seg.text,
             enRuby: seg.ruby,
             mode: rubyTermMode,
-            isHeading: block.isHeading,
+            isHeading: isEffectiveHeading,
           });
           if (style === 'ruby' && isActiveRubySegment(seg.text, seg.ruby)) {
             count += 1;
@@ -384,7 +407,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
             baseZh: label,
             enRuby: seg.ruby,
             mode: rubyTermMode,
-            isHeading: block.isHeading,
+            isHeading: isEffectiveHeading,
           });
           if (style === 'ruby' && isActiveRubySegment(label, seg.ruby)) {
             count += 1;
@@ -414,14 +437,16 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       rubyCount: 0,
       rubySignature: `${rubyTermMode}:0:0`,
     };
-  }, [block.segments, block.translated, block.text, block.isHeading, rubyTermMode, trailingCitations]);
+  }, [
+    block.segments,
+    block.translated,
+    block.text,
+    isEffectiveHeading,
+    rubyTermMode,
+    trailingCitations,
+  ]);
 
   const hasRuby = rubyCount > 0;
-  const origLinePx = (block.rect.height * pageHeight) / Math.max(1, block.lineCount);
-  const overlayKind = useMemo(
-    () => detectOverlayBlockKind(block, origLinePx, pageTypoScale),
-    [block, origLinePx, pageTypoScale],
-  );
   const canonicalTarget = useMemo(
     () =>
       resolveCanonicalTypography({
@@ -443,7 +468,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         slotH,
         targetFs: canonicalTarget.fontSize,
         targetLh: canonicalTarget.lineHeight,
-        isHeading: block.isHeading,
+        isHeading: isEffectiveHeading,
         lineCount: block.lineCount,
       }),
     [
@@ -453,7 +478,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       slotH,
       canonicalTarget.fontSize,
       canonicalTarget.lineHeight,
-      block.isHeading,
+      isEffectiveHeading,
       block.lineCount,
     ],
   );
@@ -765,6 +790,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       data-overlay-block-id={block.id}
       data-page={block.pageNumber}
       data-overlay-kind={overlayKind}
+      data-centered={isCenteredHeading ? 'true' : undefined}
       data-body-fs={String(pageTypoScale?.bodyFs ?? activeFit.fontSize)}
       data-overlay-peeking={isPeeking ? 'true' : 'false'}
       data-overlay-overflow={activeFit.clipped ? 'true' : 'false'}
@@ -795,7 +821,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
           text={block.translated ?? block.text}
           segments={block.segments}
           rubyTermMode={rubyTermMode}
-          isHeading={block.isHeading}
+          isHeading={isEffectiveHeading}
           blockContext={blockContext}
           onMentionHover={onMentionHover}
           onMentionLeave={onMentionLeave}
