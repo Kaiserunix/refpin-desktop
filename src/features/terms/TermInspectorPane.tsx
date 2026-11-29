@@ -40,6 +40,8 @@ import { streamExplainTarget } from '../../services/aiExplainer';
 import { isProfileReadyForTranslation } from '../../services/desktopTranslator';
 import { mentionsTerm } from '../../services/explanationContext';
 import {
+  formatOfflineIntuition,
+  formatOfflineSummaryEn,
   getDomainLabel,
   lookupTermDefinition,
   type TermDefinitionRecord,
@@ -96,6 +98,16 @@ const HAN_RE = /\p{Script=Han}/u;
 const PURE_HAN_RE = /^[\p{Script=Han}]+$/u;
 const SHORT_UPPER_ACRONYM_RE = /^[A-Z0-9]{1,3}$/;
 const INITIAL_MENTIONS_LIMIT = 12;
+
+function pickFirstNonHan(...candidates: Array<string | undefined>): string {
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (trimmed && !HAN_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return '';
+}
 
 type TermMarkdownBlock =
   | { kind: 'heading'; level: number; text: string }
@@ -858,6 +870,16 @@ export function TermInspectorPane({
     [],
   );
 
+  // Avoid letting a bare acronym symbol hijack lookup when a distinct in-paper expansion is present
+  const lookupSymbolArg =
+    activeTerm &&
+    activeTerm.sourceKind === 'glossary' &&
+    activeTerm.en.trim() &&
+    activeTerm.symbol?.trim() &&
+    activeTerm.en.trim().toLowerCase() !== activeTerm.symbol.trim().toLowerCase()
+      ? undefined
+      : activeTerm?.symbol;
+
   // Layer 3 preliminary lookup (independent of glossaryMap so Layer 2 can leverage aliases too)
   const baseDef = useMemo(() => {
     if (!activeTerm) return null;
@@ -865,10 +887,10 @@ export function TermInspectorPane({
       termId: activeTerm.termId,
       zh: activeTerm.zh,
       en: activeTerm.en,
-      symbol: activeTerm.symbol,
+      symbol: lookupSymbolArg,
       glossaryEntry: activeTerm.glossaryEntry,
     });
-  }, [activeTerm]);
+  }, [activeTerm, lookupSymbolArg]);
 
   // Layer 2: in-paper contextual glossary definition
   const matchedGlossary = useMemo(() => {
@@ -885,11 +907,23 @@ export function TermInspectorPane({
         termId: activeTerm.termId,
         zh: activeTerm.zh,
         en: activeTerm.en,
-        symbol: activeTerm.symbol,
+        symbol: lookupSymbolArg,
         glossaryEntry: matchedGlossary ?? activeTerm.glossaryEntry,
       }) ?? baseDef
     );
-  }, [activeTerm, baseDef, matchedGlossary]);
+  }, [activeTerm, baseDef, lookupSymbolArg, matchedGlossary]);
+
+  const offlineSummaryText = useMemo(() => {
+    if (!offlineDef) return '';
+    return langShort === 'en'
+      ? formatOfflineSummaryEn(offlineDef, matchedGlossary)
+      : offlineDef.summaryZh;
+  }, [offlineDef, langShort, matchedGlossary]);
+
+  const offlineIntuitionText = useMemo(() => {
+    if (!offlineDef) return undefined;
+    return formatOfflineIntuition(offlineDef, langShort);
+  }, [offlineDef, langShort]);
 
   const canonicalLockTerm = useMemo(() => {
     if (!activeTerm) return '';
@@ -1026,18 +1060,31 @@ export function TermInspectorPane({
     const isMath = activeTerm.sourceKind === 'math' || Boolean(offlineDef?.isSymbol);
     const termName = isMath
       ? activeTerm.symbol || activeTerm.en || activeTerm.zh
-      : activeTerm.zh || activeTerm.en || activeTerm.symbol || activeTerm.key;
+      : langShort === 'en'
+        ? pickFirstNonHan(activeTerm.en, offlineDef?.en, activeTerm.symbol, activeTerm.zh) ||
+          activeTerm.en ||
+          offlineDef?.en ||
+          activeTerm.zh ||
+          activeTerm.key
+        : activeTerm.zh || activeTerm.en || activeTerm.symbol || activeTerm.key;
     const expansion =
-      (activeTerm.en && activeTerm.en !== termName
-        ? activeTerm.en
-        : offlineDef?.zh && offlineDef.zh !== termName
-          ? offlineDef.zh
-          : offlineDef?.en) || termName;
+      langShort === 'en'
+        ? pickFirstNonHan(
+            activeTerm.en && activeTerm.en !== termName ? activeTerm.en : undefined,
+            offlineDef?.en && offlineDef.en !== termName ? offlineDef.en : undefined,
+          ) || termName
+        : (activeTerm.en && activeTerm.en !== termName
+            ? activeTerm.en
+            : offlineDef?.zh && offlineDef.zh !== termName
+              ? offlineDef.zh
+              : offlineDef?.en) || termName;
     const contextSentence =
-      offlineDef?.summaryZh ||
-      activeTerm.translatedBlockText ||
-      activeTerm.sourceBlockText ||
-      '';
+      langShort === 'en'
+        ? offlineSummaryText || activeTerm.sourceBlockText || ''
+        : offlineDef?.summaryZh ||
+          activeTerm.translatedBlockText ||
+          activeTerm.sourceBlockText ||
+          '';
 
     return {
       term: termName,
@@ -1047,7 +1094,7 @@ export function TermInspectorPane({
       definedRect: activeTerm.sourceRect ?? DEFAULT_PIN_RECT,
       kind: isMath ? 'symbol' : 'acronym',
     };
-  }, [activeTerm, matchedGlossary, offlineDef]);
+  }, [activeTerm, matchedGlossary, offlineDef, langShort, offlineSummaryText]);
 
   const isPinned = useMemo(() => {
     if (!glossaryEntryForPin) return false;
@@ -1080,11 +1127,36 @@ export function TermInspectorPane({
     const primaryLabel =
       activeTerm.sourceKind === 'math'
         ? activeTerm.symbol || activeTerm.en || activeTerm.zh
-        : activeTerm.zh || offlineDef?.zh || activeTerm.en;
+        : langShort === 'en'
+          ? pickFirstNonHan(
+              matchedGlossary?.term,
+              activeTerm.symbol,
+              activeTerm.en,
+              offlineDef?.en,
+              activeTerm.zh,
+            ) ||
+            activeTerm.en ||
+            offlineDef?.en ||
+            activeTerm.zh
+          : activeTerm.zh || offlineDef?.zh || activeTerm.en;
     const secondaryLabel =
       activeTerm.sourceKind === 'math'
-        ? offlineDef?.zh || (activeTerm.zh !== primaryLabel ? activeTerm.zh : '')
-        : activeTerm.en || offlineDef?.en || '';
+        ? langShort === 'en'
+          ? pickFirstNonHan(
+              matchedGlossary?.expansion,
+              activeTerm.en !== primaryLabel ? activeTerm.en : undefined,
+            )
+          : offlineDef?.zh || (activeTerm.zh !== primaryLabel ? activeTerm.zh : '')
+        : langShort === 'en'
+          ? [matchedGlossary?.expansion, activeTerm.en, offlineDef?.en]
+              .map((v) => v?.trim() ?? '')
+              .find(
+                (v) =>
+                  v.length > 0 &&
+                  !HAN_RE.test(v) &&
+                  v.toLowerCase() !== primaryLabel.toLowerCase(),
+              ) ?? ''
+          : activeTerm.en || offlineDef?.en || '';
 
     parts.push(
       secondaryLabel && secondaryLabel.toLowerCase() !== primaryLabel.toLowerCase()
@@ -1099,11 +1171,11 @@ export function TermInspectorPane({
         parts.push(matchedGlossary.contextSentence);
       }
     }
-    if (offlineDef?.summaryZh) {
-      parts.push(offlineDef.summaryZh);
+    if (offlineSummaryText) {
+      parts.push(offlineSummaryText);
     }
-    if (offlineDef?.intuitionZh) {
-      parts.push(`${t('terms.intuitionLabel')}: ${offlineDef.intuitionZh}`);
+    if (offlineIntuitionText) {
+      parts.push(`${t('terms.intuitionLabel')}: ${offlineIntuitionText}`);
     }
     if (offlineDef?.formulaHint) {
       parts.push(`${t('terms.formulaLabel')}: ${offlineDef.formulaHint}`);
@@ -1120,7 +1192,17 @@ export function TermInspectorPane({
     } catch {
       showToast({ key: 'copy.failed' });
     }
-  }, [activeTerm, offlineDef, matchedGlossary, aiMarkdown, t, showToast]);
+  }, [
+    activeTerm,
+    langShort,
+    offlineDef,
+    offlineSummaryText,
+    offlineIntuitionText,
+    matchedGlossary,
+    aiMarkdown,
+    t,
+    showToast,
+  ]);
 
   const handleRunAiExplain = useCallback(
     async (bypassCache = false) => {
@@ -1278,7 +1360,20 @@ export function TermInspectorPane({
           {termHistory.map((item) => {
             const isCurrent = activeTerm?.key === item.key;
             const mathLabel = item.symbol || item.en || item.zh;
-            const textLabel = item.zh || item.en || item.symbol || item.key;
+            const textLabel =
+              langShort === 'en'
+                ? pickFirstNonHan(
+                    item.glossaryEntry?.term,
+                    item.symbol,
+                    !HAN_RE.test(item.zh) ? item.zh : undefined,
+                    item.en,
+                  ) ||
+                  item.glossaryEntry?.term ||
+                  item.symbol ||
+                  item.en ||
+                  item.zh ||
+                  item.key
+                : item.zh || item.en || item.symbol || item.key;
             return (
               <button
                 key={item.key}
@@ -1378,16 +1473,50 @@ export function TermInspectorPane({
   const isMathTerm = activeTerm.sourceKind === 'math';
   const mathTitle = activeTerm.symbol || activeTerm.en || activeTerm.zh;
   const primaryZhTitle = activeTerm.zh || offlineDef?.zh || activeTerm.en || activeTerm.key;
-  const displayedHeadingText = isMathTerm ? mathTitle : primaryZhTitle;
+  const primaryEnTitle =
+    pickFirstNonHan(
+      matchedGlossary?.term,
+      activeTerm.symbol,
+      !HAN_RE.test(activeTerm.zh) ? activeTerm.zh : undefined,
+      activeTerm.en,
+      offlineDef?.en,
+    ) ||
+    matchedGlossary?.term ||
+    activeTerm.en ||
+    offlineDef?.en ||
+    activeTerm.zh ||
+    activeTerm.key;
+  const primaryHeadingTitle = langShort === 'en' ? primaryEnTitle : primaryZhTitle;
+  const displayedHeadingText = isMathTerm ? mathTitle : primaryHeadingTitle;
   const secondaryEnSubtitle = isMathTerm
-    ? offlineDef?.zh && offlineDef.zh !== mathTitle
-      ? offlineDef.zh
-      : activeTerm.zh && activeTerm.zh !== mathTitle
-        ? activeTerm.zh
-        : ''
-    : activeTerm.en || offlineDef?.en || '';
+    ? langShort === 'en'
+      ? (() => {
+          const cand = pickFirstNonHan(
+            matchedGlossary?.expansion,
+            activeTerm.en && normalizeMathSymbol(activeTerm.en) !== normalizeMathSymbol(mathTitle)
+              ? activeTerm.en
+              : undefined,
+          );
+          return cand && normalizeMathSymbol(cand) !== normalizeMathSymbol(mathTitle) ? cand : '';
+        })()
+      : offlineDef?.zh && offlineDef.zh !== mathTitle
+        ? offlineDef.zh
+        : activeTerm.zh && activeTerm.zh !== mathTitle
+          ? activeTerm.zh
+          : ''
+    : langShort === 'en'
+      ? [matchedGlossary?.expansion, activeTerm.en, offlineDef?.en]
+          .map((v) => v?.trim() ?? '')
+          .find(
+            (v) =>
+              v.length > 0 &&
+              !HAN_RE.test(v) &&
+              v.toLowerCase() !== primaryHeadingTitle.toLowerCase(),
+          ) ?? ''
+      : activeTerm.en || offlineDef?.en || '';
   const mathEnglishHint =
     isMathTerm &&
+    langShort === 'zh' &&
     activeTerm.en &&
     normalizeMathSymbol(activeTerm.en) !== normalizeMathSymbol(mathTitle)
       ? activeTerm.en
@@ -1402,7 +1531,7 @@ export function TermInspectorPane({
     if (isMathTerm && normalizeMathSymbol(candidate) === normalizeMathSymbol(mathTitle)) {
       return '';
     }
-    if (!isMathTerm && candidate.toLowerCase() === primaryZhTitle.toLowerCase()) {
+    if (!isMathTerm && candidate.toLowerCase() === primaryHeadingTitle.toLowerCase()) {
       return '';
     }
     return candidate;
@@ -1499,7 +1628,7 @@ export function TermInspectorPane({
                 className="text-[22px] font-semibold text-paper-ink"
               />
             ) : (
-              primaryZhTitle
+              primaryHeadingTitle
             )}
           </h2>
           {secondaryEnSubtitle &&
@@ -1713,22 +1842,18 @@ export function TermInspectorPane({
               <span>{t('terms.offlineDef')}</span>
             </h4>
             <p className="text-[12.5px] leading-[1.72] text-[var(--paper-ink-2)]">
-              {renderTextWithMath(
-                langShort === 'en' && offlineDef.summaryEn
-                  ? offlineDef.summaryEn
-                  : offlineDef.summaryZh,
-              )}
+              {renderTextWithMath(offlineSummaryText)}
             </p>
           </div>
 
-          {offlineDef.intuitionZh && (
+          {offlineIntuitionText && (
             <div className="border-l-2 border-paper-gold py-0.5 pl-3">
               <h4 className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-[0.04em] text-paper-goldtext">
                 <Lightbulb className="h-3 w-3 shrink-0" />
                 <span>{t('terms.intuitionLabel')}</span>
               </h4>
               <p className="mt-1 text-[12.5px] leading-[1.7] text-[var(--paper-ink-2)]">
-                {renderTextWithMath(offlineDef.intuitionZh)}
+                {renderTextWithMath(offlineIntuitionText)}
               </p>
             </div>
           )}

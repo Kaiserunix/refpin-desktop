@@ -156,6 +156,12 @@ const CANVAS_SCOPED_CSS = `
   pointer-events: none;
   scrollbar-width: none;
 }
+@container (max-width: 480px) {
+  .refpin-canvas-pane[data-has-ghost-follow='true'] .refpin-sticky-corner {
+    top: calc(var(--ghost-follow-bottom, 224px) + 12px);
+    max-height: calc(100% - var(--ghost-follow-bottom, 224px) - 78px);
+  }
+}
 .refpin-sticky-chip-card {
   pointer-events: auto;
   padding: 10px 11px;
@@ -485,11 +491,23 @@ function escapeAttr(value: string): string {
   return value.replace(/"/g, '\\"');
 }
 
+const INTERACTIVE_ELEMENT_SELECTOR =
+  'button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="switch"], [role="radio"]';
+
 function isEditableTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
   const tag = el.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+function isInteractiveElement(target: EventTarget | null): boolean {
+  const el = target as Element | null;
+  if (!el || typeof el.closest !== 'function') return false;
+  if (typeof document !== 'undefined' && (el === document.body || el === document.documentElement)) {
+    return false;
+  }
+  return el.closest(INTERACTIVE_ELEMENT_SELECTOR) !== null;
 }
 
 function isCropModified(crop?: NormalizedRect, original?: NormalizedRect): boolean {
@@ -664,6 +682,7 @@ export function InfinitePinCanvas({
   const [cardMenu, setCardMenu] = useState<CardMenuState | null>(null);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [draftGroupTitle, setDraftGroupTitle] = useState('');
+  const [ghostFollowVisible, setGhostFollowVisible] = useState(false);
 
   // Keep zTop monotonic above existing cards
   const maxExistingZ = activeCards.reduce((m, c) => Math.max(m, c.canvasZ ?? 0), 10);
@@ -949,11 +968,23 @@ export function InfinitePinCanvas({
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
-      if (scopeRef.current !== 'paper' || !resolvedTabIdRef.current) return;
-      const tabIdToUpdate = resolvedTabIdRef.current;
       const tabsStore = useTabsStore.getState();
+      const canUpdateCards = scopeRef.current === 'paper' && Boolean(resolvedTabIdRef.current);
+      const tabIdToUpdate = resolvedTabIdRef.current;
       for (const entry of entries) {
         const el = entry.target as HTMLElement;
+        if (el.dataset.ghostFollow === 'true') {
+          const paneEl = paneRef.current;
+          if (paneEl) {
+            const h = Math.ceil(el.offsetHeight || entry.contentRect.height);
+            if (h > 0) {
+              const top = el.offsetTop || 18;
+              paneEl.style.setProperty('--ghost-follow-bottom', `${top + h}px`);
+            }
+          }
+          continue;
+        }
+        if (!canUpdateCards || !tabIdToUpdate) continue;
         const cardId = el.dataset.cardId;
         if (!cardId) continue;
         const measured = Math.round(el.offsetHeight || entry.contentRect.height);
@@ -1008,6 +1039,41 @@ export function InfinitePinCanvas({
       }
     }
   }, [scope, resolvedTabId, worldCards]);
+
+  // Measure GhostFollowCard bottom offset so narrow <=480px StickyCornerDock never overlaps it
+  useEffect(() => {
+    const paneEl = paneRef.current;
+    if (!paneEl) return;
+    if (!ghostFollowVisible) {
+      paneEl.style.removeProperty('--ghost-follow-bottom');
+      return;
+    }
+    const ghostEl = paneEl.querySelector<HTMLElement>('.refpin-ghost-follow');
+    if (!ghostEl) return;
+
+    const syncGhostBottom = () => {
+      const top = ghostEl.offsetTop || 18;
+      const height = ghostEl.offsetHeight;
+      if (height > 0) {
+        paneEl.style.setProperty('--ghost-follow-bottom', `${Math.ceil(top + height)}px`);
+      } else {
+        const pr = paneEl.getBoundingClientRect();
+        const gr = ghostEl.getBoundingClientRect();
+        if (gr.height > 0) {
+          paneEl.style.setProperty('--ghost-follow-bottom', `${Math.ceil(gr.bottom - pr.top)}px`);
+        }
+      }
+    };
+
+    syncGhostBottom();
+    const ro = cardHeightRoRef.current;
+    if (ro) {
+      ro.observe(ghostEl);
+      return () => {
+        ro.unobserve(ghostEl);
+      };
+    }
+  }, [ghostFollowVisible, currentPage, items.length]);
 
   const checkCardOverflowAndFit = useCallback(
     (cardId: string) => {
@@ -1398,6 +1464,12 @@ export function InfinitePinCanvas({
       const inField = isEditableTarget(e.target);
 
       if (e.code === 'Space' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (
+          isInteractiveElement(e.target) ||
+          isInteractiveElement(typeof document !== 'undefined' ? document.activeElement : null)
+        ) {
+          return;
+        }
         const shouldCaptureSpace = pointerOverCanvasRef.current || workspaceStage === 'full';
         if (shouldCaptureSpace) {
           e.preventDefault();
@@ -2447,6 +2519,7 @@ export function InfinitePinCanvas({
 
   const handleGhostVisibilityChange = useCallback((shown: boolean) => {
     ghostVisibleRef.current = shown;
+    setGhostFollowVisible(shown);
   }, []);
 
   const handleZoomStep = (factor: number) => {
@@ -2520,6 +2593,7 @@ export function InfinitePinCanvas({
       aria-label={t('canvas.label')}
       data-infinite-canvas="true"
       data-canvas-scope={scope}
+      data-has-ghost-follow={ghostFollowVisible ? 'true' : 'false'}
       className={clsx('refpin-canvas-pane', className)}
     >
       <style id="refpin-infinite-canvas-styles">{CANVAS_SCOPED_CSS}</style>

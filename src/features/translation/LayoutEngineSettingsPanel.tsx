@@ -229,7 +229,7 @@ export function LayoutEngineSettingsPanel({
                         'rounded-md px-2 py-0.5 text-[10px] font-medium',
                         selected
                           ? 'bg-paper-card/85 text-paper-goldtext'
-                          : 'bg-[var(--hover-wash)] text-paper-muted',
+                          : 'bg-[var(--hover-wash)] text-[var(--paper-ink-2)]',
                       )}
                     >
                       {badge}

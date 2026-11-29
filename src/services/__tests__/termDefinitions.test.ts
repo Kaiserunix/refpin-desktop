@@ -4,6 +4,8 @@ import { ACADEMIC_RUBY_LEXICON } from '../termRuby';
 import {
   ACADEMIC_TERM_DEFINITIONS,
   MATH_SYMBOL_DEFINITIONS,
+  formatOfflineIntuition,
+  formatOfflineSummaryEn,
   getDomainLabel,
   lookupTermDefinition,
   resolveTermDisplayStyle,
@@ -352,5 +354,63 @@ describe('termDefinitions: lookupTermDefinition & getDomainLabel', () => {
       expect(en.length).toBeGreaterThan(0);
       expect(/[A-Za-z]/.test(en)).toBe(true);
     }
+  });
+
+  it('never leaks Han characters via formatOfflineSummaryEn or formatOfflineIntuition in EN mode across all curated definitions', () => {
+    const allDefs = [
+      ...Object.values(ACADEMIC_TERM_DEFINITIONS),
+      ...MATH_SYMBOL_DEFINITIONS,
+    ];
+    for (const def of allDefs) {
+      const enSummary = formatOfflineSummaryEn(def);
+      expect(enSummary.length, `Expected non-empty EN summary for ${def.id}`).toBeGreaterThan(0);
+      expect(HAN_RE.test(enSummary), `Leaked Han in EN summary for ${def.id}: ${enSummary}`).toBe(
+        false,
+      );
+
+      const enIntuition = formatOfflineIntuition(def, 'en');
+      if (enIntuition) {
+        expect(
+          HAN_RE.test(enIntuition),
+          `Leaked Han in EN intuition for ${def.id}: ${enIntuition}`,
+        ).toBe(false);
+      }
+    }
+
+    // Curated EN definitions exist for key cross-paper acronyms (SNR, SGD, ERCOT)
+    expect(lookupTermDefinition({ termId: 'snr' })?.summaryEn).toContain('Signal-to-Noise Ratio');
+    expect(lookupTermDefinition({ termId: 'sym:SNR' })?.summaryEn).toContain('Signal-to-Noise Ratio');
+    expect(lookupTermDefinition({ termId: 'sgd' })?.summaryEn).toContain('Stochastic Gradient Descent');
+    expect(lookupTermDefinition({ symbol: 'ERCOT' })?.summaryEn).toContain(
+      'Electric Reliability Council of Texas',
+    );
+
+    // Synthesized EN glossary entry preserves English context as intuitionEn while omitting Han context
+    const enGloss = lookupTermDefinition({
+      glossaryEntry: {
+        term: 'WSJ',
+        expansion: 'Wall Street Journal',
+        contextSentence: 'We evaluate on the Wall Street Journal (WSJ) benchmark.',
+        definedPage: 9,
+        definedRect: DUMMY_RECT,
+        kind: 'acronym',
+      },
+    });
+    expect(formatOfflineIntuition(enGloss!, 'en')).toBe(
+      'We evaluate on the Wall Street Journal (WSJ) benchmark.',
+    );
+
+    const zhGloss = lookupTermDefinition({
+      glossaryEntry: {
+        term: 'XYZ',
+        expansion: 'Custom Metric',
+        contextSentence: '本文提出自定义评测指标 XYZ。',
+        definedPage: 2,
+        definedRect: DUMMY_RECT,
+        kind: 'acronym',
+      },
+    });
+    expect(formatOfflineIntuition(zhGloss!, 'en')).toBeUndefined();
+    expect(formatOfflineIntuition(zhGloss!, 'zh')).toBe('本文提出自定义评测指标 XYZ。');
   });
 });

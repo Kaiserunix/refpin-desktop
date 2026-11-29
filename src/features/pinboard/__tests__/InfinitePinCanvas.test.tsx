@@ -1499,8 +1499,9 @@ describe('Wave-2 Hydrogen regressions: fitView ghost measurement, ResizeObserver
       window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
     });
 
-    // In Full Canvas stage -> Space DOES preventDefault
+    // In Full Canvas stage (when no interactive button is focused) -> Space DOES preventDefault
     act(() => {
+      jumpBtn.blur();
       useLayoutStore.getState().setWorkspaceStage('full');
     });
     const spaceInFull = new KeyboardEvent('keydown', {
@@ -1922,5 +1923,156 @@ describe('Wave-4 Hydrogen regressions: PinDock min-w, hover tools centering, edg
 
     expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual(restoredVp);
     vi.useRealTimers();
+  });
+});
+
+describe('Wave-5 Hydrogen regressions: Space interactive-element guard and narrow StickyCornerDock vs GhostFollowCard offset', () => {
+  it('never calls preventDefault or arms Space-pan when Space is pressed on focused buttons/tabs in Full Canvas or Split while hovering canvas', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-1', canvasX: 100, canvasY: 120 })]);
+    useLayoutStore.setState({ workspaceStage: 'full' });
+
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+
+    // Create external TabBar/TopBar interactive controls outside canvas
+    const stageBtn = document.createElement('button');
+    stageBtn.type = 'button';
+    stageBtn.setAttribute('data-workspace-stage', 'split');
+    stageBtn.textContent = 'Split';
+    document.body.appendChild(stageBtn);
+
+    const roleTab = document.createElement('div');
+    roleTab.setAttribute('role', 'tab');
+    roleTab.tabIndex = 0;
+    document.body.appendChild(roleTab);
+
+    try {
+      // 1. Full Canvas: Tab onto button[data-workspace-stage="split"] -> Space must NOT be prevented
+      stageBtn.focus();
+      const fullBtnEv = new KeyboardEvent('keydown', {
+        code: 'Space',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        stageBtn.dispatchEvent(fullBtnEv);
+      });
+      expect(fullBtnEv.defaultPrevented).toBe(false);
+      expect(viewport.dataset.spacePan).toBeUndefined();
+
+      // 2. Full Canvas: focused [role="tab"] -> Space must NOT be prevented
+      roleTab.focus();
+      const tabEv = new KeyboardEvent('keydown', {
+        code: 'Space',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        roleTab.dispatchEvent(tabEv);
+      });
+      expect(tabEv.defaultPrevented).toBe(false);
+      expect(viewport.dataset.spacePan).toBeUndefined();
+
+      // 3. Split stage with pointer actively hovering [data-canvas-viewport="true"]:
+      //    Space on focused TopBar button must NOT be prevented
+      act(() => {
+        useLayoutStore.setState({ workspaceStage: 'split' });
+      });
+      const EventCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
+      act(() => {
+        viewport.dispatchEvent(new EventCtor('pointerover', { bubbles: true }));
+      });
+      stageBtn.focus();
+      const splitHoverEv = new KeyboardEvent('keydown', {
+        code: 'Space',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        stageBtn.dispatchEvent(splitHoverEv);
+      });
+      expect(splitHoverEv.defaultPrevented).toBe(false);
+      expect(viewport.dataset.spacePan).toBeUndefined();
+
+      // 4. After blurring interactive control, Space+Drag over canvas still prevents default & pans
+      stageBtn.blur();
+      const canvasSpaceEv = new KeyboardEvent('keydown', {
+        code: 'Space',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(canvasSpaceEv);
+      });
+      expect(canvasSpaceEv.defaultPrevented).toBe(true);
+      expect(viewport.dataset.spacePan).toBe('true');
+
+      const card = container.querySelector<HTMLElement>('[data-card-id="fig-1"]')!;
+      firePointer(card, 'pointerdown', { clientX: 150, clientY: 150 });
+      firePointer(window, 'pointermove', { clientX: 200, clientY: 185 });
+      firePointer(window, 'pointerup', { clientX: 200, clientY: 185 });
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+      });
+      expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual({ x: 90, y: 95, scale: 1 });
+      expect(viewport.dataset.spacePan).toBeUndefined();
+    } finally {
+      stageBtn.remove();
+      roleTab.remove();
+    }
+  });
+
+  it('exposes data-has-ghost-follow and narrow @container StickyCornerDock offset rule so Sticky never overlaps GhostFollowCard', () => {
+    const figAsset: PaperAsset = {
+      key: 'tab-3',
+      kind: 'table',
+      label: 'Table 3',
+      caption: 'Ablation study results on page 6',
+      pageNumber: 6,
+      cropRect: { x: 0.1, y: 0.1, width: 0.5, height: 0.3 },
+    };
+    const citations: InlineCitation[] = [
+      {
+        id: 'cit-tab-3',
+        kind: 'table',
+        rawText: 'Table 3',
+        targetKeys: ['tab-3'],
+        pageNumber: 8,
+        rect: { x: 0.2, y: 0.3, width: 0.1, height: 0.02 },
+        lineY: 0.3,
+      },
+    ];
+
+    const tabId = createTabWithPins([
+      makePin({ id: 'tab-2', kind: 'table', title: 'Table 2', sticky: true, pageNumber: 8 }),
+    ]);
+    const { container } = renderIntoDom(
+      <ConnectedCanvas
+        tabId={tabId}
+        currentPage={8}
+        citations={citations}
+        assetsMap={{ 'tab-3': figAsset }}
+      />,
+    );
+
+    const pane = container.querySelector<HTMLElement>('[data-infinite-canvas="true"]')!;
+    const styleCss = container.querySelector('#refpin-infinite-canvas-styles')?.textContent ?? '';
+
+    // GhostFollowCard is visible -> data-has-ghost-follow="true" and narrow @container offset rule exists
+    expect(container.querySelector('[data-ghost-follow="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-sticky-corner="true"]')).not.toBeNull();
+    expect(pane.getAttribute('data-has-ghost-follow')).toBe('true');
+    expect(styleCss).toContain('@container (max-width: 480px)');
+    expect(styleCss).toContain(
+      ".refpin-canvas-pane[data-has-ghost-follow='true'] .refpin-sticky-corner",
+    );
+    expect(styleCss).toContain('top: calc(var(--ghost-follow-bottom, 224px) + 12px);');
+
+    // Dismiss GhostFollowCard -> data-has-ghost-follow flips to "false" so Sticky returns to top: 18px
+    const dismissBtn = container.querySelector<HTMLButtonElement>('[data-ghost-dismiss="true"]')!;
+    act(() => {
+      dismissBtn.click();
+    });
+    expect(pane.getAttribute('data-has-ghost-follow')).toBe('false');
   });
 });

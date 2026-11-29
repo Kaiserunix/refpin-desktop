@@ -11,6 +11,7 @@ export interface TermDefinitionRecord {
   summaryZh: string;
   summaryEn?: string;
   intuitionZh?: string;
+  intuitionEn?: string;
   formulaHint?: string;
   aliases?: readonly string[];
   isSymbol?: boolean;
@@ -36,7 +37,9 @@ export interface TermLookupQuery {
 
 interface AcademicDefinitionPayload {
   summaryZh: string;
+  summaryEn?: string;
   intuitionZh: string;
+  intuitionEn?: string;
   formulaHint?: string;
   aliases?: readonly string[];
 }
@@ -335,7 +338,11 @@ const ACADEMIC_DEFINITION_PAYLOADS: Readonly<Record<string, AcademicDefinitionPa
   },
   sgd: {
     summaryZh: '每次仅基于单个样本或一个小批量样本估计损失梯度来迭代更新参数的随机梯度下降优化算法。',
+    summaryEn:
+      'Stochastic Gradient Descent: iterative optimizer that estimates the loss gradient on a single sample or mini-batch per parameter update.',
     intuitionZh: '相比全量梯度计算极大降低每步开销，且小批量梯度噪声有助于跳出尖锐局部极小值。',
+    intuitionEn:
+      'Much cheaper per step than full-batch gradient descent, and mini-batch gradient noise helps escape sharp local minima.',
     formulaHint: 'θ_{t+1} = θ_t - η ∇ L_B(θ_t)',
   },
   'mini-batch': {
@@ -406,7 +413,11 @@ const ACADEMIC_DEFINITION_PAYLOADS: Readonly<Record<string, AcademicDefinitionPa
   },
   snr: {
     summaryZh: '衡量目标信号强度相对于背景噪声起伏水平的无量纲比值（信噪比），决定信号可探测性与测量精度。',
+    summaryEn:
+      'Signal-to-Noise Ratio: dimensionless ratio comparing target signal strength against background noise level, governing detectability and measurement precision.',
     intuitionZh: '在引力波探测中，多台探测器联合网络信噪比越高，意味着发现置信度与源参数反演精度越高。',
+    intuitionEn:
+      'Higher combined matched-filter SNR across detectors directly raises detection confidence and parameter estimation precision.',
   },
   spectrogram: {
     summaryZh: '以时间为横轴、频率为纵轴、颜色深浅表示信号能量密度的二维时频联合演化可视化图像。',
@@ -821,7 +832,9 @@ export const ACADEMIC_TERM_DEFINITIONS: Readonly<Record<string, TermDefinitionRe
       en: entry.en,
       domain: entry.domain ?? 'general',
       summaryZh: payload.summaryZh,
+      ...(payload.summaryEn ? { summaryEn: payload.summaryEn } : {}),
       intuitionZh: payload.intuitionZh,
+      ...(payload.intuitionEn ? { intuitionEn: payload.intuitionEn } : {}),
       ...(payload.formulaHint ? { formulaHint: payload.formulaHint } : {}),
       ...(aliasSet.size > 0 ? { aliases: Array.from(aliasSet) } : {}),
       isSymbol: false,
@@ -1141,7 +1154,11 @@ export const MATH_SYMBOL_DEFINITIONS: readonly TermDefinitionRecord[] = [
     en: 'SNR',
     domain: 'physics',
     summaryZh: 'Signal-to-Noise Ratio，量化有用信号幅值或功率与背景噪声标准差或功率之比的核心探测指标（常记作 ρ）。',
+    summaryEn:
+      'Signal-to-Noise Ratio: core detection metric quantifying signal amplitude or power relative to background noise (often denoted ρ).',
     intuitionZh: 'GW150914 的双台联合匹配滤波信噪比高达 24，对应超过 5.1σ 的极高发现显著性。',
+    intuitionEn:
+      'GW150914 achieved a combined two-detector matched-filter SNR of 24, corresponding to a discovery significance above 5.1σ.',
     formulaHint: 'ρ² = 4 Re ∫ [s̃(f) h̃*(f) / S_n(f)] df',
     aliases: ['signal-to-noise ratio'],
     isSymbol: true,
@@ -1264,7 +1281,12 @@ export const MATH_SYMBOL_DEFINITIONS: readonly TermDefinitionRecord[] = [
     en: 'ERCOT',
     domain: 'econ',
     summaryZh: 'Electric Reliability Council of Texas，运营美国得州覆盖约 90% 负荷的独立孤网电力系统与纯能量竞争性批发市场。',
+    summaryEn:
+      'Electric Reliability Council of Texas: independent grid operator managing roughly 90% of Texas electricity load in a competitive energy-only wholesale market.',
     intuitionZh: '因高比例新能源、低互联度、高稀缺电价上限及巨量 AI 数据中心聚集，成为能源经济论文最受关注的真实样本市场。',
+    intuitionEn:
+      'High renewable penetration, limited external interconnections, high scarcity price caps, and rapid data-center load growth make ERCOT a key benchmark in energy economics.',
+    aliases: ['Electric Reliability Council of Texas'],
     isSymbol: true,
   },
   {
@@ -1273,7 +1295,11 @@ export const MATH_SYMBOL_DEFINITIONS: readonly TermDefinitionRecord[] = [
     en: 'LMP',
     domain: 'econ',
     summaryZh: 'Locational Marginal Price 的标准简称，度量电网某一特定节点新增 1 MWh 供电需求引起的系统边际增量成本。',
+    summaryEn:
+      'Locational Marginal Price: incremental system cost of supplying an additional 1 MWh of electricity at a specific grid node.',
     intuitionZh: '直接把输电拥堵的空间成本货币化，引导新电源与数据中心选址避开严重阻塞节点。',
+    intuitionEn:
+      'Prices spatial transmission congestion directly, signaling new generation and data-center siting away from congested nodes.',
     formulaHint: 'LMP = Marginal Energy + Congestion + Loss',
     isSymbol: true,
   },
@@ -1283,7 +1309,11 @@ export const MATH_SYMBOL_DEFINITIONS: readonly TermDefinitionRecord[] = [
     en: 'MW',
     domain: 'econ',
     summaryZh: 'Megawatt，等于 10⁶ 瓦特（1000 千瓦）的电功率单位；与时间乘积 MWh（兆瓦时）用于计量电能产量或消费量。',
+    summaryEn:
+      'Megawatt: unit of electrical power equal to 10⁶ watts (1,000 kW); multiplied by time, MWh measures electrical energy generated or consumed.',
     intuitionZh: '1 MW 持续供电大约可满足数百户美国家庭常态用电，而一座超大规模 AI 数据中心负荷可达 100–1000 MW。',
+    intuitionEn:
+      '1 MW continuously powers several hundred average US homes, whereas hyperscale AI data centers can draw 100–1,000 MW.',
     formulaHint: '1 MW = 10⁶ W;  1 GW = 1000 MW',
     aliases: ['MWh', 'GW_power'],
     isSymbol: true,
@@ -1609,6 +1639,7 @@ function synthesizeFromGlossaryEntry(entry: GlossaryEntry): TermDefinitionRecord
   const aliasSet = new Set<string>();
   if (term && term !== zh && term !== en) aliasSet.add(term);
   if (expansion && expansion !== zh && expansion !== en) aliasSet.add(expansion);
+  const intuitionEn = context && !HAN_RE.test(context) ? context : undefined;
 
   return {
     id: `glossary:${term || expansion}`,
@@ -1618,6 +1649,7 @@ function synthesizeFromGlossaryEntry(entry: GlossaryEntry): TermDefinitionRecord
     summaryZh,
     summaryEn,
     ...(context ? { intuitionZh: context } : {}),
+    ...(intuitionEn ? { intuitionEn } : {}),
     ...(aliasSet.size > 0 ? { aliases: Array.from(aliasSet) } : {}),
     isSymbol,
   };
@@ -1738,4 +1770,73 @@ const DOMAIN_LABELS: Readonly<Record<TermDomain, { zh: string; en: string }>> = 
 export function getDomainLabel(domain: TermDefinitionRecord['domain'], locale: 'zh' | 'en'): string {
   const entry = DOMAIN_LABELS[domain] ?? DOMAIN_LABELS.general;
   return locale === 'en' ? entry.en : entry.zh;
+}
+
+/**
+ * Formats an English offline summary for a term definition record without leaking
+ * Chinese prose: prefers curated `summaryEn`, then synthesizes from an in-paper
+ * `GlossaryEntry` when available, and finally falls back to a clean English
+ * domain/alias description when `summaryZh` contains Han characters.
+ */
+export function formatOfflineSummaryEn(
+  def: TermDefinitionRecord,
+  matchedGlossary?: GlossaryEntry | null,
+): string {
+  if (def.summaryEn && !HAN_RE.test(def.summaryEn)) {
+    return def.summaryEn;
+  }
+  if (matchedGlossary) {
+    const term = matchedGlossary.term.trim();
+    const expansion = matchedGlossary.expansion.trim();
+    if (term || expansion) {
+      const kindLabel = matchedGlossary.kind === 'symbol' ? 'Symbol' : 'Abbreviation/term';
+      const pageClause =
+        matchedGlossary.definedPage > 0
+          ? `defined on page ${matchedGlossary.definedPage}`
+          : 'defined in this paper';
+      return term && expansion && term !== expansion
+        ? `${kindLabel} ${pageClause}: ${term} stands for ${expansion}.`
+        : `${kindLabel} ${pageClause}: ${term || expansion}.`;
+    }
+  }
+  if (!HAN_RE.test(def.summaryZh)) {
+    return def.summaryZh;
+  }
+  const domainEn = getDomainLabel(def.domain, 'en');
+  const enName = def.en.trim();
+  const enAliases = (def.aliases ?? [])
+    .map((a) => a.trim())
+    .filter(
+      (a) =>
+        a.length > 0 &&
+        !HAN_RE.test(a) &&
+        !a.startsWith('\\') &&
+        !a.includes('{') &&
+        a.toLowerCase() !== enName.toLowerCase(),
+    )
+    .slice(0, 3);
+  const kindText = def.isSymbol ? 'symbol/notation' : 'term';
+  const aliasClause = enAliases.length > 0 ? ` (also written as ${enAliases.join(', ')})` : '';
+  return `${enName}${aliasClause} — standard ${domainEn} ${kindText}.`;
+}
+
+/**
+ * Resolves the localized "Core intuition" blurb for a term definition record.
+ * In EN mode, returns `intuitionEn` (or non-Han `intuitionZh` from EN glossary
+ * context) and omits Chinese-only `intuitionZh` so zero Han characters leak.
+ */
+export function formatOfflineIntuition(
+  def: TermDefinitionRecord,
+  locale: 'zh' | 'en',
+): string | undefined {
+  if (locale === 'en') {
+    if (def.intuitionEn && !HAN_RE.test(def.intuitionEn)) {
+      return def.intuitionEn;
+    }
+    if (def.intuitionZh && !HAN_RE.test(def.intuitionZh)) {
+      return def.intuitionZh;
+    }
+    return undefined;
+  }
+  return def.intuitionZh;
 }

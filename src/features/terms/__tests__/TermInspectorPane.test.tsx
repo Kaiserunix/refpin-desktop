@@ -717,4 +717,156 @@ describe('explanationContext & aiExplainer term prompt support', () => {
     });
     expect(dictLayer!.textContent).toContain('论文第 9 页定义的缩写/术语：WSJ 表示 Wall Street Journal。');
   });
+
+  it('renders EN TermInspectorPane with zero leaked Han characters for built-in lexicon matches (SNR, SGD, ERCOT, MHA, d_k)', () => {
+    const HAN_RE = /\p{Script=Han}/u;
+    const tabId = createTestTab();
+    setLocale('en');
+
+    const mixedGlossary: Record<string, GlossaryEntry> = {
+      SNR: {
+        term: 'SNR',
+        expansion: 'signal-to-noise ratio',
+        contextSentence: 'The combined network signal-to-noise ratio (SNR) of GW150914 is 24.',
+        definedPage: 3,
+        definedRect: RECT_P3,
+        kind: 'acronym',
+      },
+      SGD: {
+        term: 'SGD',
+        expansion: 'stochastic gradient descent',
+        contextSentence: 'We optimize the network using stochastic gradient descent (SGD) with momentum.',
+        definedPage: 1,
+        definedRect: RECT_P4,
+        kind: 'acronym',
+      },
+      ERCOT: {
+        term: 'ERCOT',
+        expansion: 'Electric Reliability Council of Texas',
+        contextSentence: 'We study wholesale prices in the Electric Reliability Council of Texas (ERCOT).',
+        definedPage: 1,
+        definedRect: RECT_P5,
+        kind: 'acronym',
+      },
+      MHA: SAMPLE_GLOSSARY.MHA,
+      d_k: SAMPLE_GLOSSARY.d_k,
+    };
+
+    const { container } = renderIntoDom(
+      <TermInspectorPane
+        tabId={tabId}
+        glossaryMap={mixedGlossary}
+        glossaryMentionsByPage={{}}
+        backlinksMap={{}}
+        paperHash="hash-benchmark"
+        paperTitle="Benchmark Paper"
+        onJump={vi.fn()}
+      />,
+    );
+
+    // 1. Click SNR quick chip (simulating LIGO p.3 SNR matching built-in lexicon)
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-glossary-quick-chip="SNR"]')!.click();
+    });
+    expect(container.querySelector('[data-term-layer="header"] h2')?.textContent).toBe('SNR');
+    expect(container.textContent).not.toContain('信噪比');
+    expect(HAN_RE.test(container.textContent ?? '')).toBe(false);
+
+    // 2. Inspect ResNet SGD (even with Chinese zh field populated on TermLookupPayload)
+    act(() => {
+      useTabsStore.getState().inspectTerm(tabId, {
+        key: 'gloss:SGD',
+        sourceKind: 'glossary',
+        termId: 'sgd',
+        zh: '随机梯度下降',
+        en: 'stochastic gradient descent',
+        symbol: 'SGD',
+        glossaryEntry: mixedGlossary.SGD,
+        sourcePage: 1,
+        sourceBlockText: mixedGlossary.SGD.contextSentence,
+      });
+    });
+    expect(container.querySelector('[data-term-layer="header"] h2')?.textContent).toBe('SGD');
+    expect(container.querySelector('[data-term-layer="history"]')?.textContent).toContain('SNR');
+    expect(container.querySelector('[data-term-layer="history"]')?.textContent).toContain('SGD');
+    expect(container.textContent).not.toContain('随机梯度下降');
+    expect(HAN_RE.test(container.textContent ?? '')).toBe(false);
+
+    // 3. Inspect EnergyEcon ERCOT
+    act(() => {
+      useTabsStore.getState().inspectTerm(tabId, {
+        key: 'gloss:ERCOT',
+        sourceKind: 'glossary',
+        termId: 'sym:ERCOT',
+        zh: '得克萨斯电力可靠性委员会',
+        en: 'Electric Reliability Council of Texas',
+        symbol: 'ERCOT',
+        glossaryEntry: mixedGlossary.ERCOT,
+        sourcePage: 1,
+        sourceBlockText: mixedGlossary.ERCOT.contextSentence,
+      });
+    });
+    expect(container.querySelector('[data-term-layer="header"] h2')?.textContent).toBe('ERCOT');
+    expect(HAN_RE.test(container.textContent ?? '')).toBe(false);
+
+    // 4. Built-in lexicon term WITHOUT curated summaryEn/intuitionEn + matchedGlossary (MHA)
+    //    -> synthesizes EN offline summary from glossary & omits Chinese-only intuitionZh
+    act(() => {
+      useTabsStore.getState().inspectTerm(tabId, {
+        key: 'gloss:MHA',
+        sourceKind: 'glossary',
+        termId: 'multi-head-attention',
+        zh: '多头注意力',
+        en: 'Multi-Head Attention',
+        symbol: 'MHA',
+        glossaryEntry: mixedGlossary.MHA,
+        sourcePage: 4,
+      });
+    });
+    expect(container.querySelector('[data-term-layer="header"] h2')?.textContent).toBe('MHA');
+    const mhaDict = container.querySelector('[data-term-layer="dictionary"]')?.textContent ?? '';
+    expect(mhaDict).toContain('Abbreviation/term defined on page 4: MHA stands for Multi-Head Attention.');
+    expect(mhaDict).not.toContain('Core intuition');
+    expect(HAN_RE.test(container.textContent ?? '')).toBe(false);
+
+    // 5. Built-in lexicon term WITHOUT summaryEn/intuitionEn AND WITHOUT matchedGlossary
+    act(() => {
+      useTabsStore.getState().inspectTerm(tabId, {
+        key: 'id:layer-normalization',
+        sourceKind: 'lexicon',
+        termId: 'layer-normalization',
+        zh: '层归一化',
+        en: 'layer normalization',
+        sourcePage: 3,
+      });
+    });
+    expect(container.querySelector('[data-term-layer="header"] h2')?.textContent).toBe(
+      'layer normalization',
+    );
+    expect(HAN_RE.test(container.textContent ?? '')).toBe(false);
+
+    // 6. Math symbol d_k in EN mode -> renders InlineMath heading with EN expansion, zero Han
+    act(() => {
+      useTabsStore.getState().inspectTerm(tabId, {
+        key: 'sym:d_k',
+        sourceKind: 'math',
+        termId: 'sym:d_k',
+        symbol: 'd_k',
+        zh: '键/查询维度',
+        en: 'd_k',
+        sourcePage: 3,
+      });
+    });
+    expect(container.querySelector('[data-term-layer="header"]')?.textContent).toContain(
+      'dimension of keys and queries',
+    );
+    expect(HAN_RE.test(container.textContent ?? '')).toBe(false);
+
+    // 7. Switching back to zh-CN restores Chinese heading & intuition cleanly
+    act(() => {
+      setLocale('zh-CN');
+    });
+    expect(container.querySelector('[data-term-layer="header"]')?.textContent).toContain('键/查询维度');
+    expect(container.querySelector('[data-term-layer="dictionary"]')?.textContent).toContain('核心直觉');
+  });
 });
