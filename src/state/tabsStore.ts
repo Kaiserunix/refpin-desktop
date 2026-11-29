@@ -5,6 +5,7 @@ import type { ParsePaperResult } from '../engine/parsePaper';
 import { t } from '../i18n/core';
 import type {
   PaperTabSession,
+  PaperTermRecord,
   PersistedTabDescriptor,
   TermLookupPayload,
 } from '../domain/desktop';
@@ -15,6 +16,7 @@ import type {
   HighlightSelection,
   JumpPosition,
   NormalizedRect,
+  PageLayoutZones,
   PaperAsset,
   PersistedPinnedItem,
   PinnedItem,
@@ -75,6 +77,7 @@ function createEmptyTab(init: {
     historyVisible: false,
     activeTermLookup: null,
     termHistory: [],
+    paperTerms: [],
   };
 }
 
@@ -168,6 +171,11 @@ interface TabsState {
 
   inspectTerm: (tabId: string, payload: TermLookupPayload) => void;
   clearActiveTerm: (tabId: string) => void;
+
+  setPaperTerms: (tabId: string, terms: PaperTermRecord[]) => void;
+  upsertPaperTermLocal: (tabId: string, record: PaperTermRecord) => void;
+  deletePaperTermLocal: (tabId: string, term: string) => void;
+  setPageLayoutZones: (tabId: string, pageNumber: number, pageZones: PageLayoutZones) => void;
 }
 
 function updateTabInList(
@@ -696,6 +704,70 @@ export const useTabsStore = create<TabsState>((set, get) => ({
               activeTermLookup: null,
             },
       ),
+    })),
+
+  setPaperTerms: (tabId, paperTerms) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => ({
+        ...current,
+        paperTerms,
+      })),
+    })),
+
+  upsertPaperTermLocal: (tabId, record) => {
+    const stamped: PaperTermRecord = {
+      ...record,
+      term: record.term.trim(),
+      translation: record.translation.trim(),
+      updatedAt: record.updatedAt > 0 ? record.updatedAt : Date.now(),
+    };
+    if (!stamped.term || !stamped.translation) return;
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const rest = (current.paperTerms ?? []).filter(
+          (item) => item.term.toLowerCase() !== stamped.term.toLowerCase(),
+        );
+        return {
+          ...current,
+          paperTerms: [stamped, ...rest],
+        };
+      }),
+    }));
+    if (stamped.paperHash) {
+      void desktopAdapter.upsertPaperTerm(stamped).catch(() => {});
+    }
+  },
+
+  deletePaperTermLocal: (tabId, term) => {
+    const trimmed = term.trim();
+    if (!trimmed) return;
+    const targetTab = get().tabs.find((item) => item.id === tabId);
+    const matched = (targetTab?.paperTerms ?? []).find(
+      (item) => item.term.toLowerCase() === trimmed.toLowerCase(),
+    );
+    const exactKey = matched?.term ?? trimmed;
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => ({
+        ...current,
+        paperTerms: (current.paperTerms ?? []).filter(
+          (item) => item.term.toLowerCase() !== trimmed.toLowerCase(),
+        ),
+      })),
+    }));
+    if (targetTab?.paperHash) {
+      void desktopAdapter.deletePaperTerm(targetTab.paperHash, exactKey).catch(() => {});
+    }
+  },
+
+  setPageLayoutZones: (tabId, pageNumber, pageZones) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => ({
+        ...current,
+        zonesByPage: {
+          ...(current.zonesByPage ?? {}),
+          [pageNumber]: pageZones,
+        },
+      })),
     })),
 }));
 

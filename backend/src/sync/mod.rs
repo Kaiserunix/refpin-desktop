@@ -912,7 +912,7 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> Option<i64> {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
     let (check_year, check_month, check_day) = civil_from_days(days);
-    (check_year == i64::from(year + i64::from(month <= 2))
+    (check_year == year + i64::from(month <= 2)
         && check_month == month
         && check_day == day)
         .then_some(days)

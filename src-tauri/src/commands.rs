@@ -773,6 +773,57 @@ pub async fn backend_parse_page_layout(
     .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn open_app_data_dir(paths: State<'_, AppPaths>) -> Result<String, String> {
+    let data_dir = paths.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&data_dir).map_err(|e| format!("create data dir: {e}"))?;
+        let logs_dir = data_dir.join("logs");
+        let _ = std::fs::create_dir_all(&logs_dir);
+
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("explorer.exe")
+                .arg(&data_dir)
+                .spawn()
+                .map_err(|e| format!("open Explorer: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&data_dir)
+                .spawn()
+                .map_err(|e| format!("open Finder: {e}"))?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&data_dir)
+                .spawn()
+                .map_err(|e| format!("open file manager: {e}"))?;
+        }
+
+        Ok::<String, String>(data_dir.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("open data dir task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn append_diagnostic_log(
+    level: String,
+    source: String,
+    message: String,
+    paths: State<'_, AppPaths>,
+) -> Result<(), String> {
+    let logs_dir = paths.data_dir.join("logs");
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::diagnostics::append_redacted_log(&logs_dir, &level, &source, &message)
+    })
+    .await
+    .map_err(|e| format!("diagnostic log task failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

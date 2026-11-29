@@ -361,7 +361,7 @@ impl OnnxDocLayoutParser {
         let (shape, data) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|error| BackendError::Io(format!("read ONNX output tensor: {error}")))?;
-        decode_model_output(&shape, data)
+        decode_model_output(shape, data)
     }
 }
 
@@ -455,10 +455,7 @@ pub fn decode_model_output(shape: &[i64], data: &[f32]) -> BackendResult<Vec<[f3
     let row_major = columns == 6 && rows != 6;
     let channel_major = (5..=64).contains(&rows) && columns != 6;
     if row_major {
-        return Ok(data
-            .chunks_exact(6)
-            .map(|row| [row[0], row[1], row[2], row[3], row[4], row[5]])
-            .collect());
+        return Ok(data.as_chunks::<6>().0.to_vec());
     }
     if !channel_major {
         return Err(BackendError::Io(

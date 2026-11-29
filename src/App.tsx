@@ -3,6 +3,7 @@ import { useI18n } from './i18n';
 import {
   DEFAULT_TRANSLATE_PROFILE,
   TRANSLATE_PRESETS,
+  type FullTextSearchHit,
   type ReaderSourceMode,
   type RecentPaperRecord,
   type RightSidebarTab,
@@ -34,6 +35,7 @@ import { ExplainPopover } from './features/explain/ExplainPopover';
 import { FigureLightboxDialog } from './features/pinboard/FigureLightboxDialog';
 import { BackupDialog } from './features/overlays/BackupDialog';
 import { ShortcutsDialog } from './features/overlays/ShortcutsDialog';
+import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ToastViewport } from './ui/ToastViewport';
 
 export interface RefPinEvalReadyState {
@@ -393,7 +395,7 @@ export default function App() {
           if (activeTabId) {
             overlay.setPaletteOpen(!overlay.paletteOpen);
           } else {
-            overlay.setShortcutsOpen(!overlay.shortcutsOpen);
+            window.dispatchEvent(new CustomEvent('refpin:focus-landing-search'));
           }
           return;
         }
@@ -441,6 +443,38 @@ export default function App() {
     [showToast],
   );
 
+  const handleOpenLibraryHit = useCallback(
+    async (hit: FullTextSearchHit) => {
+      const targetPage =
+        typeof hit.pageNumber === 'number' && hit.pageNumber >= 1 ? hit.pageNumber : undefined;
+      const store = useTabsStore.getState();
+      const openTab = store.tabs.find((item) => item.paperHash === hit.paperHash);
+      if (openTab) {
+        store.activateTab(openTab.id);
+        if (targetPage) {
+          store.setTabViewport(openTab.id, { currentPage: targetPage });
+        }
+        return;
+      }
+
+      let record = recent.find((item) => item.paperHash === hit.paperHash);
+      if (!record) {
+        const latest = await desktopAdapter.listRecentPapers(100).catch(() => []);
+        record = latest.find((item) => item.paperHash === hit.paperHash);
+      }
+
+      if (record?.sampleId) {
+        await openSamplePaper(record.sampleId, { initialPage: targetPage });
+      } else if (record?.filePath && desktopAdapter.isDesktop()) {
+        await openPdfFromPath(record.filePath, { initialPage: targetPage });
+      } else {
+        showToast({ key: 'landing.reselectNotice' });
+        fileInputRef.current?.click();
+      }
+    },
+    [recent, showToast],
+  );
+
   const handleDeleteRecent = useCallback(
     async (paperHash: string) => {
       await desktopAdapter.deletePaper(paperHash);
@@ -455,15 +489,26 @@ export default function App() {
 
       <div className="relative min-h-0 flex-1">
         {activeTab ? (
-          <PaperWorkspace
-            key={activeTab.id}
-            tab={activeTab}
-            evalTarget={evalTarget?.tabId === activeTab.id ? evalTarget : null}
-            onOpenLayoutSettings={() => {
-              setSettingsInitialTab('layout');
-              setTranslateSettingsOpen(true);
+          <ErrorBoundary
+            key={`eb-${activeTab.id}`}
+            scope="tab"
+            tabName={activeTab.fileName}
+            onCloseTab={() => {
+              abortTabJob(activeTab.id);
+              closeTab(activeTab.id);
             }}
-          />
+          >
+            <PaperWorkspace
+              key={activeTab.id}
+              tab={activeTab}
+              evalTarget={evalTarget?.tabId === activeTab.id ? evalTarget : null}
+              onOpenLayoutSettings={() => {
+                setSettingsInitialTab('layout');
+                setTranslateSettingsOpen(true);
+              }}
+              onOpenLibraryHit={(hit) => void handleOpenLibraryHit(hit)}
+            />
+          </ErrorBoundary>
         ) : (
           <LandingView
             recent={recent}
@@ -474,6 +519,7 @@ export default function App() {
             }}
             onOpenSample={(id) => void openSamplePaper(id)}
             onOpenRecent={handleOpenRecent}
+            onOpenLibraryHit={(hit) => void handleOpenLibraryHit(hit)}
             onDeleteRecent={(hash) => void handleDeleteRecent(hash)}
             onOpenRemote={openRemotePaperInput}
             onOpenTranslateSettings={() => {

@@ -296,6 +296,7 @@ export interface PaperTabSession {
   historyVisible: boolean;
   activeTermLookup: TermLookupPayload | null;
   termHistory: TermLookupPayload[];
+  paperTerms?: PaperTermRecord[];
 }
 
 export interface ExplainTargetRequest {

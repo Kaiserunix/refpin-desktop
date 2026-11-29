@@ -2,21 +2,27 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEven
 import {
   Archive,
   ArrowRight,
+  Database,
   FileText,
   FolderOpen,
   Globe,
   Keyboard,
+  Loader2,
   Pin,
+  Search,
   Settings,
   Trash2,
+  X,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useI18n } from '../../i18n';
 import { LanguageToggle } from '../../i18n/LanguageToggle';
 import { SAMPLES } from '../../config/samples';
-import type { RecentPaperRecord, Theme } from '../../domain/desktop';
+import type { FullTextSearchHit, RecentPaperRecord, Theme } from '../../domain/desktop';
 import { desktopAdapter } from '../../platform/desktopAdapter';
+import { normalizePaperUrlInput } from '../../services/paperSession';
 import { usePreferencesStore } from '../../state/preferencesStore';
+import { ftsSourceLabelKey, renderFtsSnippet } from '../../ui/FtsSnippet';
 import { RefPinGhostPaper, RefPinLogoMark, type RefPinLogoState } from './RefPinLogoMark';
 
 interface LandingViewProps {
@@ -26,6 +32,7 @@ interface LandingViewProps {
   onDropPaths?: (paths: string[]) => void;
   onOpenSample: (sampleId: string) => void;
   onOpenRecent: (record: RecentPaperRecord) => void;
+  onOpenLibraryHit?: (hit: FullTextSearchHit) => void;
   onDeleteRecent: (paperHash: string) => void;
   onOpenRemote: (urlOrArxiv: string) => Promise<unknown>;
   onOpenTranslateSettings: () => void;
@@ -54,6 +61,7 @@ export function LandingView({
   onDropPaths,
   onOpenSample,
   onOpenRecent,
+  onOpenLibraryHit,
   onDeleteRecent,
   onOpenRemote,
   onOpenTranslateSettings,
@@ -73,8 +81,11 @@ export function LandingView({
   const [remoteInput, setRemoteInput] = useState('');
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [openingRemote, setOpeningRemote] = useState(false);
+  const [libraryHits, setLibraryHits] = useState<FullTextSearchHit[]>([]);
+  const [searchingLibrary, setSearchingLibrary] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const spotlightInputRef = useRef<HTMLInputElement>(null);
   const logoSvgRef = useRef<SVGSVGElement>(null);
   const slotRef = useRef<SVGRectElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
@@ -376,9 +387,60 @@ export function LandingView({
     }
   };
 
+  const isUrlOrArxivInput = Boolean(normalizePaperUrlInput(remoteInput));
+
+  // Focus the dual-purpose Spotlight input when Ctrl+K is pressed on Home
+  useEffect(() => {
+    const onFocusSpotlight = () => {
+      spotlightInputRef.current?.focus();
+      spotlightInputRef.current?.select();
+    };
+    window.addEventListener('refpin:focus-landing-search', onFocusSpotlight);
+    return () => window.removeEventListener('refpin:focus-landing-search', onFocusSpotlight);
+  }, []);
+
+  // Debounced cross-paper FTS5 search whenever non-URL text is typed into the Spotlight pill
+  useEffect(() => {
+    const trimmed = remoteInput.trim();
+    if (!trimmed || isUrlOrArxivInput) {
+      setLibraryHits([]);
+      setSearchingLibrary(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingLibrary(true);
+    const timer = window.setTimeout(() => {
+      void desktopAdapter
+        .searchLibrary(trimmed, 10)
+        .then((hits) => {
+          if (!cancelled) {
+            setLibraryHits(hits);
+            setSearchingLibrary(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setLibraryHits([]);
+            setSearchingLibrary(false);
+          }
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [remoteInput, isUrlOrArxivInput]);
+
   const handleRemoteSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!remoteInput.trim() || openingRemote) return;
+    const trimmed = remoteInput.trim();
+    if (!trimmed || openingRemote) return;
+    if (!isUrlOrArxivInput) {
+      if (libraryHits.length > 0 && onOpenLibraryHit) {
+        onOpenLibraryHit(libraryHits[0]);
+      }
+      return;
+    }
     setRemoteError(null);
     setOpeningRemote(true);
     setLogoState('entering');
@@ -510,20 +572,28 @@ export function LandingView({
           </span>
         </button>
 
-        {/* Sleek Spotlight-style Single-Line Command Pill */}
+        {/* Sleek Spotlight-style Single-Line Command Pill (FTS5 Library Search + arXiv/URL Open) */}
         <form
           onSubmit={(e) => void handleRemoteSubmit(e)}
           className="mt-6 flex w-full max-w-xl items-center gap-1.5 rounded-full border border-paper-border/80 bg-paper-card/80 p-1.5 pl-4 shadow-sm backdrop-blur-md transition-colors focus-within:border-paper-gold/75"
         >
-          <Globe className="h-3.5 w-3.5 shrink-0 text-paper-muted/80" />
+          {isUrlOrArxivInput ? (
+            <Globe className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
+          ) : (
+            <Search className="h-3.5 w-3.5 shrink-0 text-paper-muted/80" />
+          )}
           <input
+            ref={spotlightInputRef}
             value={remoteInput}
-            onChange={(e) => setRemoteInput(e.target.value)}
-            placeholder={t('landing.remotePlaceholder')}
-            aria-label={t('remote.label')}
+            onChange={(e) => {
+              setRemoteInput(e.target.value);
+              if (remoteError) setRemoteError(null);
+            }}
+            placeholder={t('landing.spotlightPlaceholder')}
+            aria-label={t('landing.spotlightPlaceholder')}
             className="min-w-0 flex-1 bg-transparent text-xs text-paper-ink outline-none placeholder:text-paper-muted/75"
           />
-          {remoteInput.trim() ? (
+          {remoteInput.trim() && isUrlOrArxivInput ? (
             <button
               type="submit"
               disabled={openingRemote}
@@ -531,6 +601,23 @@ export function LandingView({
             >
               <span>{openingRemote ? t('landing.remoteFetching') : t('landing.remoteSubmit')}</span>
               <ArrowRight className="h-3 w-3" />
+            </button>
+          ) : remoteInput.trim() ? (
+            <button
+              type="button"
+              aria-label={t('common.clear')}
+              onClick={() => {
+                setRemoteInput('');
+                setLibraryHits([]);
+                spotlightInputRef.current?.focus();
+              }}
+              className="inline-flex shrink-0 items-center justify-center rounded-full p-1.5 text-paper-muted transition-colors hover:bg-paper-bg hover:text-paper-ink"
+            >
+              {searchingLibrary ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" />
+              ) : (
+                <X className="h-3.5 w-3.5" />
+              )}
             </button>
           ) : (
             <button
@@ -544,6 +631,56 @@ export function LandingView({
             </button>
           )}
         </form>
+
+        {/* Live FTS5 Full-Library Search Results */}
+        {remoteInput.trim() && !isUrlOrArxivInput && (
+          <section
+            aria-label={t('palette.groupLibrary')}
+            data-library-search-results="true"
+            className="mt-3 w-full max-w-xl rounded-2xl border border-paper-border/80 bg-paper-card/90 p-2.5 shadow-sm backdrop-blur-md"
+          >
+            <div className="mb-1.5 flex items-center justify-between px-2 text-[11px] text-paper-muted">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Database className="h-3 w-3 text-paper-gold" />
+                {searchingLibrary
+                  ? t('landing.librarySearching')
+                  : t('landing.libraryHitsHeading', { count: libraryHits.length })}
+              </span>
+            </div>
+            {!searchingLibrary && libraryHits.length === 0 ? (
+              <p className="px-2 py-2 text-xs text-paper-muted/85">{t('landing.libraryNoHits')}</p>
+            ) : (
+              <ul className="max-h-60 divide-y divide-paper-border/50 overflow-y-auto">
+                {libraryHits.map((hit, idx) => (
+                  <li key={`${hit.paperHash}-${hit.sourceKind}-${hit.pageNumber ?? 'p'}-${idx}`}>
+                    <button
+                      type="button"
+                      onClick={() => onOpenLibraryHit?.(hit)}
+                      className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-paper-bg/85"
+                    >
+                      <span className="mt-0.5 shrink-0 rounded bg-paper-goldbg px-1.5 py-0.5 text-[10px] font-medium text-paper-goldtext">
+                        {t(ftsSourceLabelKey(hit.sourceKind))}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5 text-xs font-medium text-paper-ink">
+                          <span className="truncate">{hit.fileName}</span>
+                          {hit.pageNumber ? (
+                            <span className="shrink-0 font-mono text-[10.5px] text-paper-muted">
+                              p.{hit.pageNumber}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 block line-clamp-2 text-[11px] leading-relaxed text-paper-muted">
+                          {renderFtsSnippet(hit.snippet)}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         {remoteError && (
           <p

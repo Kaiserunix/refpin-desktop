@@ -4,6 +4,7 @@ import {
   BookOpen,
   Command,
   CornerDownLeft,
+  Database,
   FileText,
   Hash,
   Highlighter,
@@ -15,8 +16,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { Theme, TranslateViewMode } from '../../domain/desktop';
+import type { FullTextSearchHit, Theme, TranslateViewMode } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
+import { desktopAdapter } from '../../platform/desktopAdapter';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -29,6 +31,7 @@ import type {
   PaperAsset,
   ReferenceEntry,
 } from '../../types/paper';
+import { ftsSourceLabelKey, renderFtsSnippet } from '../../ui/FtsSnippet';
 import { ModalDialog } from '../../ui/ModalDialog';
 
 export interface CommandPaletteAction {
@@ -52,6 +55,7 @@ export interface CommandPaletteDialogProps {
   onPinAsset?: (asset: PaperAsset) => void;
   onPinReference?: (ref: ReferenceEntry) => void;
   onPinGlossary?: (entry: GlossaryEntry) => void;
+  onOpenLibraryHit?: (hit: FullTextSearchHit) => void;
 }
 
 type GroupId =
@@ -61,13 +65,15 @@ type GroupId =
   | 'outline'
   | 'glossary'
   | 'references'
-  | 'highlights';
+  | 'highlights'
+  | 'library';
 
 interface PaletteEntry {
   id: string;
   group: GroupId;
   title: string;
   subtitle?: string;
+  subtitleNode?: ReactNode;
   badge?: string;
   meta?: string;
   shortcut?: string;
@@ -305,6 +311,7 @@ const DEFAULT_GROUP_ORDER: GroupId[] = [
   'glossary',
   'references',
   'highlights',
+  'library',
 ];
 
 export function CommandPaletteDialog({
@@ -321,6 +328,7 @@ export function CommandPaletteDialog({
   onPinAsset,
   onPinReference,
   onPinGlossary,
+  onOpenLibraryHit,
 }: CommandPaletteDialogProps) {
   const { t } = useI18n();
   const titleId = useId();
@@ -330,20 +338,58 @@ export function CommandPaletteDialog({
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [libraryHits, setLibraryHits] = useState<FullTextSearchHit[]>([]);
 
   useEffect(() => {
     if (!open) {
       setQuery('');
       setActiveIndex(0);
+      setLibraryHits([]);
       return;
     }
     setQuery('');
     setActiveIndex(0);
+    setLibraryHits([]);
     const frame = window.requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [open]);
+
+  // Live debounced FTS5 cross-paper library search
+  useEffect(() => {
+    if (!open || !onOpenLibraryHit) {
+      setLibraryHits([]);
+      return;
+    }
+    const trimmed = query.trim();
+    const intent = parseShortcutIntent(trimmed);
+    const isShortShortcut =
+      intent.pageNumber !== undefined ||
+      intent.referenceNumber !== undefined ||
+      intent.assetKind !== undefined;
+    if (trimmed.length < 2 || isShortShortcut) {
+      setLibraryHits([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void desktopAdapter
+        .searchLibrary(trimmed, 8)
+        .then((hits) => {
+          if (!cancelled) setLibraryHits(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setLibraryHits([]);
+        });
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, query, onOpenLibraryHit]);
 
   const flatOutline = useMemo(() => flattenOutline(outline), [outline]);
 
@@ -431,6 +477,7 @@ export function CommandPaletteDialog({
       glossary: [],
       references: [],
       highlights: [],
+      library: [],
     };
 
     // 1. Direct page jump (:8, p8, page 8, or bare page number)
@@ -624,6 +671,26 @@ export function CommandPaletteDialog({
       });
     }
 
+    // 8. Full-Library FTS5 Hits (cross-paper search)
+    if (trimmed && onOpenLibraryHit && libraryHits.length > 0) {
+      libraryHits.forEach((hit, idx) => {
+        buckets.library.push({
+          id: `lib-${hit.paperHash}-${hit.sourceKind}-${hit.pageNumber ?? 'p'}-${idx}`,
+          group: 'library',
+          title: hit.fileName,
+          subtitleNode: renderFtsSnippet(hit.snippet),
+          badge: t(ftsSourceLabelKey(hit.sourceKind)),
+          meta: hit.pageNumber ? t('reader.page', { page: hit.pageNumber }) : undefined,
+          score: 210 - idx * 4,
+          icon: <Database className="h-3.5 w-3.5 text-paper-gold" />,
+          run: () => {
+            onClose();
+            onOpenLibraryHit(hit);
+          },
+        });
+      });
+    }
+
     const perGroupCap: Record<GroupId, number> = trimmed
       ? {
           page: 1,
@@ -633,6 +700,7 @@ export function CommandPaletteDialog({
           glossary: 8,
           references: 10,
           highlights: 8,
+          library: 8,
         }
       : {
           page: 1,
@@ -642,6 +710,7 @@ export function CommandPaletteDialog({
           glossary: 4,
           references: 4,
           highlights: 4,
+          library: 0,
         };
 
     const groups: Array<{ id: GroupId; label: string; items: PaletteEntry[]; topScore: number }> = [];
@@ -653,6 +722,7 @@ export function CommandPaletteDialog({
       glossary: t('palette.groupGlossary'),
       references: t('palette.groupReferences'),
       highlights: t('palette.groupHighlights'),
+      library: t('palette.groupLibrary'),
     };
 
     for (const id of DEFAULT_GROUP_ORDER) {
@@ -691,10 +761,12 @@ export function CommandPaletteDialog({
     glossary,
     references,
     highlights,
+    libraryHits,
     onClose,
     onPinAsset,
     onPinGlossary,
     onPinReference,
+    onOpenLibraryHit,
     t,
   ]);
 
@@ -883,9 +955,9 @@ export function CommandPaletteDialog({
                                 </span>
                               )}
                             </div>
-                            {item.subtitle && (
+                            {(item.subtitleNode ?? item.subtitle) && (
                               <p className="mt-0.5 truncate text-[11px] text-paper-muted">
-                                {item.subtitle}
+                                {item.subtitleNode ?? item.subtitle}
                               </p>
                             )}
                           </div>

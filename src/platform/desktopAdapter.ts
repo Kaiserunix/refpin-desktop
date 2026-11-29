@@ -1177,4 +1177,20 @@ export const desktopAdapter = {
       },
     });
   },
+
+  async openAppDataDir(): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error('Opening local data directory requires the Tauri desktop runtime.');
+    }
+    return tauriInvoke<string>('open_app_data_dir');
+  },
+
+  async logDiagnosticEvent(
+    level: 'info' | 'warn' | 'error',
+    source: string,
+    message: string,
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await tauriInvoke<void>('append_diagnostic_log', { level, source, message }).catch(() => {});
+  },
 };

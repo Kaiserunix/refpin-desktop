@@ -16,7 +16,12 @@ import type {
   RefRange,
   RichSegment,
 } from '../types/paper';
-import type { RubyTermMode, TranslateProfile, TranslateViewMode } from '../domain/desktop';
+import type {
+  PaperTermRecord,
+  RubyTermMode,
+  TranslateProfile,
+  TranslateViewMode,
+} from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
 import { t } from '../i18n/core';
 import {
@@ -58,6 +63,7 @@ export interface UseDesktopTranslationParams {
   mode: TranslateViewMode;
   profile: TranslateProfile;
   glossaryMap: Record<string, GlossaryEntry>;
+  paperTerms?: PaperTermRecord[];
   assetsMap?: Record<string, PaperAsset>;
   refRange?: RefRange | null;
   docIsTwoCol?: boolean;
@@ -173,6 +179,7 @@ export function useDesktopTranslation(
     mode,
     profile,
     glossaryMap,
+    paperTerms,
     assetsMap,
     refRange,
     docIsTwoCol,
@@ -194,6 +201,8 @@ export function useDesktopTranslation(
   profileRef.current = profile;
   const glossaryRef = useRef(glossaryMap);
   glossaryRef.current = glossaryMap;
+  const paperTermsRef = useRef(paperTerms);
+  paperTermsRef.current = paperTerms;
   const refRangeRef = useRef(refRange);
   refRangeRef.current = refRange;
   const docIsTwoColRef = useRef(docIsTwoCol);
@@ -238,9 +247,13 @@ export function useDesktopTranslation(
     const assetCount = assetsMap ? Object.keys(assetsMap).length : 0;
     const citationPages = citationsByPage ? Object.keys(citationsByPage).length : 0;
     const mentionPages = glossaryMentionsByPage ? Object.keys(glossaryMentionsByPage).length : 0;
-    const zonePages = zonesByPage ? Object.keys(zonesByPage).length : 0;
+    const zoneSig = zonesByPage
+      ? Object.entries(zonesByPage)
+          .map(([p, z]) => `${p}:${z.zones.length}:${z.figureRects.length}`)
+          .join(',')
+      : '';
     const refTag = refRange ? `${refRange.startPage}:${refRange.endPage}` : '';
-    return `${assetCount}|${citationPages}|${mentionPages}|${zonePages}|${docIsTwoCol ? 1 : 0}|${refTag}`;
+    return `${assetCount}|${citationPages}|${mentionPages}|${zoneSig}|${docIsTwoCol ? 1 : 0}|${refTag}`;
   }, [assetsMap, citationsByPage, glossaryMentionsByPage, zonesByPage, docIsTwoCol, refRange]);
 
   const stop = useCallback(() => {
@@ -475,6 +488,7 @@ export function useDesktopTranslation(
               {
                 paperTitle,
                 glossaryMap: glossaryRef.current,
+                lockedTerms: paperTermsRef.current,
                 sourceTexts: batch.map((item) => item.block.text),
                 signal: controller.signal,
               },
@@ -718,6 +732,7 @@ export function useDesktopTranslation(
         const [rawTranslated] = await translateBatchViaLlm([tokenized.tokenizedText], cfg, {
           paperTitle,
           glossaryMap: glossaryRef.current,
+          lockedTerms: paperTermsRef.current,
           sourceTexts: [target.text],
         });
         const restored = restoreTranslatedSegments(rawTranslated, tokenized, glossaryRef.current, {

@@ -20,6 +20,8 @@ import {
   History,
   Lightbulb,
   Loader2,
+  Lock,
+  LockOpen,
   MapPin,
   Pin,
   RefreshCw,
@@ -812,10 +814,13 @@ export function TermInspectorPane({
   const activeTerm = tab?.activeTermLookup ?? null;
   const termHistory = tab?.termHistory ?? [];
   const pinnedItems = tab?.pinnedItems ?? [];
+  const paperTerms = tab?.paperTerms ?? [];
 
   const [copiedTerm, setCopiedTerm] = useState(false);
   const [copiedAi, setCopiedAi] = useState(false);
   const [mentionsExpanded, setMentionsExpanded] = useState(false);
+  const [lockDraft, setLockDraft] = useState('');
+  const [lockEditorOpen, setLockEditorOpen] = useState(false);
 
   const [aiMarkdown, setAiMarkdown] = useState('');
   const [aiStreaming, setAiStreaming] = useState(false);
@@ -870,6 +875,59 @@ export function TermInspectorPane({
       }) ?? baseDef
     );
   }, [activeTerm, baseDef, matchedGlossary]);
+
+  const canonicalLockTerm = useMemo(() => {
+    if (!activeTerm) return '';
+    return (
+      activeTerm.en?.trim() ||
+      activeTerm.symbol?.trim() ||
+      matchedGlossary?.term?.trim() ||
+      activeTerm.zh?.trim() ||
+      ''
+    );
+  }, [activeTerm, matchedGlossary]);
+
+  const existingLockedTerm = useMemo(() => {
+    if (!canonicalLockTerm) return null;
+    const targetLower = canonicalLockTerm.toLowerCase();
+    return (
+      paperTerms.find(
+        (item) => item.locked && item.term.trim().toLowerCase() === targetLower,
+      ) ?? null
+    );
+  }, [paperTerms, canonicalLockTerm]);
+
+  useEffect(() => {
+    if (!activeTerm) {
+      setLockDraft('');
+      setLockEditorOpen(false);
+      return;
+    }
+    setLockDraft(existingLockedTerm?.translation || activeTerm.zh || offlineDef?.zh || '');
+    setLockEditorOpen(false);
+  }, [activeTerm?.key, existingLockedTerm?.translation, activeTerm?.zh, offlineDef?.zh]);
+
+  const handleSaveLockedTerm = useCallback(() => {
+    if (!resolvedTabId || !canonicalLockTerm) return;
+    const trimmed = lockDraft.trim();
+    if (!trimmed) return;
+    useTabsStore.getState().upsertPaperTermLocal(resolvedTabId, {
+      paperHash: effectivePaperHash,
+      term: canonicalLockTerm,
+      translation: trimmed,
+      locked: true,
+      updatedAt: Date.now(),
+    });
+    setLockEditorOpen(false);
+    showToast(t('terms.lockSaved', { term: canonicalLockTerm, translation: trimmed }));
+  }, [resolvedTabId, canonicalLockTerm, lockDraft, effectivePaperHash, showToast, t]);
+
+  const handleUnlockTerm = useCallback(() => {
+    if (!resolvedTabId || !canonicalLockTerm) return;
+    useTabsStore.getState().deletePaperTermLocal(resolvedTabId, canonicalLockTerm);
+    setLockEditorOpen(false);
+    showToast(t('terms.unlockedToast', { term: canonicalLockTerm }));
+  }, [resolvedTabId, canonicalLockTerm, showToast, t]);
 
   // Layer 5: full-paper mentions & backlinks
   const cachedLinesByPage = tab?.pdfDoc ? getCachedPageLines(tab.pdfDoc) : undefined;
@@ -1423,7 +1481,91 @@ export function TermInspectorPane({
             <Pin className="h-3 w-3" />
             {isPinned ? t('pin.pinned') : t('terms.pinTerm')}
           </button>
+
+          {canonicalLockTerm && (
+            <button
+              type="button"
+              data-term-lock-toggle="true"
+              onClick={() => setLockEditorOpen((prev) => !prev)}
+              className={clsx(
+                'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition',
+                existingLockedTerm
+                  ? 'border-paper-goldborder bg-paper-goldbg text-paper-goldtext'
+                  : 'border-paper-border bg-paper-bg text-paper-ink hover:border-paper-goldborder hover:bg-paper-goldbg hover:text-paper-goldtext',
+              )}
+            >
+              <Lock className="h-3 w-3" />
+              {existingLockedTerm ? t('terms.lockedBadge') : t('terms.lockSave')}
+            </button>
+          )}
         </div>
+
+        {(existingLockedTerm || lockEditorOpen) && canonicalLockTerm && (
+          <div
+            data-term-lock-panel="true"
+            className="mt-2.5 rounded-lg border border-paper-goldborder/70 bg-paper-goldbg/35 p-2.5"
+          >
+            <div className="flex items-center justify-between gap-2 text-[10.5px]">
+              <span className="inline-flex items-center gap-1 font-medium text-paper-goldtext">
+                <Lock className="h-3 w-3" />
+                {t('terms.lockTitle')}
+              </span>
+              {existingLockedTerm && (
+                <button
+                  type="button"
+                  onClick={handleUnlockTerm}
+                  className="inline-flex items-center gap-0.5 text-[10.5px] text-paper-muted hover:text-paper-ink"
+                >
+                  <LockOpen className="h-2.5 w-2.5" />
+                  {t('terms.unlock')}
+                </button>
+              )}
+            </div>
+            {lockEditorOpen ? (
+              <div className="mt-1.5 space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={lockDraft}
+                    onChange={(e) => setLockDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveLockedTerm();
+                      }
+                    }}
+                    placeholder={t('terms.lockPlaceholder')}
+                    aria-label={t('terms.lockTitle')}
+                    className="min-w-0 flex-1 rounded-md border border-paper-border bg-paper-card px-2 py-1 text-xs text-paper-ink outline-none focus:border-paper-gold"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveLockedTerm}
+                    className="shrink-0 rounded-md bg-paper-gold px-2.5 py-1 text-[11px] font-medium text-white transition hover:opacity-90"
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-paper-muted">
+                  {t('terms.lockHint')}
+                </p>
+              </div>
+            ) : existingLockedTerm ? (
+              <div className="mt-1 flex items-center justify-between gap-2 text-xs">
+                <span className="truncate font-medium text-paper-ink">
+                  {existingLockedTerm.term} → {existingLockedTerm.translation}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLockEditorOpen(true)}
+                  className="shrink-0 text-[10.5px] font-medium text-paper-goldtext hover:underline"
+                >
+                  {t('common.edit')}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )}
       </section>
 
       {/* Layer 2 — In-Paper Contextual Definition */}

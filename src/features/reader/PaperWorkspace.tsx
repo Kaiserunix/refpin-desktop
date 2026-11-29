@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Loader2, Search, Sparkles, X } from 'lucide-react';
 import type {
   ExplainTargetRequest,
+  FullTextSearchHit,
   PaperTabSession,
   ReaderSourceMode,
   RightSidebarTab,
@@ -18,6 +19,7 @@ import { buildStudyNotesMarkdown, exportStudyPackZip } from '../../services/note
 import { lookupTermDefinition } from '../../services/termDefinitions';
 import { ACADEMIC_RUBY_LEXICON } from '../../services/termRuby';
 import { useDesktopTranslation } from '../../services/useDesktopTranslation';
+import { runVisualPageLayoutParse } from '../../services/visualLayoutParser';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
@@ -59,6 +61,7 @@ interface PaperWorkspaceProps {
   tab: PaperTabSession;
   evalTarget?: EvalTargetConfig | null;
   onOpenLayoutSettings?: () => void;
+  onOpenLibraryHit?: (hit: FullTextSearchHit) => void;
 }
 
 const NEXT_TRANSLATE_MODE: Record<TranslateViewMode, TranslateViewMode> = {
@@ -285,7 +288,12 @@ function buildSynthesizedTermPayload(
   };
 }
 
-export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperWorkspaceProps) {
+export function PaperWorkspace({
+  tab,
+  evalTarget,
+  onOpenLayoutSettings,
+  onOpenLibraryHit,
+}: PaperWorkspaceProps) {
   const { t } = useI18n();
   const viewerRef = useRef<PdfViewportHandle>(null);
   const readerRef = useRef<ReflowReaderHandle>(null);
@@ -324,6 +332,7 @@ export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperW
   const [matchIndex, setMatchIndex] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [complexBannerDismissed, setComplexBannerDismissed] = useState(false);
+  const [visualParsingPage, setVisualParsingPage] = useState(false);
 
   const paperTitle = useMemo(() => tab.fileName.replace(/\.pdf$/i, ''), [tab.fileName]);
 
@@ -348,6 +357,7 @@ export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperW
     mode: translateMode,
     profile: translateProfile,
     glossaryMap: tab.glossaryMap,
+    paperTerms: tab.paperTerms,
     assetsMap: tab.assetsMap,
     refRange: tab.refRange ?? undefined,
     docIsTwoCol: tab.docIsTwoCol,
@@ -1117,6 +1127,56 @@ export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperW
     setHighlightTarget({ id: highlight.id, anchorEl });
   }, []);
 
+  const handleVisualParseCurrentPage = useCallback(async () => {
+    if (visualParsingPage || !tab.pdfDoc || !tab.paperHash) return;
+    if (layoutParserConfig.engine === 'builtin') {
+      if (onOpenLayoutSettings) onOpenLayoutSettings();
+      else setTranslateSettingsOpen(true);
+      return;
+    }
+    if (!desktopAdapter.isDesktop()) {
+      showToast({ key: 'sync.desktopOnly' });
+      return;
+    }
+    const targetPage = tab.currentPage;
+    setVisualParsingPage(true);
+    showToast({ key: 'layout.parsingPage', params: { page: targetPage } });
+    try {
+      const { parsed, pageZones } = await runVisualPageLayoutParse({
+        pdfDoc: tab.pdfDoc,
+        paperHash: tab.paperHash,
+        pageNumber: targetPage,
+        config: layoutParserConfig,
+        existingZones: tab.zonesByPage?.[targetPage],
+      });
+      useTabsStore.getState().setPageLayoutZones(tab.id, targetPage, pageZones);
+      if (parsed.zones.length > 0) {
+        showToast({
+          key: 'layout.parseDone',
+          params: { page: targetPage, count: parsed.zones.length },
+        });
+      } else {
+        showToast({ key: 'layout.parseEmpty', params: { page: targetPage } });
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      showToast({ key: 'layout.parseFailed', params: { reason } });
+    } finally {
+      setVisualParsingPage(false);
+    }
+  }, [
+    visualParsingPage,
+    tab.pdfDoc,
+    tab.paperHash,
+    tab.currentPage,
+    tab.zonesByPage,
+    tab.id,
+    layoutParserConfig,
+    onOpenLayoutSettings,
+    setTranslateSettingsOpen,
+    showToast,
+  ]);
+
   const paletteActions = useMemo<CommandPaletteAction[]>(
     () => [
       {
@@ -1202,6 +1262,15 @@ export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperW
         label: t('palette.exportZip'),
         run: () => void handleExportZip(),
       },
+      ...(layoutParserConfig.engine !== 'builtin'
+        ? [
+            {
+              id: 'visual-parse-page',
+              label: t('layout.complexAction'),
+              run: () => void handleVisualParseCurrentPage(),
+            },
+          ]
+        : []),
     ],
     [
       t,
@@ -1210,6 +1279,8 @@ export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperW
       setShortcutsOpen,
       handleExportMarkdown,
       handleExportZip,
+      layoutParserConfig.engine,
+      handleVisualParseCurrentPage,
     ],
   );
 
@@ -1404,16 +1475,11 @@ export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperW
                 <span className="whitespace-nowrap text-paper-ink">{t('layout.complexBanner')}</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (layoutParserConfig.engine === 'builtin') {
-                      if (onOpenLayoutSettings) onOpenLayoutSettings();
-                      else setTranslateSettingsOpen(true);
-                    } else {
-                      showToast({ key: 'layout.complexStubNotice' });
-                    }
-                  }}
-                  className="rounded-full bg-paper-goldbg px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft"
+                  disabled={visualParsingPage}
+                  onClick={() => void handleVisualParseCurrentPage()}
+                  className="inline-flex items-center gap-1 rounded-full bg-paper-goldbg px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft disabled:opacity-60"
                 >
+                  {visualParsingPage && <Loader2 className="h-3 w-3 animate-spin" />}
                   {t('layout.complexAction')}
                 </button>
                 <button
@@ -1580,6 +1646,7 @@ export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperW
         onPinAsset={handlePinAsset}
         onPinReference={handlePinReference}
         onPinGlossary={handlePinGlossary}
+        onOpenLibraryHit={onOpenLibraryHit}
       />
     </div>
   );

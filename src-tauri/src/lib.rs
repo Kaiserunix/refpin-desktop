@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod diagnostics;
 mod http;
 
 use commands::LaunchFiles;
@@ -143,6 +144,18 @@ pub fn run() {
                 .map_err(|e| format!("resolve app_data_dir: {e}"))?;
             let paths = AppPaths::from_data_dir(data_dir);
 
+            diagnostics::backup_db_before_migration(
+                &paths.db_path,
+                &paths.data_dir.join("backups"),
+                3,
+            );
+            let _ = diagnostics::append_redacted_log(
+                &paths.data_dir.join("logs"),
+                "INFO",
+                "startup",
+                &format!("RefPin Desktop v{} starting", env!("CARGO_PKG_VERSION")),
+            );
+
             let database = Database::open(&paths.db_path)?;
             let storage = Arc::new(
                 SqliteStorage::open(&paths.db_path).map_err(|e| format!("open backend storage: {e}"))?,
@@ -209,6 +222,8 @@ pub fn run() {
             commands::backend_enforce_pdf_cache_limit,
             commands::backend_layout_parser_status,
             commands::backend_parse_page_layout,
+            commands::open_app_data_dir,
+            commands::append_diagnostic_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RefPin Desktop");

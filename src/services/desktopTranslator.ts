@@ -1,6 +1,7 @@
 import type { GlossaryEntry } from '../types/paper';
 import type {
   OllamaModelInfo,
+  PaperTermRecord,
   TranslateProfile,
   TranslateProviderKind,
   TranslateTargetLang,
@@ -2199,9 +2200,35 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+export function buildLockedTermAnchorLines(
+  texts: string[],
+  lockedTerms?: PaperTermRecord[],
+): string {
+  if (!lockedTerms?.length) return '';
+  const joined = texts.join('\n');
+  const joinedLower = joined.toLowerCase();
+  const lines: string[] = [];
+  for (const item of lockedTerms) {
+    if (lines.length >= 24) break;
+    if (!item.locked) continue;
+    const term = item.term.trim();
+    const translation = item.translation.trim();
+    if (!term || !translation) continue;
+    const matched =
+      term.length <= 4
+        ? mentionsTerm(joined, term)
+        : mentionsTerm(joined, term) || joinedLower.includes(term.toLowerCase());
+    if (matched) {
+      lines.push(`- ${term} => ${translation}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 export interface TranslateBatchContext {
   paperTitle?: string;
   glossaryMap?: Record<string, GlossaryEntry>;
+  lockedTerms?: PaperTermRecord[];
   sourceTexts?: string[];
   signal?: AbortSignal;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -2305,6 +2332,10 @@ async function requestLlmTranslationContent(
     profile.useGlossaryPrompt && context?.glossaryMap
       ? buildGlossaryAnchorLines(texts, context.glossaryMap)
       : '';
+  const lockedTermNotes = buildLockedTermAnchorLines(
+    context?.sourceTexts?.length ? context.sourceTexts : texts,
+    context?.lockedTerms,
+  );
 
   const keyedPayload: Record<string, string> = {};
   texts.forEach((item, idx) => {
@@ -2332,6 +2363,11 @@ async function requestLlmTranslationContent(
   if (glossaryNotes) {
     systemParts.push(
       `Terminology defined in this paper (keep acronyms/terms consistent):\n${glossaryNotes}`,
+    );
+  }
+  if (lockedTermNotes) {
+    systemParts.push(
+      `User-locked terminology overrides for this paper (MUST follow verbatim):\n${lockedTermNotes}`,
     );
   }
 

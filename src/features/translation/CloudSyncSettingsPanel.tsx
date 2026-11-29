@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Cloud,
+  FolderOpen,
   FolderSync,
   HardDrive,
   KeyRound,
@@ -459,31 +460,58 @@ export function CloudSyncSettingsPanel({
         </div>
       )}
 
-      {isDesktop && cacheStats && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-paper-border/75 bg-paper-bg/45 px-3 py-2 text-[11px]">
-          <div className="min-w-0">
-            <span className="font-medium text-paper-ink">{t('sync.pdfCacheTitle')}</span>
-            <span className="ml-2 text-paper-muted">
-              {t('sync.pdfCacheSummary', {
-                count: cacheStats.fileCount,
-                used: formatBytes(cacheStats.totalBytes),
-                max: formatBytes(cacheStats.maxBytes),
-              })}
-            </span>
+      {isDesktop && (
+        <div className="space-y-2">
+          {cacheStats && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-paper-border/75 bg-paper-bg/45 px-3 py-2 text-[11px]">
+              <div className="min-w-0">
+                <span className="font-medium text-paper-ink">{t('sync.pdfCacheTitle')}</span>
+                <span className="ml-2 text-paper-muted">
+                  {t('sync.pdfCacheSummary', {
+                    count: cacheStats.fileCount,
+                    used: formatBytes(cacheStats.totalBytes),
+                    max: formatBytes(cacheStats.maxBytes),
+                  })}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={clearingPdfCache || cacheStats.fileCount === 0}
+                onClick={() => void handleClearPdfCache()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-paper-border bg-paper-card px-2 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:border-paper-gold hover:text-paper-ink disabled:opacity-45"
+              >
+                {clearingPdfCache ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3 w-3" />
+                )}
+                {t('sync.pdfCacheClear')}
+              </button>
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                void desktopAdapter
+                  .openAppDataDir()
+                  .then(() => setSyncNotice({ ok: true, text: t('diagnostics.openedDataDir') }))
+                  .catch((err) =>
+                    setSyncNotice({
+                      ok: false,
+                      text: t('diagnostics.openDataDirFailed', {
+                        reason: err instanceof Error ? err.message : String(err),
+                      }),
+                    }),
+                  );
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border/80 bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:border-paper-gold hover:text-paper-ink"
+            >
+              <FolderOpen className="h-3 w-3 text-paper-gold" />
+              {t('diagnostics.openDataDir')}
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={clearingPdfCache || cacheStats.fileCount === 0}
-            onClick={() => void handleClearPdfCache()}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-paper-border bg-paper-card px-2 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:border-paper-gold hover:text-paper-ink disabled:opacity-45"
-          >
-            {clearingPdfCache ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : (
-              <Trash2 className="h-3 w-3" />
-            )}
-            {t('sync.pdfCacheClear')}
-          </button>
         </div>
       )}
     </div>

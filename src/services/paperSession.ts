@@ -81,9 +81,12 @@ async function loadIntoTab(
     const hashSeed =
       sampleId && typeof source === 'string' ? `/samples/${source.split('/').pop()}` : source;
     const { doc, paperHash } = await loadReaderPdf(source, fileName, signal, hashSeed);
-    const saved = opts.skipPersist
-      ? { record: null, pins: [], highlights: [] }
-      : await desktopAdapter.loadPaperState(paperHash);
+    const [saved, savedTerms] = opts.skipPersist
+      ? [{ record: null, pins: [], highlights: [] }, []]
+      : await Promise.all([
+          desktopAdapter.loadPaperState(paperHash),
+          desktopAdapter.listPaperTerms(paperHash).catch(() => []),
+        ]);
 
     if (signal.aborted) {
       void doc.destroy().catch(() => {});
@@ -106,6 +109,9 @@ async function loadIntoTab(
       highlights: saved.highlights,
       skipPersist: opts.skipPersist,
     });
+    if (savedTerms.length > 0) {
+      useTabsStore.getState().setPaperTerms(tabId, savedTerms);
+    }
     useTabsStore.getState().setTabParsing(tabId, true, 0);
 
     if (!opts.skipPersist) {
@@ -171,6 +177,7 @@ async function loadIntoTab(
 export interface OpenTabOptions {
   activate?: boolean;
   persist?: boolean;
+  initialPage?: number;
 }
 
 export async function openPdfFromPath(
@@ -181,6 +188,9 @@ export async function openPdfFromPath(
   if (existing) {
     if (opts?.activate ?? true) {
       useTabsStore.getState().activateTab(existing.id);
+    }
+    if (opts?.initialPage && opts.initialPage >= 1) {
+      useTabsStore.getState().setTabViewport(existing.id, { currentPage: opts.initialPage });
     }
     return existing.id;
   }
@@ -193,7 +203,9 @@ export async function openPdfFromPath(
   });
   try {
     const buffer = await desktopAdapter.readPdfFile(filePath);
-    await loadIntoTab(tabId, buffer, fileName, filePath, null);
+    await loadIntoTab(tabId, buffer, fileName, filePath, null, {
+      ...(opts?.initialPage ? { forcePage: opts.initialPage } : {}),
+    });
   } catch (err) {
     useTabsStore
       .getState()
@@ -226,6 +238,9 @@ export async function openSamplePaper(
     if (opts?.activate ?? true) {
       useTabsStore.getState().activateTab(existing.id);
     }
+    if (opts?.initialPage && opts.initialPage >= 1) {
+      useTabsStore.getState().setTabViewport(existing.id, { currentPage: opts.initialPage });
+    }
     return existing.id;
   }
   const tabId = useTabsStore.getState().createTab({
@@ -236,6 +251,7 @@ export async function openSamplePaper(
   });
   await loadIntoTab(tabId, sample.url, `${sample.title}.pdf`, null, sampleId, {
     fallbackStartPage: sample.demoStartPage,
+    ...(opts?.initialPage ? { forcePage: opts.initialPage } : {}),
   });
   return tabId;
 }
