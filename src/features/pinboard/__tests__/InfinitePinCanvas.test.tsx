@@ -321,9 +321,9 @@ describe('InfinitePinCanvas core pan, zoom, grid & ResizeObserver', () => {
       });
     }
 
-    // Floor clamped to 0.42, --inv-scale clamped to 1.850, double-step grid uses 52 * 0.42 = 21.84px
+    // Floor clamped to 0.42, --inv-scale clamped to 2.350, double-step grid uses 52 * 0.42 = 21.84px
     expect(zoomTxt.textContent).toBe('42%');
-    expect(world.style.getPropertyValue('--inv-scale')).toBe('1.850');
+    expect(world.style.getPropertyValue('--inv-scale')).toBe('2.350');
     expect(grid.style.backgroundSize).toBe(`${52 * 0.42}px ${52 * 0.42}px`);
 
     // Store commit is debounced (not spammed per wheel frame)
@@ -332,6 +332,21 @@ describe('InfinitePinCanvas core pan, zoom, grid & ResizeObserver', () => {
       vi.advanceTimersByTime(200);
     });
     expect(useTabsStore.getState().tabs[0].canvasViewport?.scale).toBe(0.42);
+
+    // Zoom in past 161% up to 190% -> --inv-scale drops below 1.0 down to 0.540 floor
+    for (let i = 0; i < 24; i++) {
+      act(() => {
+        viewport.dispatchEvent(
+          new WheelEvent('wheel', { deltaY: -100, clientX: 400, clientY: 300, cancelable: true }),
+        );
+      });
+    }
+    expect(zoomTxt.textContent).toBe('190%');
+    expect(world.style.getPropertyValue('--inv-scale')).toBe('0.540');
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(useTabsStore.getState().tabs[0].canvasViewport?.scale).toBe(1.9);
   });
 
   it('adjusts fitView top padding dynamically based on GhostFollowCard visibility and reacts to ResizeObserver', () => {
@@ -1248,5 +1263,287 @@ describe('Wave-1 Hydrogen regressions: z-index, resize/ports, group drag, Space+
     );
     const dockCanvas = dockView.container.querySelector('[data-infinite-canvas="true"]')!;
     expect(dockCanvas.className).toContain('max-[1199px]:!min-w-[300px]');
+  });
+});
+
+describe('Wave-2 Hydrogen regressions: fitView ghost measurement, ResizeObserver refit, group rename undo, HUD & Space scroll', () => {
+  it('measures live .refpin-ghost-follow height in fitView so top-left card never overlaps GhostFollowCard', () => {
+    const figAsset: PaperAsset = {
+      key: 'fig-3',
+      kind: 'figure',
+      label: 'Figure 3',
+      caption: 'Residual architecture overview',
+      pageNumber: 6,
+      cropRect: { x: 0.1, y: 0.1, width: 0.5, height: 0.3 },
+    };
+    const citations: InlineCitation[] = [
+      {
+        id: 'cit-1',
+        kind: 'figure',
+        rawText: 'Fig. 3',
+        targetKeys: ['fig-3'],
+        pageNumber: 4,
+        rect: { x: 0.2, y: 0.3, width: 0.1, height: 0.02 },
+        lineY: 0.3,
+      },
+    ];
+
+    const tabId = createTabWithPins([
+      makePin({ id: 'fig-1', canvasX: 37, canvasY: 126 }),
+      makePin({ id: 'fig-2', canvasX: 333, canvasY: 126 }),
+      makePin({ id: 'fig-4', canvasX: 37, canvasY: 420 }),
+      makePin({ id: 'fig-5', canvasX: 333, canvasY: 420 }),
+    ]);
+    const { container } = renderIntoDom(
+      <ConnectedCanvas
+        tabId={tabId}
+        currentPage={4}
+        citations={citations}
+        assetsMap={{ 'fig-3': figAsset }}
+      />,
+    );
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    const ghostEl = container.querySelector<HTMLDivElement>('.refpin-ghost-follow')!;
+    mockViewportRect(viewport, { left: 700, top: 40, width: 720, height: 860 });
+    mockViewportRect(ghostEl, { left: 720, top: 58, width: 214, height: 192 }); // bottom = 250
+
+    const fitBtn = container.querySelector<HTMLButtonElement>('[data-hud-fit="true"]')!;
+    act(() => fitBtn.click());
+
+    const vp = useTabsStore.getState().tabs[0].canvasViewport!;
+    const topCardScreenTop = 40 + vp.y + 126 * vp.scale;
+    expect(topCardScreenTop).toBeGreaterThanOrEqual(250 + 18);
+  });
+
+  it('preserves persisted viewport on initial ResizeObserver mount and auto-refits after 160ms window/splitter resize', () => {
+    vi.useFakeTimers();
+    let observedCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observedCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    const tabId = createTabWithPins([
+      makePin({ id: 'n1', canvasX: 40, canvasY: 260 }),
+      makePin({ id: 'n2', canvasX: 360, canvasY: 260 }),
+    ]);
+    // Simulate a persisted/restored viewport from reload
+    useTabsStore.getState().setCanvasViewport(tabId, { x: 185, y: 140, scale: 0.88 });
+
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 0, width: 720, height: 860 });
+
+    // Initial ResizeObserver observation on mount must NOT overwrite restored viewport
+    act(() => {
+      observedCallback!([], {} as ResizeObserver);
+      vi.advanceTimersByTime(300);
+    });
+    expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual({
+      x: 185,
+      y: 140,
+      scale: 0.88,
+    });
+
+    // Shrink viewport (e.g. 1440->1100 window resize or splitter drag) -> debounced 160ms refit
+    mockViewportRect(viewport, { left: 0, top: 0, width: 460, height: 760 });
+    act(() => {
+      observedCallback!([], {} as ResizeObserver);
+    });
+    // Not refitted immediately before debounce expires
+    expect(useTabsStore.getState().tabs[0].canvasViewport?.x).toBe(185);
+    act(() => {
+      vi.advanceTimersByTime(170);
+    });
+    const refittedVp = useTabsStore.getState().tabs[0].canvasViewport!;
+    expect(refittedVp.x).not.toBe(185);
+    // Rightmost card (360 + 256 = 616) must fit within 460px viewport width
+    expect(refittedVp.x + 616 * refittedVp.scale).toBeLessThanOrEqual(460);
+
+    // Resize while user is actively panning skips refit
+    const beforePanResize = { ...useTabsStore.getState().tabs[0].canvasViewport! };
+    viewport.dataset.panning = 'true';
+    mockViewportRect(viewport, { left: 0, top: 0, width: 640, height: 760 });
+    act(() => {
+      observedCallback!([], {} as ResizeObserver);
+      vi.advanceTimersByTime(200);
+    });
+    expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual(beforePanResize);
+    delete viewport.dataset.panning;
+  });
+
+  it('pushes undo snapshot on group rename so Ctrl+Z cleanly reverts ungroup -> rename -> move', () => {
+    const tabId = createTabWithPins([
+      makePin({ id: 'c1', title: 'Card 1', canvasX: 60, canvasY: 260 }),
+      makePin({ id: 'c2', title: 'Card 2', canvasX: 360, canvasY: 260 }),
+    ]);
+    const groupId = useTabsStore.getState().addCanvasGroup(tabId, {
+      title: '新分组',
+      x: 36,
+      y: 220,
+      width: 620,
+      height: 260,
+    });
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    // 1. Move group (+40, +20)
+    const groupHead = container.querySelector<HTMLElement>(`[data-group-head="${groupId}"]`)!;
+    firePointer(groupHead, 'pointerdown', { clientX: 100, clientY: 230 });
+    firePointer(window, 'pointermove', { clientX: 140, clientY: 250 });
+    firePointer(window, 'pointerup', { clientX: 140, clientY: 250 });
+    expect(useTabsStore.getState().tabs[0].canvasGroups![0]).toMatchObject({
+      x: 76,
+      y: 240,
+      title: '新分组',
+    });
+
+    // 2. Rename group -> "Attention Block"
+    const groupTitle = container.querySelector<HTMLElement>(`[data-group-title="${groupId}"]`)!;
+    act(() => {
+      groupTitle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    const groupInput = container.querySelector<HTMLInputElement>(
+      `[data-group-rename-input="${groupId}"]`,
+    )!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(groupInput, 'Attention Block');
+      groupInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      groupInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasGroups![0].title).toBe('Attention Block');
+
+    // 3. Ungroup
+    const ungroupBtn = container.querySelector<HTMLButtonElement>(`[data-group-ungroup="${groupId}"]`)!;
+    act(() => ungroupBtn.click());
+    expect(useTabsStore.getState().tabs[0].canvasGroups).toHaveLength(0);
+
+    // Ctrl+Z #1 -> undoes ungroup, keeping renamed title "Attention Block" and moved coords
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasGroups![0]).toMatchObject({
+      title: 'Attention Block',
+      x: 76,
+      y: 240,
+    });
+
+    // Ctrl+Z #2 -> undoes rename ONLY, keeping moved coords
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasGroups![0]).toMatchObject({
+      title: '新分组',
+      x: 76,
+      y: 240,
+    });
+
+    // Ctrl+Z #3 -> undoes move
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasGroups![0]).toMatchObject({
+      title: '新分组',
+      x: 36,
+      y: 220,
+    });
+  });
+
+  it('keeps Cross-Paper HUD return button neutral, hides Follow page in cross scope, preserves separator, and gates Space preventDefault on hover/full stage', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-1', canvasX: 60, canvasY: 260 })]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    // Paper scope: Follow page button visible, persistent separator present
+    expect(container.querySelector('[data-hud-follow="true"]')).not.toBeNull();
+    expect(container.querySelector('[data-hud-sep-keep="true"]')).not.toBeNull();
+    const scopeBtn = container.querySelector<HTMLButtonElement>('[data-hud-scope="true"]')!;
+    expect(scopeBtn.getAttribute('aria-pressed')).toBeNull();
+
+    // Switch to Cross-Paper scope: return button stays neutral (no aria-pressed="true"), Follow page hidden
+    act(() => scopeBtn.click());
+    expect(useLayoutStore.getState().canvasScope).toBe('cross');
+    expect(scopeBtn.getAttribute('aria-pressed')).toBeNull();
+    expect(container.querySelector('[data-hud-follow="true"]')).toBeNull();
+    expect(container.querySelector('[data-hud-sep-keep="true"]')).not.toBeNull();
+
+    // Switch back to paper scope and verify Space preventDefault gating when pointer leaves canvas
+    act(() => scopeBtn.click());
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    const jumpBtn = container.querySelector<HTMLButtonElement>('[data-card-jump="fig-1"]')!;
+    act(() => {
+      const EventCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
+      viewport.dispatchEvent(new EventCtor('pointerover', { bubbles: true }));
+      jumpBtn.focus();
+      viewport.dispatchEvent(new EventCtor('pointerout', { bubbles: true }));
+    });
+
+    // Pointer left canvas in split view even though activeElement is inside canvas -> Space must NOT preventDefault
+    const spaceAfterLeave = new KeyboardEvent('keydown', {
+      code: 'Space',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      jumpBtn.dispatchEvent(spaceAfterLeave);
+    });
+    expect(spaceAfterLeave.defaultPrevented).toBe(false);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+    });
+
+    // In Full Canvas stage -> Space DOES preventDefault
+    act(() => {
+      useLayoutStore.getState().setWorkspaceStage('full');
+    });
+    const spaceInFull = new KeyboardEvent('keydown', {
+      code: 'Space',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(spaceInFull);
+    });
+    expect(spaceInFull.defaultPrevented).toBe(true);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+    });
+  });
+
+  it('measures card DOM offsetHeight when sending tall figure to Cross-Paper Compare board', () => {
+    const tabId = createTabWithPins([
+      makePin({ id: 'fig-tall', title: 'Figure 1', canvasX: 60, canvasY: 260 }),
+      makePin({ id: 'fig-next', title: 'Figure 2', canvasX: 360, canvasY: 260 }),
+    ]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const tallCardEl = container.querySelector<HTMLElement>('[data-card-id="fig-tall"]')!;
+    Object.defineProperty(tallCardEl, 'offsetHeight', { configurable: true, value: 350 });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-more="fig-tall"]')!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-menu-cross="true"]')!.click();
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-more="fig-next"]')!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-menu-cross="true"]')!.click();
+    });
+
+    const crossCards = useCrossCanvasStore.getState().cards;
+    expect(crossCards).toHaveLength(2);
+    expect(crossCards[0].canvasHeight).toBe(350);
+    expect(crossCards[1].canvasY).toBe(crossCards[0].canvasY! + 350 + 28);
   });
 });

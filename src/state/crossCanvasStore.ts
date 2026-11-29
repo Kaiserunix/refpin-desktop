@@ -7,8 +7,6 @@ import type {
   PinnedItem,
 } from '../types/paper';
 import {
-  CANVAS_SLOT_MIN_DX,
-  CANVAS_SLOT_MIN_DY,
   CANVAS_SLOT_MIN_Y,
   clampCanvasScale,
   DEFAULT_CANVAS_CARD_WIDTH,
@@ -21,6 +19,9 @@ export const CROSS_CANVAS_STORAGE_KEY = 'refpin.crossCanvas.v1';
 export const DEFAULT_CROSS_VIEWPORT: CanvasViewportState = { x: 80, y: 68, scale: 0.94 };
 export const CROSS_COLUMN_STRIDE_X = 336;
 export const CROSS_ROW_STRIDE_Y = 250;
+export const CROSS_CARD_VERTICAL_GAP = 28;
+export const CROSS_TALL_CARD_FALLBACK_HEIGHT = 370;
+export const CROSS_DEFAULT_CARD_FALLBACK_HEIGHT = 220;
 const CROSS_COLUMN_BASE_X = 64;
 const CROSS_COLUMN_BASE_Y = 64;
 
@@ -31,6 +32,7 @@ export interface CrossCanvasCard extends PinnedItem {
   sourceTabId: string | null;
   sourceFileName: string;
   accent: CrossCardAccent;
+  canvasHeight?: number;
 }
 
 export interface SendCardToCrossInput {
@@ -41,6 +43,7 @@ export interface SendCardToCrossInput {
   accent?: CrossCardAccent;
   canvasX?: number;
   canvasY?: number;
+  canvasHeight?: number;
 }
 
 export type CrossCardPatch = Partial<
@@ -49,6 +52,7 @@ export type CrossCardPatch = Partial<
     | 'canvasX'
     | 'canvasY'
     | 'canvasWidth'
+    | 'canvasHeight'
     | 'canvasZ'
     | 'sticky'
     | 'groupId'
@@ -138,6 +142,22 @@ function nextCrossZ(cards: ReadonlyArray<CrossCanvasCard>): number {
   );
 }
 
+export function estimateCrossCardHeight(
+  card: Pick<CrossCanvasCard, 'kind' | 'canvasHeight' | 'collapsed'>,
+): number {
+  if (
+    typeof card.canvasHeight === 'number' &&
+    Number.isFinite(card.canvasHeight) &&
+    card.canvasHeight > 0
+  ) {
+    return Math.round(card.canvasHeight);
+  }
+  if (card.collapsed) return 64;
+  return card.kind === 'figure' || card.kind === 'snip'
+    ? CROSS_TALL_CARD_FALLBACK_HEIGHT
+    : CROSS_DEFAULT_CARD_FALLBACK_HEIGHT;
+}
+
 export function findNextCrossCanvasSlot(
   existingCards: ReadonlyArray<CrossCanvasCard>,
   sourcePaperHash: string | null,
@@ -158,40 +178,37 @@ export function findNextCrossCanvasSlot(
     columnIndex = orderedSources.length;
   }
 
+  const colX = CROSS_COLUMN_BASE_X + columnIndex * CROSS_COLUMN_STRIDE_X;
   const placed = existingCards.filter(
     (c) => !c.sticky && typeof c.canvasX === 'number' && typeof c.canvasY === 'number',
   );
 
-  const hasOverlap = (tx: number, ty: number) =>
-    placed.some((c) => {
-      const cx = c.canvasX ?? 0;
-      const cy = c.canvasY ?? 0;
-      const minDx =
-        tx >= cx
-          ? Math.max(CANVAS_SLOT_MIN_DX, (c.canvasWidth ?? DEFAULT_CANVAS_CARD_WIDTH) + 28)
-          : CANVAS_SLOT_MIN_DX;
-      return Math.abs(cx - tx) < minDx && Math.abs(cy - ty) < CANVAS_SLOT_MIN_DY;
-    });
+  const columnCards = placed.filter((c) => {
+    const cx = c.canvasX ?? 0;
+    const cw = c.canvasWidth ?? DEFAULT_CANVAS_CARD_WIDTH;
+    return (
+      cx < colX + DEFAULT_CANVAS_CARD_WIDTH + CROSS_CARD_VERTICAL_GAP &&
+      cx + cw + CROSS_CARD_VERTICAL_GAP > colX
+    );
+  });
 
-  const colX = CROSS_COLUMN_BASE_X + columnIndex * CROSS_COLUMN_STRIDE_X;
-  for (let row = 0; row < 48; row++) {
-    const ty = Math.max(CANVAS_SLOT_MIN_Y, CROSS_COLUMN_BASE_Y + row * CROSS_ROW_STRIDE_Y);
-    if (!hasOverlap(colX, ty)) {
-      return { x: colX, y: ty };
-    }
+  if (columnCards.length === 0) {
+    return {
+      x: colX,
+      y: Math.max(CANVAS_SLOT_MIN_Y, CROSS_COLUMN_BASE_Y),
+    };
   }
 
-  for (let extraCol = 1; extraCol < 24; extraCol++) {
-    const tx = colX + extraCol * CROSS_COLUMN_STRIDE_X;
-    const ty = CROSS_COLUMN_BASE_Y;
-    if (!hasOverlap(tx, ty)) {
-      return { x: tx, y: ty };
-    }
+  let maxBottom = CROSS_COLUMN_BASE_Y - CROSS_CARD_VERTICAL_GAP;
+  for (const c of columnCards) {
+    const cy = c.canvasY ?? 0;
+    const ch = estimateCrossCardHeight(c);
+    maxBottom = Math.max(maxBottom, cy + ch);
   }
 
   return {
     x: colX,
-    y: Math.max(CANVAS_SLOT_MIN_Y, CROSS_COLUMN_BASE_Y + placed.length * CROSS_ROW_STRIDE_Y),
+    y: Math.max(CANVAS_SLOT_MIN_Y, Math.round(maxBottom + CROSS_CARD_VERTICAL_GAP)),
   };
 }
 
@@ -330,6 +347,7 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
     accent,
     canvasX,
     canvasY,
+    canvasHeight,
   }) => {
     const id = `cross-${Date.now()}-${++crossEntityCounter}`;
     set((state) => {
@@ -339,6 +357,11 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
         : findNextCrossCanvasSlot(state.cards, sourcePaperHash, sourceFileName);
       const resolvedAccent =
         accent ?? resolveCrossAccent(state.cards, sourcePaperHash, sourceFileName);
+      const rawHeight = canvasHeight ?? (card as Partial<CrossCanvasCard>).canvasHeight;
+      const resolvedHeight =
+        typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0
+          ? Math.round(rawHeight)
+          : undefined;
       const crossCard: CrossCanvasCard = {
         ...cloneCrossCard({
           ...card,
@@ -354,6 +377,7 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
         canvasX: Math.round(canvasX ?? slot?.x ?? 0),
         canvasY: Math.round(canvasY ?? slot?.y ?? 0),
         canvasWidth: card.canvasWidth ?? DEFAULT_CANVAS_CARD_WIDTH,
+        ...(resolvedHeight !== undefined ? { canvasHeight: resolvedHeight } : {}),
         canvasZ: nextCrossZ(state.cards),
         paperHash: sourcePaperHash ?? card.paperHash,
         paperTitle: sourceFileName || card.paperTitle,

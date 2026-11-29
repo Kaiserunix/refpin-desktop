@@ -23,6 +23,7 @@ import {
   SSE_CHUNK_EVENT,
   desktopAdapter,
   isTauriRuntime,
+  stripPinForStorage,
   unpackCachedRemotePdf,
 } from '../desktopAdapter';
 
@@ -237,6 +238,103 @@ describe('desktopAdapter (Web fallback mode)', () => {
     );
     // Existing local API key is preserved when importing a key-stripped archive
     expect(prefsAfter?.translateProfile?.apiKey).toBe('sk-top-secret');
+  });
+
+  it('preserves canvas pin fields in stripPinForStorage and round-trips per-paper canvas state', async () => {
+    const stripped = stripPinForStorage({
+      id: 'fig-1',
+      assetKey: 'figure:1',
+      kind: 'figure',
+      title: 'Figure 1',
+      subtitle: 'Model architecture',
+      textPreview: 'Encoder-decoder stack',
+      pageNumber: 3,
+      imageUrl: 'data:image/png;base64,TRANSIENT',
+      originalImageUrl: 'data:image/png;base64,ORIG_TRANSIENT',
+      previewStatus: 'restoring',
+      cropRect: { x: 0.1, y: 0.2, width: 0.7, height: 0.3 },
+      originalCropRect: { x: 0.1, y: 0.2, width: 0.7, height: 0.3 },
+      collapsed: false,
+      createdAt: 123456,
+      canvasX: 420,
+      canvasY: 280,
+      canvasWidth: 320,
+      canvasZ: 15,
+      sticky: true,
+      groupId: 'group-1',
+      noteText: 'Key residual path',
+      paperHash: 'hash-attention',
+      paperTitle: 'Attention.pdf',
+    });
+
+    expect(stripped).toMatchObject({
+      id: 'fig-1',
+      assetKey: 'figure:1',
+      canvasX: 420,
+      canvasY: 280,
+      canvasWidth: 320,
+      canvasZ: 15,
+      sticky: true,
+      groupId: 'group-1',
+      noteText: 'Key residual path',
+      paperHash: 'hash-attention',
+      paperTitle: 'Attention.pdf',
+    });
+    expect('imageUrl' in stripped).toBe(false);
+    expect('originalImageUrl' in stripped).toBe(false);
+    expect('previewStatus' in stripped).toBe(false);
+
+    await desktopAdapter.saveCanvasState('hash-attention', {
+      edges: [
+        {
+          id: 'edge-1',
+          fromId: 'fig-1',
+          fromPort: 'r',
+          toId: 'eq-1',
+          toPort: 'l',
+          label: 'derives',
+        },
+      ],
+      groups: [
+        {
+          id: 'group-1',
+          title: 'Attention Block',
+          x: 20,
+          y: 40,
+          width: 640,
+          height: 360,
+        },
+      ],
+      viewport: { x: 112, y: 84, scale: 0.85 },
+    });
+
+    const loaded = await desktopAdapter.loadCanvasState('hash-attention');
+    expect(loaded).toEqual({
+      edges: [
+        {
+          id: 'edge-1',
+          fromId: 'fig-1',
+          fromPort: 'r',
+          toId: 'eq-1',
+          toPort: 'l',
+          label: 'derives',
+        },
+      ],
+      groups: [
+        {
+          id: 'group-1',
+          title: 'Attention Block',
+          x: 20,
+          y: 40,
+          width: 640,
+          height: 360,
+        },
+      ],
+      viewport: { x: 112, y: 84, scale: 0.85 },
+    });
+
+    await desktopAdapter.deletePaper('hash-attention');
+    expect(await desktopAdapter.loadCanvasState('hash-attention')).toBeNull();
   });
 });
 
@@ -563,5 +661,34 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
       },
       undefined,
     );
+  });
+
+  it('persists and loads per-paper canvas state through Tauri SQLite KV commands', async () => {
+    const kvStore = new Map<string, string>();
+    mockInvoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'db_set_kv') {
+        kvStore.set(String(args.key), String(args.valueJson));
+        return undefined;
+      }
+      if (cmd === 'db_get_kv') {
+        return kvStore.get(String(args.key)) ?? null;
+      }
+      return null;
+    });
+
+    const state = {
+      edges: [{ id: 'e1', fromId: 'a', fromPort: 'r' as const, toId: 'b', toPort: 'l' as const }],
+      groups: [{ id: 'g1', title: 'Core', x: 10, y: 20, width: 300, height: 220 }],
+      viewport: { x: 50, y: 70, scale: 0.9 },
+    };
+    await desktopAdapter.saveCanvasState('paper-tauri-1', state);
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'db_set_kv',
+      { key: 'canvas.state.paper-tauri-1', valueJson: JSON.stringify(state) },
+      undefined,
+    );
+
+    const restored = await desktopAdapter.loadCanvasState('paper-tauri-1');
+    expect(restored).toEqual(state);
   });
 });

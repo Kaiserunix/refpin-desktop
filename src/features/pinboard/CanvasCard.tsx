@@ -17,6 +17,7 @@ export type CanvasCardItem = PinnedItem & {
   accent?: CrossCardAccent;
   sourcePaperHash?: string | null;
   sourceTabId?: string | null;
+  canvasHeight?: number;
 };
 
 export interface CanvasCardProps {

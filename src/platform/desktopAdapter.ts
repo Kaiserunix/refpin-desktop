@@ -1,4 +1,11 @@
-import type { Highlight, PersistedPinnedItem, PinnedItem } from '../types/paper';
+import type {
+  CanvasEdge,
+  CanvasGroup,
+  CanvasViewportState,
+  Highlight,
+  PersistedPinnedItem,
+  PinnedItem,
+} from '../types/paper';
 import type {
   ArchiveBackupPayload,
   ArchiveBackupTranslation,
@@ -36,6 +43,12 @@ export interface LoadedPaperState {
   record: RecentPaperRecord | null;
   pins: PersistedPinnedItem[];
   highlights: Highlight[];
+}
+
+export interface PersistedCanvasState {
+  edges: CanvasEdge[];
+  groups: CanvasGroup[];
+  viewport?: CanvasViewportState;
 }
 
 declare global {
@@ -93,6 +106,16 @@ export function stripPinForStorage(item: PinnedItem): PersistedPinnedItem {
     collapsed,
     reference,
     createdAt,
+    assetKey,
+    canvasX,
+    canvasY,
+    canvasWidth,
+    canvasZ,
+    sticky,
+    groupId,
+    noteText,
+    paperHash,
+    paperTitle,
   } = item;
   return {
     id,
@@ -107,6 +130,16 @@ export function stripPinForStorage(item: PinnedItem): PersistedPinnedItem {
     collapsed,
     reference,
     createdAt,
+    ...(assetKey !== undefined && { assetKey }),
+    ...(canvasX !== undefined && { canvasX }),
+    ...(canvasY !== undefined && { canvasY }),
+    ...(canvasWidth !== undefined && { canvasWidth }),
+    ...(canvasZ !== undefined && { canvasZ }),
+    ...(sticky !== undefined && { sticky }),
+    ...(groupId !== undefined && { groupId }),
+    ...(noteText !== undefined && { noteText }),
+    ...(paperHash !== undefined && { paperHash }),
+    ...(paperTitle !== undefined && { paperTitle }),
   };
 }
 
@@ -699,6 +732,7 @@ export const desktopAdapter = {
       try {
         window.localStorage.removeItem(`${FALLBACK_PREFIX}pins.${paperHash}`);
         window.localStorage.removeItem(`${FALLBACK_PREFIX}highlights.${paperHash}`);
+        window.localStorage.removeItem(`${FALLBACK_PREFIX}kv.canvas.state.${paperHash}`);
       } catch {
         // Ignore storage errors
       }
@@ -762,6 +796,60 @@ export const desktopAdapter = {
       return;
     }
     writeLocal(`highlights.${paperHash}`, items);
+  },
+
+  async loadCanvasState(paperHash: string): Promise<PersistedCanvasState | null> {
+    const raw = await this.getKv<Partial<PersistedCanvasState>>(`canvas.state.${paperHash}`);
+    if (!raw || typeof raw !== 'object') return null;
+    const edges = Array.isArray(raw.edges)
+      ? raw.edges.filter(
+          (e): e is CanvasEdge =>
+            Boolean(
+              e &&
+                typeof e.id === 'string' &&
+                typeof e.fromId === 'string' &&
+                typeof e.toId === 'string',
+            ),
+        )
+      : [];
+    const groups = Array.isArray(raw.groups)
+      ? raw.groups.filter(
+          (g): g is CanvasGroup =>
+            Boolean(
+              g &&
+                typeof g.id === 'string' &&
+                typeof g.title === 'string' &&
+                typeof g.x === 'number' &&
+                Number.isFinite(g.x) &&
+                typeof g.y === 'number' &&
+                Number.isFinite(g.y) &&
+                typeof g.width === 'number' &&
+                Number.isFinite(g.width) &&
+                typeof g.height === 'number' &&
+                Number.isFinite(g.height),
+            ),
+        )
+      : [];
+    const vp = raw.viewport;
+    const viewport =
+      vp &&
+      typeof vp.x === 'number' &&
+      Number.isFinite(vp.x) &&
+      typeof vp.y === 'number' &&
+      Number.isFinite(vp.y) &&
+      typeof vp.scale === 'number' &&
+      Number.isFinite(vp.scale)
+        ? { x: vp.x, y: vp.y, scale: vp.scale }
+        : undefined;
+    return {
+      edges,
+      groups,
+      ...(viewport ? { viewport } : {}),
+    };
+  },
+
+  async saveCanvasState(paperHash: string, state: PersistedCanvasState): Promise<void> {
+    await this.setKv(`canvas.state.${paperHash}`, state);
   },
 
   async getTranslations(

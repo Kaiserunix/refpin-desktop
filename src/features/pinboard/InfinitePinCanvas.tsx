@@ -46,11 +46,19 @@ import { StickyCornerDock } from './StickyCornerDock';
 
 const MIN_INTERACTIVE_SCALE = 0.42;
 const MAX_INTERACTIVE_SCALE = 1.9;
+const MIN_INV_SCALE = 0.54;
+const MAX_INV_SCALE = 2.35;
 const LOW_ZOOM_GRID_THRESHOLD = 0.58;
 const WHEEL_COMMIT_DEBOUNCE_MS = 160;
+const RESIZE_REFIT_DEBOUNCE_MS = 160;
 const EMPTY_PINS: PinnedItem[] = [];
 const EMPTY_EDGES: CanvasEdge[] = [];
 const EMPTY_GROUPS: CanvasGroup[] = [];
+
+function computeInvScale(scale: number): number {
+  const safeScale = scale > 0 ? scale : 1;
+  return Math.max(MIN_INV_SCALE, Math.min(MAX_INV_SCALE, 1 / safeScale));
+}
 
 const CANVAS_SCOPED_CSS = `
 .refpin-canvas-pane {
@@ -597,12 +605,17 @@ export function InfinitePinCanvas({
   const wheelCommitTimerRef = useRef<number>();
   const cameraGlideTimerRef = useRef<number>();
   const termFitTimerRef = useRef<number>();
+  const resizeFitTimerRef = useRef<number>();
   const ghostVisibleRef = useRef(false);
   const spaceHeldRef = useRef(false);
   const pointerOverCanvasRef = useRef(false);
+  const activeInteractionCountRef = useRef(0);
+  const lastWheelZoomAtRef = useRef(0);
   const prevTermSheetOpenRef = useRef(termSheetOpen);
   const termRefitUntilRef = useRef(0);
   const lastFittedWidthRef = useRef(0);
+  const lastFittedSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const lastMeasuredSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const pendingFitRef = useRef<{ needed: boolean; card: CanvasCardItem | null; animate?: boolean }>({
     needed: false,
     card: null,
@@ -610,6 +623,7 @@ export function InfinitePinCanvas({
   });
   const zTopRef = useRef<number>(12);
   const groupRenameCancelledRef = useRef(false);
+  const groupRenameCommittedRef = useRef(false);
   const prevPageRef = useRef<number>(currentPage);
   const cancelActiveLinkRef = useRef<(() => void) | null>(null);
 
@@ -644,7 +658,7 @@ export function InfinitePinCanvas({
     const { x, y, scale } = vp;
     if (worldRef.current) {
       worldRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
-      const inv = Math.max(1, Math.min(1.85, 1 / scale));
+      const inv = computeInvScale(scale);
       worldRef.current.style.setProperty('--inv-scale', inv.toFixed(3));
     }
     if (gridRef.current) {
@@ -710,6 +724,7 @@ export function InfinitePinCanvas({
       window.clearTimeout(wheelCommitTimerRef.current);
       window.clearTimeout(cameraGlideTimerRef.current);
       window.clearTimeout(termFitTimerRef.current);
+      window.clearTimeout(resizeFitTimerRef.current);
       cancelActiveLinkRef.current?.();
     },
     [],
@@ -790,7 +805,19 @@ export function InfinitePinCanvas({
 
       if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return;
 
-      const padTop = ghostVisibleRef.current ? 132 : 48;
+      let padTop = 48;
+      const ghostEl = paneRef.current?.querySelector<HTMLElement>('.refpin-ghost-follow');
+      if (ghostEl) {
+        const ghostRect = ghostEl.getBoundingClientRect();
+        if (ghostRect.height > 0) {
+          padTop = Math.max(48, Math.round(ghostRect.bottom - r.top + 18));
+        } else if (ghostVisibleRef.current) {
+          padTop = 228;
+        }
+      } else if (ghostVisibleRef.current) {
+        padTop = 228;
+      }
+
       const padBot = 62;
       const availW = Math.max(140, r.width - padLeft - padRight);
       const availH = Math.max(160, r.height - padTop - padBot);
@@ -799,9 +826,13 @@ export function InfinitePinCanvas({
       const scale = Math.max(0.45, Math.min(1.0, Math.min(availW / spanW, availH / spanH)));
       const nextVp: CanvasViewportState = {
         scale: Number(scale.toFixed(3)),
-        x: Math.round(padLeft + (availW - spanW * scale) / 2 - minX * scale),
-        y: Math.round(padTop + (availH - spanH * scale) / 2 - minY * scale),
+        x: Math.round(padLeft + Math.max(0, (availW - spanW * scale) / 2) - minX * scale),
+        y: Math.round(padTop + Math.max(0, (availH - spanH * scale) / 2) - minY * scale),
       };
+
+      lastMeasuredSizeRef.current = { width: r.width, height: r.height };
+      lastFittedSizeRef.current = { width: r.width, height: r.height };
+      lastFittedWidthRef.current = r.width;
 
       if (animate) triggerCameraGlide();
       vpRef.current = nextVp;
@@ -854,26 +885,65 @@ export function InfinitePinCanvas({
       const rect = vpEl.getBoundingClientRect();
       if (rect.width < 120 || rect.height < 80) return;
       applyViewportDom(vpRef.current);
+
       if (pendingFitRef.current.needed) {
         const { card: focusCard, animate } = pendingFitRef.current;
         pendingFitRef.current = { needed: false, card: null, animate: false };
         lastFittedWidthRef.current = rect.width;
+        lastMeasuredSizeRef.current = { width: rect.width, height: rect.height };
         fitViewRef.current(focusCard, Boolean(animate));
+        return;
       }
+
+      const prev = lastMeasuredSizeRef.current;
+      // Record first visible measurement without clobbering a persisted/restored viewport
+      if (prev.width === 0 && prev.height === 0) {
+        lastMeasuredSizeRef.current = { width: rect.width, height: rect.height };
+        lastFittedWidthRef.current = rect.width;
+        return;
+      }
+
+      const widthChanged = Math.abs(rect.width - prev.width) > 4;
+      const heightChanged = Math.abs(rect.height - prev.height) > 4;
+      if (!widthChanged && !heightChanged) return;
+
+      lastMeasuredSizeRef.current = { width: rect.width, height: rect.height };
+
       if (Date.now() <= termRefitUntilRef.current) {
         window.clearTimeout(termFitTimerRef.current);
-        termFitTimerRef.current = window.setTimeout(() => {
-          const settled = vpEl.getBoundingClientRect();
-          if (settled.width < 120 || settled.height < 80) return;
-          if (Math.abs(settled.width - lastFittedWidthRef.current) > 2) {
-            lastFittedWidthRef.current = settled.width;
-            fitViewRef.current(null, true);
-          }
-        }, 120);
       }
+      window.clearTimeout(resizeFitTimerRef.current);
+      resizeFitTimerRef.current = window.setTimeout(() => {
+        const settled = vpEl.getBoundingClientRect();
+        if (settled.width < 120 || settled.height < 80) return;
+        lastMeasuredSizeRef.current = { width: settled.width, height: settled.height };
+        if (
+          activeInteractionCountRef.current > 0 ||
+          Date.now() - lastWheelZoomAtRef.current < 300 ||
+          vpEl.dataset.panning === 'true' ||
+          vpEl.dataset.linking === 'true' ||
+          vpEl.dataset.marquee === 'true' ||
+          paneRef.current?.dataset.draggingCard === 'true'
+        ) {
+          return;
+        }
+        const fitted = lastFittedSizeRef.current;
+        if (
+          fitted.width > 0 &&
+          Math.abs(settled.width - fitted.width) <= 4 &&
+          Math.abs(settled.height - fitted.height) <= 4
+        ) {
+          return;
+        }
+        lastFittedWidthRef.current = settled.width;
+        fitViewRef.current(null, true);
+      }, RESIZE_REFIT_DEBOUNCE_MS);
     });
     ro.observe(vpEl);
-    return () => ro.disconnect();
+    return () => {
+      window.clearTimeout(resizeFitTimerRef.current);
+      ro.disconnect();
+    };
   }, [applyViewportDom]);
 
   // Follow-page camera cruise (随读巡航)
@@ -904,6 +974,7 @@ export function InfinitePinCanvas({
 
       const nextX = mx - ((mx - prev.x) / prev.scale) * nextScale;
       const nextY = my - ((my - prev.y) / prev.scale) * nextScale;
+      lastWheelZoomAtRef.current = Date.now();
       vpRef.current = { x: nextX, y: nextY, scale: nextScale };
       applyViewportDom(vpRef.current);
       scheduleViewportCommit();
@@ -1068,11 +1139,8 @@ export function InfinitePinCanvas({
       const inField = isEditableTarget(e.target);
 
       if (e.code === 'Space' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const overOrInsideCanvas =
-          pointerOverCanvasRef.current ||
-          workspaceStage === 'full' ||
-          (e.target instanceof Node && Boolean(viewportRef.current?.contains(e.target)));
-        if (overOrInsideCanvas) {
+        const shouldCaptureSpace = pointerOverCanvasRef.current || workspaceStage === 'full';
+        if (shouldCaptureSpace) {
           e.preventDefault();
         }
         spaceHeldRef.current = true;
@@ -1168,6 +1236,7 @@ export function InfinitePinCanvas({
       const vpEl = viewportRef.current;
       if (!vpEl) return;
       vpEl.dataset.panning = 'true';
+      activeInteractionCountRef.current += 1;
       const sx = startEvent.clientX;
       const sy = startEvent.clientY;
       const ox = vpRef.current.x;
@@ -1184,6 +1253,7 @@ export function InfinitePinCanvas({
 
       const onUp = () => {
         delete vpEl.dataset.panning;
+        activeInteractionCountRef.current = Math.max(0, activeInteractionCountRef.current - 1);
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
@@ -1407,6 +1477,7 @@ export function InfinitePinCanvas({
       let dx = 0;
       let dy = 0;
       let draggingMarked = false;
+      activeInteractionCountRef.current += 1;
 
       const onMove = (m: PointerEvent) => {
         const s = Math.max(0.1, vpRef.current.scale);
@@ -1433,6 +1504,7 @@ export function InfinitePinCanvas({
 
       const onUp = () => {
         if (paneRef.current) delete paneRef.current.dataset.draggingCard;
+        activeInteractionCountRef.current = Math.max(0, activeInteractionCountRef.current - 1);
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
@@ -1638,6 +1710,7 @@ export function InfinitePinCanvas({
     const oy = group.y;
     let dx = 0;
     let dy = 0;
+    activeInteractionCountRef.current += 1;
 
     const onMove = (m: PointerEvent) => {
       const s = Math.max(0.1, vpRef.current.scale);
@@ -1660,6 +1733,7 @@ export function InfinitePinCanvas({
     };
 
     const onUp = () => {
+      activeInteractionCountRef.current = Math.max(0, activeInteractionCountRef.current - 1);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -1705,14 +1779,19 @@ export function InfinitePinCanvas({
   };
 
   const commitGroupRename = (group: CanvasGroup, rawValue: string) => {
-    if (groupRenameCancelledRef.current) return;
+    if (groupRenameCancelledRef.current || groupRenameCommittedRef.current) return;
+    groupRenameCommittedRef.current = true;
     const trimmed = rawValue.trim();
     setEditingGroupId(null);
     if (!trimmed || trimmed === group.title) return;
     if (scope === 'cross') {
-      useCrossCanvasStore.getState().updateCrossGroup(group.id, { title: trimmed });
+      const cross = useCrossCanvasStore.getState();
+      cross.pushCrossUndo(trimmed);
+      cross.updateCrossGroup(group.id, { title: trimmed });
     } else if (resolvedTabId) {
-      useTabsStore.getState().updateCanvasGroup(resolvedTabId, group.id, { title: trimmed });
+      const tabs = useTabsStore.getState();
+      tabs.pushCanvasUndo(resolvedTabId, trimmed);
+      tabs.updateCanvasGroup(resolvedTabId, group.id, { title: trimmed });
     }
   };
 
@@ -1776,11 +1855,17 @@ export function InfinitePinCanvas({
       const srcFile = paperTitle || activeTab?.fileName || '';
 
       cardsToSend.forEach((card) => {
+        const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
+          `[data-card-id="${escapeAttr(card.id)}"]`,
+        );
+        const measuredHeight =
+          domEl && domEl.offsetHeight > 0 ? Math.round(domEl.offsetHeight) : undefined;
         cross.sendCardToCross({
           card,
           sourcePaperHash: srcHash,
           sourceTabId: resolvedTabId,
           sourceFileName: srcFile || card.paperTitle || '',
+          ...(measuredHeight !== undefined ? { canvasHeight: measuredHeight } : {}),
         });
       });
 
@@ -1809,9 +1894,18 @@ export function InfinitePinCanvas({
       const card = activeCards.find((c) => c.id === cardId);
       const label = t('canvas.undoMove', { title: card ? pinTitle(card) : cardId });
       if (scope === 'cross') {
+        const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
+          `[data-card-id="${escapeAttr(cardId)}"]`,
+        );
+        const measuredHeight =
+          domEl && domEl.offsetHeight > 0 ? Math.round(domEl.offsetHeight) : undefined;
         const cross = useCrossCanvasStore.getState();
         cross.pushCrossUndo(label);
-        cross.updateCrossCard(cardId, { canvasWidth: width, canvasX: x });
+        cross.updateCrossCard(cardId, {
+          canvasWidth: width,
+          canvasX: x,
+          ...(measuredHeight !== undefined ? { canvasHeight: measuredHeight } : {}),
+        });
       } else if (resolvedTabId) {
         const tabs = useTabsStore.getState();
         tabs.pushCanvasUndo(resolvedTabId, label);
@@ -2016,7 +2110,10 @@ export function InfinitePinCanvas({
   const handleToggleCardCollapse = (card: CanvasCardItem) => {
     closeCardMenu();
     if (scope === 'cross') {
-      useCrossCanvasStore.getState().updateCrossCard(card.id, { collapsed: !card.collapsed });
+      useCrossCanvasStore.getState().updateCrossCard(card.id, {
+        collapsed: !card.collapsed,
+        canvasHeight: undefined,
+      });
     } else {
       onToggleCollapse(card.id);
     }
@@ -2106,7 +2203,7 @@ export function InfinitePinCanvas({
   const showOnboardingWhisper = !canvasHintsLearned && !showReturnToCompare;
   const showMultiSelectBar = selectedCardIds.length >= 2;
   const initScale = storeViewport.scale;
-  const initInvScale = Math.max(1, Math.min(1.85, 1 / initScale)).toFixed(3);
+  const initInvScale = computeInvScale(initScale).toFixed(3);
   const initGridStep = (initScale < LOW_ZOOM_GRID_THRESHOLD ? 52 : 26) * initScale;
 
   return (
@@ -2312,6 +2409,7 @@ export function InfinitePinCanvas({
                           e.preventDefault();
                           e.stopPropagation();
                           groupRenameCancelledRef.current = false;
+                          groupRenameCommittedRef.current = false;
                           setDraftGroupTitle(group.title);
                           setEditingGroupId(group.id);
                         }}
@@ -2404,29 +2502,36 @@ export function InfinitePinCanvas({
         <button
           type="button"
           data-hud-scope="true"
-          aria-pressed={scope === 'cross'}
           title={t('canvas.hudScopeHint')}
           onClick={handleToggleScope}
         >
           {scope === 'cross' ? t('canvas.hudBackPaper') : t('canvas.hudCross')}
         </button>
-        <span aria-hidden="true" className="refpin-hud-sep text-[color:var(--paper-faint)]">
-          ·
-        </span>
-        <button
-          type="button"
-          data-hud-follow="true"
-          aria-pressed={followCamera}
-          aria-label={t('canvas.followCamera')}
-          title={t('canvas.followCameraHint')}
-          onClick={handleToggleFollowCamera}
+        {scope === 'paper' && (
+          <>
+            <span aria-hidden="true" className="refpin-hud-sep text-[color:var(--paper-faint)]">
+              ·
+            </span>
+            <button
+              type="button"
+              data-hud-follow="true"
+              aria-pressed={followCamera}
+              aria-label={t('canvas.followCamera')}
+              title={t('canvas.followCameraHint')}
+              onClick={handleToggleFollowCamera}
+            >
+              <span className="refpin-hud-follow-full">{t('canvas.followCamera')}</span>
+              <span className="refpin-hud-follow-compact" aria-hidden="true">
+                <Compass className="h-3.5 w-3.5" />
+              </span>
+            </button>
+          </>
+        )}
+        <span
+          aria-hidden="true"
+          data-hud-sep-keep="true"
+          className="refpin-hud-sep-keep text-[color:var(--paper-faint)]"
         >
-          <span className="refpin-hud-follow-full">{t('canvas.followCamera')}</span>
-          <span className="refpin-hud-follow-compact" aria-hidden="true">
-            <Compass className="h-3.5 w-3.5" />
-          </span>
-        </button>
-        <span aria-hidden="true" className="refpin-hud-sep text-[color:var(--paper-faint)]">
           ·
         </span>
         <button

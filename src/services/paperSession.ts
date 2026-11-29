@@ -81,11 +81,12 @@ async function loadIntoTab(
     const hashSeed =
       sampleId && typeof source === 'string' ? `/samples/${source.split('/').pop()}` : source;
     const { doc, paperHash } = await loadReaderPdf(source, fileName, signal, hashSeed);
-    const [saved, savedTerms] = opts.skipPersist
-      ? [{ record: null, pins: [], highlights: [] }, []]
+    const [saved, savedTerms, savedCanvas] = opts.skipPersist
+      ? [{ record: null, pins: [], highlights: [] }, [], null]
       : await Promise.all([
           desktopAdapter.loadPaperState(paperHash),
           desktopAdapter.listPaperTerms(paperHash).catch(() => []),
+          desktopAdapter.loadCanvasState(paperHash).catch(() => null),
         ]);
 
     if (signal.aborted) {
@@ -107,6 +108,9 @@ async function loadIntoTab(
       initialScale: startScale,
       pins: saved.pins,
       highlights: saved.highlights,
+      canvasEdges: savedCanvas?.edges,
+      canvasGroups: savedCanvas?.groups,
+      canvasViewport: savedCanvas?.viewport,
       skipPersist: opts.skipPersist,
     });
     if (savedTerms.length > 0) {

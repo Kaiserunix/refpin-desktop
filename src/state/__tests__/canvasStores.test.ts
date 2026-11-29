@@ -1,20 +1,26 @@
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PaperAsset, PinnedItem } from '../../types/paper';
 import { setLocale } from '../../i18n/core';
+import { desktopAdapter } from '../../platform/desktopAdapter';
 import {
   CROSS_CANVAS_STORAGE_KEY,
+  CROSS_CARD_VERTICAL_GAP,
   CROSS_COLUMN_STRIDE_X,
-  CROSS_ROW_STRIDE_Y,
+  CROSS_DEFAULT_CARD_FALLBACK_HEIGHT,
+  CROSS_TALL_CARD_FALLBACK_HEIGHT,
   DEFAULT_CROSS_VIEWPORT,
   useCrossCanvasStore,
 } from '../crossCanvasStore';
 import { useLayoutStore } from '../layoutStore';
 import {
+  CANVAS_SLOT_GHOST_CLEAR_Y,
   CANVAS_SLOT_MIN_DX,
   CANVAS_SLOT_MIN_DY,
   CANVAS_SLOT_MIN_Y,
   DEFAULT_CANVAS_VIEWPORT,
   findNextCanvasSlot,
+  flushPendingCanvasStateSaves,
   MAX_CANVAS_UNDO_STEPS,
   MIN_CANVAS_CARD_Z,
   useTabsStore,
@@ -375,6 +381,138 @@ describe('tabsStore infinite canvas mutations & 30-step per-tab undo', () => {
     expect(useTabsStore.getState().canvasUndoStacks[tabId]).toBeUndefined();
     expect(DEFAULT_CANVAS_VIEWPORT.scale).toBeGreaterThan(0);
   });
+
+  it('places card #1 strictly below top-left GhostFollowCard in Split view', () => {
+    const firstSlot = findNextCanvasSlot([], DEFAULT_CANVAS_VIEWPORT);
+    const screenTop =
+      DEFAULT_CANVAS_VIEWPORT.y + firstSlot.y * DEFAULT_CANVAS_VIEWPORT.scale;
+    expect(firstSlot.y).toBeGreaterThanOrEqual(256);
+    expect(screenTop).toBeGreaterThanOrEqual(CANVAS_SLOT_GHOST_CLEAR_Y - 1);
+  });
+
+  it('persists and restores card coordinates, widths, notes, edges, groups, and viewport across full reload', async () => {
+    vi.useFakeTimers();
+    const paperHash = 'hash-reload-stress';
+    const fakePdfDoc = { numPages: 12, destroy: vi.fn().mockResolvedValue(undefined) } as unknown as PDFDocumentProxy;
+
+    const store = useTabsStore.getState();
+    const tabId = store.createTab({ fileName: 'Attention.pdf', persist: false });
+    store.installDocument(tabId, {
+      pdfDoc: fakePdfDoc,
+      paperHash,
+      fileName: 'Attention.pdf',
+      skipPersist: true,
+    });
+
+    store.pinAsset(tabId, makeAsset('figure:1', 3), { x: 180, y: 290 });
+    store.pinAsset(tabId, makeAsset('figure:2', 4), { x: 520, y: 310 });
+    const noteId = store.addCanvasNote(tabId, {
+      x: 860,
+      y: 340,
+      pageNumber: 4,
+      title: 'Attention note',
+      noteText: 'Divide by sqrt(d_k)',
+    });
+    store.updatePinCanvas(tabId, 'figure:1', {
+      canvasX: 245,
+      canvasY: 365,
+      canvasWidth: 332,
+      canvasZ: 21,
+    });
+    store.updatePinCanvas(tabId, 'figure:2', { sticky: true });
+
+    const groupId = store.addCanvasGroup(tabId, {
+      title: 'New group',
+      x: 190,
+      y: 310,
+      width: 440,
+      height: 300,
+    });
+    store.updatePinCanvas(tabId, 'figure:1', { groupId });
+    store.updateCanvasGroup(tabId, groupId, { title: 'Attention Block' });
+    store.moveGroupWithCards(tabId, groupId, 30, -15, ['figure:1']);
+
+    const edgeId = store.addCanvasEdge(tabId, {
+      fromId: 'figure:1',
+      fromPort: 'r',
+      toId: noteId,
+      toPort: 'l',
+      label: 'explains',
+    });
+    store.setCanvasViewport(tabId, { x: 142, y: 96, scale: 0.78 });
+
+    // Debounced 200ms save writes edges, groups, and viewport
+    vi.advanceTimersByTime(220);
+    flushPendingCanvasStateSaves(paperHash);
+
+    // Simulate full page reload: reset Zustand store completely and reload from desktopAdapter
+    useTabsStore.setState({ tabs: [], activeTabId: null, canvasUndoStacks: {} });
+    const [savedPaper, savedCanvas] = await Promise.all([
+      desktopAdapter.loadPaperState(paperHash),
+      desktopAdapter.loadCanvasState(paperHash),
+    ]);
+
+    expect(savedPaper.pins).toHaveLength(3);
+    expect(savedCanvas).not.toBeNull();
+    expect(savedCanvas!.edges).toHaveLength(1);
+    expect(savedCanvas!.groups).toHaveLength(1);
+    expect(savedCanvas!.viewport).toEqual({ x: 142, y: 96, scale: 0.78 });
+
+    const reloadedTabId = useTabsStore.getState().createTab({ fileName: 'Attention.pdf', persist: false });
+    useTabsStore.getState().installDocument(reloadedTabId, {
+      pdfDoc: fakePdfDoc,
+      paperHash,
+      fileName: 'Attention.pdf',
+      pins: savedPaper.pins,
+      highlights: savedPaper.highlights,
+      canvasEdges: savedCanvas?.edges,
+      canvasGroups: savedCanvas?.groups,
+      canvasViewport: savedCanvas?.viewport,
+      skipPersist: true,
+    });
+
+    const reloadedTab = useTabsStore.getState().tabs.find((t) => t.id === reloadedTabId)!;
+    const fig1 = reloadedTab.pinnedItems.find((p) => p.id === 'figure:1')!;
+    const fig2 = reloadedTab.pinnedItems.find((p) => p.id === 'figure:2')!;
+    const note = reloadedTab.pinnedItems.find((p) => p.id === noteId)!;
+
+    expect(fig1).toMatchObject({
+      assetKey: 'figure:1',
+      canvasX: 275,
+      canvasY: 350,
+      canvasWidth: 332,
+      canvasZ: 21,
+      groupId,
+    });
+    expect(fig2.sticky).toBe(true);
+    expect(note).toMatchObject({
+      canvasX: 860,
+      canvasY: 340,
+      noteText: 'Divide by sqrt(d_k)',
+    });
+    expect(reloadedTab.canvasEdges).toEqual([
+      {
+        id: edgeId,
+        fromId: 'figure:1',
+        fromPort: 'r',
+        toId: noteId,
+        toPort: 'l',
+        label: 'explains',
+      },
+    ]);
+    expect(reloadedTab.canvasGroups).toEqual([
+      {
+        id: groupId,
+        title: 'Attention Block',
+        x: 220,
+        y: 295,
+        width: 440,
+        height: 300,
+      },
+    ]);
+    expect(reloadedTab.canvasViewport).toEqual({ x: 142, y: 96, scale: 0.78 });
+    vi.useRealTimers();
+  });
 });
 
 describe('crossCanvasStore persistence, accents, and undo', () => {
@@ -434,10 +572,12 @@ describe('crossCanvasStore persistence, accents, and undo', () => {
     expect(cardB1.accent).toBe('teal');
     expect(cardA2.accent).toBe('amber');
 
-    // Distinct papers land in clean side-by-side columns (stride 336), stacked vertically by 250px, y >= 56, z >= 8
+    // Distinct papers land in clean side-by-side columns (stride 336), stacked vertically below true/fallback bottom + 28px
     expect(cardB1.canvasX! - cardA1.canvasX!).toBe(CROSS_COLUMN_STRIDE_X);
     expect(cardA2.canvasX).toBe(cardA1.canvasX);
-    expect(cardA2.canvasY! - cardA1.canvasY!).toBe(CROSS_ROW_STRIDE_Y);
+    expect(cardA2.canvasY! - cardA1.canvasY!).toBe(
+      CROSS_TALL_CARD_FALLBACK_HEIGHT + CROSS_CARD_VERTICAL_GAP,
+    );
     expect(cardA1.canvasY!).toBeGreaterThanOrEqual(CANVAS_SLOT_MIN_Y);
     expect(cardB1.canvasY!).toBeGreaterThanOrEqual(CANVAS_SLOT_MIN_Y);
     expect(cardA1.canvasZ!).toBeGreaterThanOrEqual(MIN_CANVAS_CARD_Z);
@@ -525,5 +665,77 @@ describe('crossCanvasStore persistence, accents, and undo', () => {
     const saved = JSON.parse(memoryStorage.getItem(CROSS_CANVAS_STORAGE_KEY) ?? '{}');
     expect(saved.cards).toHaveLength(1);
     expect(saved.cards[0].imageUrl).toBeUndefined();
+  });
+
+  it('stacks tall figures and mixed cards in cross-paper columns with zero vertical overlap', () => {
+    const store = useCrossCanvasStore.getState();
+
+    // Send a 350px tall Figure 1 first (measured DOM height)
+    const fig1Id = store.sendCardToCross({
+      card: {
+        id: 'figure:1',
+        kind: 'figure',
+        title: 'Figure 1',
+        pageNumber: 3,
+        createdAt: 1,
+      },
+      sourcePaperHash: 'hash-att',
+      sourceTabId: 'tab-att',
+      sourceFileName: 'Attention.pdf',
+      canvasHeight: 350,
+    });
+    // Send Figure 2 next (measured 210px height)
+    const fig2Id = store.sendCardToCross({
+      card: {
+        id: 'figure:2',
+        kind: 'figure',
+        title: 'Figure 2',
+        pageNumber: 4,
+        createdAt: 2,
+      },
+      sourcePaperHash: 'hash-att',
+      sourceTabId: 'tab-att',
+      sourceFileName: 'Attention.pdf',
+      canvasHeight: 210,
+    });
+    // Send Equation 1 (no measured height -> conservative 220px fallback)
+    const eq1Id = store.sendCardToCross({
+      card: {
+        id: 'eq:1',
+        kind: 'equation',
+        title: 'Eq. (1)',
+        pageNumber: 4,
+        createdAt: 3,
+      },
+      sourcePaperHash: 'hash-att',
+      sourceTabId: 'tab-att',
+      sourceFileName: 'Attention.pdf',
+    });
+    // Send Table 1 after Equation 1 -> clears Equation 1's conservative 220px height + 28px gap
+    const tab1Id = store.sendCardToCross({
+      card: {
+        id: 'table:1',
+        kind: 'table',
+        title: 'Table 1',
+        pageNumber: 6,
+        createdAt: 4,
+      },
+      sourcePaperHash: 'hash-att',
+      sourceTabId: 'tab-att',
+      sourceFileName: 'Attention.pdf',
+    });
+
+    const cards = useCrossCanvasStore.getState().cards;
+    const fig1 = cards.find((c) => c.id === fig1Id)!;
+    const fig2 = cards.find((c) => c.id === fig2Id)!;
+    const eq1 = cards.find((c) => c.id === eq1Id)!;
+    const tab1 = cards.find((c) => c.id === tab1Id)!;
+
+    expect(fig1.canvasHeight).toBe(350);
+    expect(fig2.canvasY).toBe(fig1.canvasY! + 350 + CROSS_CARD_VERTICAL_GAP);
+    expect(eq1.canvasY).toBe(fig2.canvasY! + 210 + CROSS_CARD_VERTICAL_GAP);
+    expect(tab1.canvasY).toBe(
+      eq1.canvasY! + CROSS_DEFAULT_CARD_FALLBACK_HEIGHT + CROSS_CARD_VERTICAL_GAP,
+    );
   });
 });
