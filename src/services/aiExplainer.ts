@@ -423,6 +423,8 @@ export async function streamExplainTarget(
   };
   signal?.addEventListener('abort', onSseAbort, { once: true });
 
+  const useStoredKey = kind === 'openai_compat' && !headers.Authorization;
+
   try {
     await desktopAdapter.postSse(
       endpoint,
@@ -437,6 +439,7 @@ export async function streamExplainTarget(
         timeoutMs: 60_000,
         requestId: sseRequestId,
         signal,
+        ...(useStoredKey ? { authSlot: 'llm_api_key' as const } : {}),
       },
     );
   } catch (err) {
@@ -469,6 +472,7 @@ export async function streamExplainTarget(
           timeoutMs: 45_000,
           requestId: jsonRequestId,
           signal,
+          ...(useStoredKey ? { authSlot: 'llm_api_key' as const } : {}),
         },
       );
 

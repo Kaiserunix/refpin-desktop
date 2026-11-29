@@ -1,21 +1,76 @@
-import { useState } from 'react';
-import { Check, Cloud, FolderSync, HardDrive, Lock, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  FolderSync,
+  HardDrive,
+  KeyRound,
+  Loader2,
+  Lock,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import clsx from 'clsx';
-import type { CloudSyncConfig, CloudSyncMode } from '../../domain/desktop';
+import type {
+  CloudSyncConfig,
+  CloudSyncMode,
+  CredentialStatus,
+  PdfCacheStats,
+} from '../../domain/desktop';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 
 interface CloudSyncSettingsPanelProps {
   draft: CloudSyncConfig;
   onChange: (next: CloudSyncConfig) => void;
+  e2ePassphrase?: string;
+  onE2ePassphraseChange?: (value: string) => void;
+  credentialStatus?: CredentialStatus;
+  onRefreshCredentials?: () => Promise<void>;
 }
 
 const fieldClass =
   'mt-1 w-full rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-xs text-paper-ink outline-none transition-colors focus:border-paper-gold';
 
-export function CloudSyncSettingsPanel({ draft, onChange }: CloudSyncSettingsPanelProps) {
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 0.1) return `${mb.toFixed(1)} MB`;
+  const kb = bytes / 1024;
+  return `${Math.max(1, Math.round(kb))} KB`;
+}
+
+export function CloudSyncSettingsPanel({
+  draft,
+  onChange,
+  e2ePassphrase = '',
+  onE2ePassphraseChange,
+  credentialStatus,
+  onRefreshCredentials,
+}: CloudSyncSettingsPanelProps) {
   const { t } = useI18n();
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [cacheStats, setCacheStats] = useState<PdfCacheStats | null>(null);
+  const [clearingPdfCache, setClearingPdfCache] = useState(false);
+  const isDesktop = desktopAdapter.isDesktop();
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    let active = true;
+    void desktopAdapter
+      .getPdfCacheStats()
+      .then((stats) => {
+        if (active) setCacheStats(stats);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isDesktop]);
 
   const selectMode = (mode: CloudSyncMode) => {
     setSyncNotice(null);
@@ -26,6 +81,102 @@ export function CloudSyncSettingsPanel({ draft, onChange }: CloudSyncSettingsPan
     const picked = await desktopAdapter.pickDirectory();
     if (picked) {
       onChange({ ...draft, folderPath: picked });
+    }
+  };
+
+  const persistDraftSyncSecrets = async () => {
+    if (!isDesktop) return;
+    let touched = false;
+    if (draft.webdavPassword.trim()) {
+      await desktopAdapter.setCredential('webdav_password', draft.webdavPassword.trim());
+      touched = true;
+    }
+    if (e2ePassphrase.trim()) {
+      await desktopAdapter.setCredential('sync_e2e_passphrase', e2ePassphrase.trim());
+      touched = true;
+    }
+    if (touched && onRefreshCredentials) {
+      await onRefreshCredentials();
+    }
+  };
+
+  const handleProbeSync = async () => {
+    if (!isDesktop) {
+      setSyncNotice({ ok: false, text: t('sync.desktopOnly') });
+      return;
+    }
+    setProbing(true);
+    setSyncNotice(null);
+    try {
+      await persistDraftSyncSecrets();
+      await desktopAdapter.probeSync(draft);
+      setSyncNotice({ ok: true, text: t('sync.probeOk') });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setSyncNotice({ ok: false, text: t('sync.probeFail', { reason }) });
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    if (!isDesktop) {
+      setSyncNotice({ ok: false, text: t('sync.desktopOnly') });
+      return;
+    }
+    setSyncing(true);
+    setSyncNotice(null);
+    try {
+      await persistDraftSyncSecrets();
+      const report = await desktopAdapter.syncNow(draft);
+      onChange({ ...draft, lastSyncedAt: report.syncedAt });
+      setSyncNotice({
+        ok: true,
+        text: t('sync.syncOk', {
+          papers: report.papersMerged,
+          terms: report.termsMerged,
+          translations: report.translationsMerged,
+          conflicts: report.conflictsResolved,
+        }),
+      });
+      if (draft.syncPdfCache) {
+        const stats = await desktopAdapter.getPdfCacheStats().catch(() => null);
+        if (stats) setCacheStats(stats);
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setSyncNotice({ ok: false, text: t('sync.syncFail', { reason }) });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleClearPdfCache = async () => {
+    if (!isDesktop || clearingPdfCache) return;
+    setClearingPdfCache(true);
+    try {
+      const freed = await desktopAdapter.clearPdfCache();
+      const stats = await desktopAdapter.getPdfCacheStats().catch(() => null);
+      if (stats) setCacheStats(stats);
+      setSyncNotice({
+        ok: true,
+        text: t('sync.pdfCacheCleared', { freed: formatBytes(freed) }),
+      });
+    } finally {
+      setClearingPdfCache(false);
+    }
+  };
+
+  const handleClearStoredSecret = async (slot: 'webdav_password' | 'sync_e2e_passphrase') => {
+    if (!isDesktop) return;
+    await desktopAdapter.deleteCredential(slot).catch(() => {});
+    if (slot === 'webdav_password') {
+      onChange({ ...draft, webdavPassword: '' });
+    } else if (onE2ePassphraseChange) {
+      onE2ePassphraseChange('');
+    }
+    if (onRefreshCredentials) {
+      await onRefreshCredentials();
     }
   };
 
@@ -157,29 +308,32 @@ export function CloudSyncSettingsPanel({ draft, onChange }: CloudSyncSettingsPan
                       />
                     </label>
                     <label className="block">
-                      <span className="text-[11px] font-medium text-paper-muted">
-                        {t('sync.webdavPassLabel')}
+                      <span className="flex items-center justify-between gap-1 text-[11px] font-medium text-paper-muted">
+                        <span className="truncate">{t('sync.webdavPassLabel')}</span>
+                        {credentialStatus?.webdavPassword && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearStoredSecret('webdav_password')}
+                            className="shrink-0 text-[10px] text-paper-goldtext hover:underline"
+                          >
+                            {t('settings.clearKey')}
+                          </button>
+                        )}
                       </span>
                       <input
                         type="password"
                         autoComplete="off"
                         value={draft.webdavPassword}
                         onChange={(e) => onChange({ ...draft, webdavPassword: e.target.value })}
-                        placeholder="••••••••"
+                        placeholder={
+                          credentialStatus?.webdavPassword
+                            ? t('settings.savedKeyPlaceholder')
+                            : '••••••••'
+                        }
                         className={fieldClass}
                       />
                     </label>
                   </div>
-                  <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-[11px] text-paper-ink">
-                    <input
-                      type="checkbox"
-                      checked={draft.encryptE2e}
-                      onChange={(e) => onChange({ ...draft, encryptE2e: e.target.checked })}
-                      className="h-3.5 w-3.5 accent-amber-600"
-                    />
-                    <Lock className="h-3 w-3 text-paper-gold" />
-                    <span>{t('sync.encryptE2e')}</span>
-                  </label>
                 </div>
               )}
             </div>
@@ -189,19 +343,79 @@ export function CloudSyncSettingsPanel({ draft, onChange }: CloudSyncSettingsPan
 
       {draft.mode !== 'off' && (
         <div className="space-y-2 rounded-xl border border-paper-border/80 bg-paper-bg/50 p-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-paper-muted">
               {t('sync.scopeHeading')}
             </span>
-            <button
-              type="button"
-              onClick={() => setSyncNotice(t('sync.pendingBackend'))}
-              className="inline-flex items-center gap-1 rounded-lg border border-paper-goldborder bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:border-paper-gold"
-            >
-              <RefreshCw className="h-3 w-3" />
-              {t('sync.syncNow')}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={probing || syncing}
+                onClick={() => void handleProbeSync()}
+                className="inline-flex items-center gap-1 rounded-lg border border-paper-border bg-paper-card px-2 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold disabled:opacity-50"
+              >
+                {probing && <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />}
+                {t('sync.probeButton')}
+              </button>
+              <button
+                type="button"
+                disabled={syncing || probing}
+                onClick={() => void handleSyncNow()}
+                className="inline-flex items-center gap-1 rounded-lg border border-paper-goldborder bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:border-paper-gold disabled:opacity-50"
+              >
+                {syncing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                {syncing ? t('sync.syncing') : t('sync.syncNow')}
+              </button>
+            </div>
           </div>
+
+          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-paper-ink">
+            <input
+              type="checkbox"
+              checked={draft.encryptE2e}
+              onChange={(e) => onChange({ ...draft, encryptE2e: e.target.checked })}
+              className="h-3.5 w-3.5 accent-amber-600"
+            />
+            <Lock className="h-3 w-3 text-paper-gold" />
+            <span>{t('sync.encryptE2e')}</span>
+          </label>
+
+          {draft.encryptE2e && (
+            <label className="block pl-5">
+              <span className="flex items-center justify-between gap-1 text-[11px] font-medium text-paper-muted">
+                <span className="inline-flex items-center gap-1 truncate">
+                  <KeyRound className="h-3 w-3 shrink-0" />
+                  {t('sync.e2ePassphraseLabel')}
+                </span>
+                {credentialStatus?.syncE2ePassphrase && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearStoredSecret('sync_e2e_passphrase')}
+                    className="shrink-0 text-[10px] text-paper-goldtext hover:underline"
+                  >
+                    {t('settings.clearKey')}
+                  </button>
+                )}
+              </span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={e2ePassphrase}
+                onChange={(e) => onE2ePassphraseChange?.(e.target.value)}
+                placeholder={
+                  credentialStatus?.syncE2ePassphrase
+                    ? t('settings.savedKeyPlaceholder')
+                    : t('sync.e2ePassphrasePlaceholder')
+                }
+                className={fieldClass}
+              />
+            </label>
+          )}
+
           <label className="flex cursor-pointer items-center gap-2 text-[11px] text-paper-ink">
             <input
               type="checkbox"
@@ -232,11 +446,44 @@ export function CloudSyncSettingsPanel({ draft, onChange }: CloudSyncSettingsPan
           {syncNotice && (
             <p
               role="status"
-              className="mt-1 rounded-lg border border-paper-border/70 bg-paper-card px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted"
+              className={clsx(
+                'mt-1 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed',
+                syncNotice.ok
+                  ? 'border-paper-goldborder bg-paper-card text-paper-goldtext'
+                  : 'border-paper-border/70 bg-paper-card text-paper-muted',
+              )}
             >
-              {syncNotice}
+              {syncNotice.text}
             </p>
           )}
+        </div>
+      )}
+
+      {isDesktop && cacheStats && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-paper-border/75 bg-paper-bg/45 px-3 py-2 text-[11px]">
+          <div className="min-w-0">
+            <span className="font-medium text-paper-ink">{t('sync.pdfCacheTitle')}</span>
+            <span className="ml-2 text-paper-muted">
+              {t('sync.pdfCacheSummary', {
+                count: cacheStats.fileCount,
+                used: formatBytes(cacheStats.totalBytes),
+                max: formatBytes(cacheStats.maxBytes),
+              })}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={clearingPdfCache || cacheStats.fileCount === 0}
+            onClick={() => void handleClearPdfCache()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-paper-border bg-paper-card px-2 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:border-paper-gold hover:text-paper-ink disabled:opacity-45"
+          >
+            {clearingPdfCache ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Trash2 className="h-3 w-3" />
+            )}
+            {t('sync.pdfCacheClear')}
+          </button>
         </div>
       )}
     </div>

@@ -112,12 +112,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   const setLayoutParserConfig = usePreferencesStore((s) => s.setLayoutParserConfig);
   const cloudSyncConfig = usePreferencesStore((s) => s.cloudSyncConfig);
   const setCloudSyncConfig = usePreferencesStore((s) => s.setCloudSyncConfig);
+  const credentialStatus = usePreferencesStore((s) => s.credentialStatus);
+  const refreshCredentialStatus = usePreferencesStore((s) => s.refreshCredentialStatus);
   const showToast = useOverlayStore((s) => s.showToast);
 
   const [sectionTab, setSectionTab] = useState<SettingsSectionTab>(initialTab);
   const [draft, setDraft] = useState<TranslateProfile>(profile);
   const [layoutDraft, setLayoutDraft] = useState<LayoutParserConfig>(layoutParserConfig);
   const [syncDraft, setSyncDraft] = useState<CloudSyncConfig>(cloudSyncConfig);
+  const [e2ePassphrase, setE2ePassphrase] = useState('');
   const draftBaseUrlRef = useRef(profile.apiBaseUrl);
   draftBaseUrlRef.current = draft.apiBaseUrl;
 
@@ -148,8 +151,10 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     setDraft(profile);
     setLayoutDraft(layoutParserConfig);
     setSyncDraft(cloudSyncConfig);
+    setE2ePassphrase('');
     setTestResult(null);
     setCacheNotice(null);
+    void refreshCredentialStatus();
     if (profile.providerKind === 'openai_compat') {
       openAiBackupRef.current = {
         apiBaseUrl: profile.apiBaseUrl,
@@ -157,7 +162,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         apiKey: profile.apiKey,
       };
     }
-  }, [open, initialTab, profile, layoutParserConfig, cloudSyncConfig]);
+  }, [open, initialTab, profile, layoutParserConfig, cloudSyncConfig, refreshCredentialStatus]);
 
   const probeOllama = useCallback(async (baseUrl?: string) => {
     setOllamaProbing(true);
@@ -245,6 +250,29 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   const handleSave = (event: FormEvent) => {
     event.preventDefault();
     const rubyTermMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
+    const isDesktop = desktopAdapter.isDesktop();
+    const llmSecret = draft.providerKind === 'ollama' ? '' : draft.apiKey.trim();
+    const parserSecret = layoutDraft.externalApiKey.trim();
+    const webdavSecret = syncDraft.webdavPassword.trim();
+    const e2eSecret = e2ePassphrase.trim();
+
+    if (isDesktop) {
+      const writes: Array<Promise<void>> = [];
+      if (llmSecret) writes.push(desktopAdapter.setCredential('llm_api_key', llmSecret));
+      if (parserSecret) {
+        writes.push(desktopAdapter.setCredential('external_parser_token', parserSecret));
+      }
+      if (webdavSecret) {
+        writes.push(desktopAdapter.setCredential('webdav_password', webdavSecret));
+      }
+      if (e2eSecret) {
+        writes.push(desktopAdapter.setCredential('sync_e2e_passphrase', e2eSecret));
+      }
+      if (writes.length > 0) {
+        void Promise.allSettled(writes).then(() => refreshCredentialStatus());
+      }
+    }
+
     const sanitized: TranslateProfile =
       draft.providerKind === 'deterministic_eval'
         ? {
@@ -258,12 +286,17 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
             ...draft,
             apiBaseUrl: draft.apiBaseUrl.trim(),
             model: draft.model.trim(),
-            apiKey: draft.providerKind === 'ollama' ? '' : draft.apiKey.trim(),
+            apiKey: isDesktop ? '' : llmSecret,
             rubyTermMode,
           };
     setTranslateProfile(sanitized);
-    setLayoutParserConfig(layoutDraft);
-    setCloudSyncConfig(syncDraft);
+    setLayoutParserConfig(
+      isDesktop ? { ...layoutDraft, externalApiKey: '' } : layoutDraft,
+    );
+    setCloudSyncConfig(
+      isDesktop ? { ...syncDraft, webdavPassword: '' } : syncDraft,
+    );
+    setE2ePassphrase('');
     showToast(t('settings.saved'));
     onClose();
   };
@@ -424,7 +457,17 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           hidden={sectionTab !== 'layout'}
         >
           {sectionTab === 'layout' && (
-            <LayoutEngineSettingsPanel draft={layoutDraft} onChange={setLayoutDraft} />
+            <LayoutEngineSettingsPanel
+              draft={layoutDraft}
+              onChange={setLayoutDraft}
+              hasStoredToken={credentialStatus.externalParserToken}
+              onClearStoredToken={async () => {
+                await desktopAdapter.deleteCredential('external_parser_token').catch(() => {});
+                setLayoutDraft((prev) => ({ ...prev, externalApiKey: '' }));
+                await refreshCredentialStatus();
+                showToast(t('settings.keyCleared'));
+              }}
+            />
           )}
         </div>
 
@@ -434,7 +477,16 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           hidden={sectionTab !== 'sync'}
         >
           {sectionTab === 'sync' && (
-            <CloudSyncSettingsPanel draft={syncDraft} onChange={setSyncDraft} />
+            <CloudSyncSettingsPanel
+              draft={syncDraft}
+              onChange={setSyncDraft}
+              e2ePassphrase={e2ePassphrase}
+              onE2ePassphraseChange={setE2ePassphrase}
+              credentialStatus={credentialStatus}
+              onRefreshCredentials={async () => {
+                await refreshCredentialStatus();
+              }}
+            />
           )}
         </div>
 
@@ -598,11 +650,17 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                     <KeyRound className="h-3 w-3 shrink-0" />
                     {t('translate.apiKey')}
                   </span>
-                  {draft.apiKey && (
+                  {(draft.apiKey || credentialStatus.llmApiKey) && (
                     <button
                       type="button"
                       onClick={() => {
                         setDraft((prev) => ({ ...prev, apiKey: '' }));
+                        if (desktopAdapter.isDesktop()) {
+                          void desktopAdapter
+                            .deleteCredential('llm_api_key')
+                            .catch(() => {})
+                            .then(() => refreshCredentialStatus());
+                        }
                         showToast(t('settings.keyCleared'));
                       }}
                       className="shrink-0 text-[10.5px] text-paper-goldtext hover:underline"
@@ -617,7 +675,11 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   spellCheck={false}
                   value={draft.apiKey}
                   onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
-                  placeholder="sk-..."
+                  placeholder={
+                    credentialStatus.llmApiKey
+                      ? t('settings.savedKeyPlaceholder')
+                      : 'sk-...'
+                  }
                   className={fieldClass}
                 />
               </label>

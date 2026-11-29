@@ -462,4 +462,106 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
       undefined,
     );
   });
+
+  it('wires refpin-backend IPC commands and strips plaintext secrets from sync & layout payloads', async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'backend_get_credential_status':
+          return {
+            llmApiKey: true,
+            externalParserToken: false,
+            webdavPassword: true,
+            syncE2ePassphrase: false,
+          };
+        case 'backend_sync_now':
+          return {
+            syncedAt: 1700000100000,
+            papersMerged: 2,
+            termsMerged: 3,
+            translationsMerged: 5,
+            conflictsResolved: 1,
+            remoteEtag: '"etag-1"',
+          };
+        case 'backend_pdf_cache_stats':
+          return { fileCount: 2, totalBytes: 1024, maxBytes: 536870912 };
+        case 'backend_layout_parser_status':
+          return { onnxCompiled: false, onnxModelReady: false, modelPath: 'C:/models/doclayout-yolo.onnx' };
+        case 'backend_parse_page_layout':
+          return { paperHash: 'p1', pageNumber: 1, engine: 'external_api', zones: [], elapsedMs: 12 };
+        case 'http_get_json':
+          return { status: 200, ok: true, body: '{"ok":true}' };
+        default:
+          return null;
+      }
+    });
+
+    const credStatus = await desktopAdapter.getCredentialStatus();
+    expect(credStatus.llmApiKey).toBe(true);
+    expect(credStatus.webdavPassword).toBe(true);
+
+    await desktopAdapter.setCredential('webdav_password', 'super-secret');
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'backend_set_credential',
+      { slot: 'webdav_password', secret: 'super-secret' },
+      undefined,
+    );
+
+    await desktopAdapter.syncNow({
+      mode: 'webdav',
+      folderPath: '',
+      webdavUrl: 'https://dav.example.com/refpin.snapshot',
+      webdavUsername: 'zero',
+      webdavPassword: 'MUST_NEVER_BE_SENT',
+      encryptE2e: true,
+      syncNotes: true,
+      syncTranslations: true,
+      syncPdfCache: false,
+      lastSyncedAt: 123,
+    });
+    const syncCall = mockInvoke.mock.calls.find(([cmd]) => cmd === 'backend_sync_now');
+    expect(syncCall).toBeTruthy();
+    expect(JSON.stringify(syncCall?.[1])).not.toContain('MUST_NEVER_BE_SENT');
+    expect((syncCall?.[1] as { config: Record<string, unknown> }).config).not.toHaveProperty(
+      'webdavPassword',
+    );
+
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    await desktopAdapter.parsePageLayout(
+      {
+        config: {
+          engine: 'external_api',
+          onnxModelReady: false,
+          externalPreset: 'mineru',
+          externalEndpoint: 'http://127.0.0.1:8000',
+          autoSuggestComplexPages: true,
+          ...({ externalApiKey: 'LEAK_CHECK' } as Record<string, unknown>),
+        } as Parameters<typeof desktopAdapter.parsePageLayout>[0]['config'],
+        paperHash: 'p1',
+        pageNumber: 1,
+        pageWidthPt: 612,
+        pageHeightPt: 792,
+      },
+      png,
+    );
+    const layoutCall = mockInvoke.mock.calls.find(([cmd]) => cmd === 'backend_parse_page_layout');
+    expect(layoutCall?.[1]).toBe(png);
+    const headerJson = decodeURIComponent(
+      (layoutCall?.[2] as { headers: Record<string, string> }).headers['x-layout-request'],
+    );
+    expect(headerJson).not.toContain('LEAK_CHECK');
+
+    await desktopAdapter.getJson('http://127.0.0.1:8000/health', {
+      timeoutMs: 3000,
+      authSlot: 'external_parser_token',
+    });
+    expect(mockInvoke).toHaveBeenCalledWith(
+      'http_get_json',
+      {
+        url: 'http://127.0.0.1:8000/health',
+        timeoutMs: 3000,
+        authSlot: 'external_parser_token',
+      },
+      undefined,
+    );
+  });
 });

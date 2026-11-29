@@ -2,10 +2,20 @@ import type { Highlight, PersistedPinnedItem, PinnedItem } from '../types/paper'
 import type {
   ArchiveBackupPayload,
   ArchiveBackupTranslation,
+  CloudSyncConfig,
+  CredentialSlot,
+  CredentialStatus,
+  FullTextSearchHit,
   HttpRequestOptions,
+  LayoutParserStatus,
+  PaperTermRecord,
+  ParsedPageLayout,
+  ParsePageLayoutMeta,
+  PdfCacheStats,
   RecentPaperRecord,
   RemotePdfPayload,
   SseChunkPayload,
+  SyncReport,
   WindowDragDropEvent,
 } from '../domain/desktop';
 
@@ -107,6 +117,8 @@ function normalizeHttpOptions(
   timeoutMs: number;
   requestId?: string;
   signal?: AbortSignal;
+  authSlot?: CredentialSlot;
+  headers?: Record<string, string>;
 } {
   if (typeof optsOrTimeout === 'number') {
     return { timeoutMs: optsOrTimeout };
@@ -115,6 +127,8 @@ function normalizeHttpOptions(
     timeoutMs: optsOrTimeout?.timeoutMs ?? defaultTimeoutMs,
     requestId: optsOrTimeout?.requestId,
     signal: optsOrTimeout?.signal,
+    authSlot: optsOrTimeout?.authSlot,
+    headers: optsOrTimeout?.headers,
   };
 }
 
@@ -457,6 +471,7 @@ export const desktopAdapter = {
           body: serialized,
           timeoutMs: opts.timeoutMs,
           ...(requestId ? { requestId } : {}),
+          ...(opts.authSlot ? { authSlot: opts.authSlot } : {}),
         });
       } finally {
         if (opts.signal) {
@@ -528,6 +543,7 @@ export const desktopAdapter = {
           body: serialized,
           timeoutMs: resolved.timeoutMs,
           requestId,
+          ...(resolved.authSlot ? { authSlot: resolved.authSlot } : {}),
         });
         if (aborted) {
           throw createAbortError();
@@ -616,9 +632,18 @@ export const desktopAdapter = {
     }
   },
 
-  async getJson<T = unknown>(url: string, timeoutMs = 5_000): Promise<HttpGetJsonReply<T>> {
+  async getJson<T = unknown>(
+    url: string,
+    optsOrTimeout: number | HttpRequestOptions = 5_000,
+  ): Promise<HttpGetJsonReply<T>> {
+    const opts = normalizeHttpOptions(optsOrTimeout, 5_000);
     if (isTauriRuntime()) {
-      const reply = await tauriInvoke<HttpJsonReply>('http_get_json', { url, timeoutMs });
+      const reply = await tauriInvoke<HttpJsonReply>('http_get_json', {
+        url,
+        timeoutMs: opts.timeoutMs,
+        ...(opts.headers ? { headers: opts.headers } : {}),
+        ...(opts.authSlot ? { authSlot: opts.authSlot } : {}),
+      });
       return {
         status: reply.status,
         ok: reply.ok,
@@ -626,11 +651,11 @@ export const desktopAdapter = {
         body: reply.body,
       };
     }
-    const { controller, cleanup } = createLinkedController({ timeoutMs });
+    const { controller, cleanup } = createLinkedController(opts);
     try {
       const res = await fetch(url, {
         method: 'GET',
-        headers: { Accept: 'application/json' },
+        headers: { Accept: 'application/json', ...(opts.headers ?? {}) },
         signal: controller.signal,
       });
       const body = await res.text();
@@ -976,5 +1001,180 @@ export const desktopAdapter = {
     }
 
     return { papersImported, translationsImported };
+  },
+
+  async listPaperTerms(paperHash: string): Promise<PaperTermRecord[]> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<PaperTermRecord[]>('list_paper_terms', { paperHash });
+    }
+    return readLocal<PaperTermRecord[]>(`terms.${paperHash}`, []);
+  },
+
+  async upsertPaperTerm(record: PaperTermRecord): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('upsert_paper_term', { record });
+      return;
+    }
+    const prev = readLocal<PaperTermRecord[]>(`terms.${record.paperHash}`, []).filter(
+      (r) => r.term !== record.term,
+    );
+    prev.push({ ...record, updatedAt: record.updatedAt > 0 ? record.updatedAt : Date.now() });
+    writeLocal(`terms.${record.paperHash}`, prev);
+  },
+
+  async deletePaperTerm(paperHash: string, term: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('delete_paper_term', { paperHash, term });
+      return;
+    }
+    const prev = readLocal<PaperTermRecord[]>(`terms.${paperHash}`, []).filter(
+      (r) => r.term !== term,
+    );
+    writeLocal(`terms.${paperHash}`, prev);
+  },
+
+  async reindexPaper(paperHash: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await tauriInvoke<void>('backend_reindex_paper', { paperHash });
+  },
+
+  async searchLibrary(query: string, limit = 50): Promise<FullTextSearchHit[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    if (isTauriRuntime()) {
+      return tauriInvoke<FullTextSearchHit[]>('backend_search_library', {
+        query: trimmed,
+        limit,
+      });
+    }
+    const needle = trimmed.toLowerCase();
+    const recent = readLocal<RecentPaperRecord[]>('recent', []);
+    return recent
+      .filter((r) => r.fileName.toLowerCase().includes(needle))
+      .slice(0, limit)
+      .map((r) => ({
+        paperHash: r.paperHash,
+        fileName: r.fileName,
+        sourceKind: 'paper',
+        pageNumber: null,
+        snippet: r.fileName,
+      }));
+  },
+
+  async getCredentialStatus(): Promise<CredentialStatus> {
+    if (!isTauriRuntime()) {
+      return {
+        llmApiKey: false,
+        externalParserToken: false,
+        webdavPassword: false,
+        syncE2ePassphrase: false,
+      };
+    }
+    return tauriInvoke<CredentialStatus>('backend_get_credential_status');
+  },
+
+  async setCredential(slot: CredentialSlot, secret: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await tauriInvoke<void>('backend_set_credential', { slot, secret });
+  },
+
+  async deleteCredential(slot: CredentialSlot): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await tauriInvoke<void>('backend_delete_credential', { slot });
+  },
+
+  async probeSync(config: CloudSyncConfig): Promise<void> {
+    if (!isTauriRuntime()) {
+      throw new Error('Cloud sync requires the Tauri desktop runtime.');
+    }
+    await tauriInvoke<void>('backend_probe_sync', {
+      config: {
+        mode: config.mode,
+        folderPath: config.folderPath,
+        webdavUrl: config.webdavUrl,
+        webdavUsername: config.webdavUsername,
+        encryptE2e: config.encryptE2e,
+        syncNotes: config.syncNotes,
+        syncTranslations: config.syncTranslations,
+        syncPdfCache: config.syncPdfCache,
+      },
+    });
+  },
+
+  async syncNow(config: CloudSyncConfig): Promise<SyncReport> {
+    if (!isTauriRuntime()) {
+      throw new Error('Cloud sync requires the Tauri desktop runtime.');
+    }
+    return tauriInvoke<SyncReport>('backend_sync_now', {
+      config: {
+        mode: config.mode,
+        folderPath: config.folderPath,
+        webdavUrl: config.webdavUrl,
+        webdavUsername: config.webdavUsername,
+        encryptE2e: config.encryptE2e,
+        syncNotes: config.syncNotes,
+        syncTranslations: config.syncTranslations,
+        syncPdfCache: config.syncPdfCache,
+      },
+    });
+  },
+
+  async getPdfCacheStats(maxBytes?: number): Promise<PdfCacheStats> {
+    if (!isTauriRuntime()) {
+      return { fileCount: 0, totalBytes: 0, maxBytes: maxBytes ?? 512 * 1024 * 1024 };
+    }
+    return tauriInvoke<PdfCacheStats>('backend_pdf_cache_stats', {
+      ...(typeof maxBytes === 'number' ? { maxBytes } : {}),
+    });
+  },
+
+  async clearPdfCache(): Promise<number> {
+    if (!isTauriRuntime()) return 0;
+    return tauriInvoke<number>('backend_clear_pdf_cache');
+  },
+
+  async enforcePdfCacheLimit(maxBytes?: number): Promise<number> {
+    if (!isTauriRuntime()) return 0;
+    return tauriInvoke<number>('backend_enforce_pdf_cache_limit', {
+      ...(typeof maxBytes === 'number' ? { maxBytes } : {}),
+    });
+  },
+
+  async getLayoutParserStatus(): Promise<LayoutParserStatus> {
+    if (!isTauriRuntime()) {
+      return { onnxCompiled: false, onnxModelReady: false, modelPath: '' };
+    }
+    return tauriInvoke<LayoutParserStatus>('backend_layout_parser_status');
+  },
+
+  async parsePageLayout(
+    meta: ParsePageLayoutMeta,
+    pagePngBytes: Uint8Array,
+  ): Promise<ParsedPageLayout> {
+    if (!isTauriRuntime()) {
+      throw new Error('Backend layout parser requires the Tauri desktop runtime.');
+    }
+    const payload =
+      pagePngBytes.byteOffset === 0 && pagePngBytes.byteLength === pagePngBytes.buffer.byteLength
+        ? pagePngBytes
+        : pagePngBytes.slice();
+    const safeMeta = {
+      config: {
+        engine: meta.config.engine,
+        onnxModelReady: meta.config.onnxModelReady,
+        externalPreset: meta.config.externalPreset,
+        externalEndpoint: meta.config.externalEndpoint,
+        autoSuggestComplexPages: meta.config.autoSuggestComplexPages,
+      },
+      paperHash: meta.paperHash,
+      pageNumber: meta.pageNumber,
+      pageWidthPt: meta.pageWidthPt,
+      pageHeightPt: meta.pageHeightPt,
+    };
+    return tauriInvoke<ParsedPageLayout>('backend_parse_page_layout', payload, {
+      headers: {
+        'x-layout-request': encodeURIComponent(JSON.stringify(safeMeta)),
+      },
+    });
   },
 };

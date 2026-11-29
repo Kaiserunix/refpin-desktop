@@ -28,6 +28,89 @@ export type SettingsSectionTab = 'translation' | 'layout' | 'sync';
 export type LayoutEngineKind = 'builtin' | 'local_onnx' | 'external_api';
 export type ExternalParserPreset = 'mineru' | 'babeldoc' | 'docling' | 'custom';
 export type CloudSyncMode = 'off' | 'folder' | 'webdav';
+export type CredentialSlot =
+  | 'llm_api_key'
+  | 'external_parser_token'
+  | 'webdav_password'
+  | 'sync_e2e_passphrase';
+
+export interface CredentialStatus {
+  llmApiKey: boolean;
+  externalParserToken: boolean;
+  webdavPassword: boolean;
+  syncE2ePassphrase: boolean;
+}
+
+export interface PaperTermRecord {
+  paperHash: string;
+  term: string;
+  translation: string;
+  locked: boolean;
+  updatedAt: number;
+}
+
+export interface FullTextSearchHit {
+  paperHash: string;
+  fileName: string;
+  sourceKind: string;
+  pageNumber?: number | null;
+  snippet: string;
+}
+
+export interface SyncReport {
+  syncedAt: number;
+  papersMerged: number;
+  termsMerged: number;
+  translationsMerged: number;
+  conflictsResolved: number;
+  remoteEtag?: string | null;
+}
+
+export interface PdfCacheStats {
+  fileCount: number;
+  totalBytes: number;
+  maxBytes: number;
+}
+
+export interface LayoutParserStatus {
+  onnxCompiled: boolean;
+  onnxModelReady: boolean;
+  modelPath: string;
+}
+
+export type VisualZoneKind =
+  | 'figure'
+  | 'chart'
+  | 'table'
+  | 'equation'
+  | 'algorithm'
+  | 'heading'
+  | 'body'
+  | 'caption'
+  | 'footnote';
+
+export interface ParsedLayoutZone {
+  kind: VisualZoneKind;
+  rect: NormalizedRect;
+  confidence: number;
+  text?: string | null;
+}
+
+export interface ParsedPageLayout {
+  paperHash: string;
+  pageNumber: number;
+  engine: LayoutEngineKind;
+  zones: ParsedLayoutZone[];
+  elapsedMs: number;
+}
+
+export interface ParsePageLayoutMeta {
+  config: Omit<LayoutParserConfig, 'externalApiKey'>;
+  paperHash: string;
+  pageNumber: number;
+  pageWidthPt: number;
+  pageHeightPt: number;
+}
 
 export interface WindowDragDropEvent {
   type: 'enter' | 'over' | 'drop' | 'leave';
@@ -249,6 +332,8 @@ export interface HttpRequestOptions {
   timeoutMs?: number;
   requestId?: string;
   signal?: AbortSignal;
+  authSlot?: CredentialSlot;
+  headers?: Record<string, string>;
 }
 
 export interface SseChunkPayload {

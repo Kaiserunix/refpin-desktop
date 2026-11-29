@@ -5,6 +5,8 @@ import { act } from 'react';
 import { LandingView } from '../LandingView';
 import { TranslateSettingsDialog } from '../../translation/TranslateSettingsDialog';
 import { usePreferencesStore } from '../../../state/preferencesStore';
+import { isProfileReadyForTranslation } from '../../../services/desktopTranslator';
+import { DEFAULT_TRANSLATE_PROFILE } from '../../../domain/desktop';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -174,5 +176,27 @@ describe('LandingView & Unified Settings UI', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
 
     unmount();
+  });
+
+  it('recognizes OS Keyring llm_api_key readiness without plaintext apiKey in preferences', () => {
+    usePreferencesStore.setState({
+      credentialStatus: {
+        llmApiKey: false,
+        externalParserToken: false,
+        webdavPassword: false,
+        syncE2ePassphrase: false,
+      },
+    });
+    expect(isProfileReadyForTranslation({ ...DEFAULT_TRANSLATE_PROFILE, apiKey: '' })).toBe(false);
+
+    usePreferencesStore.setState({
+      credentialStatus: {
+        llmApiKey: true,
+        externalParserToken: false,
+        webdavPassword: false,
+        syncE2ePassphrase: false,
+      },
+    });
+    expect(isProfileReadyForTranslation({ ...DEFAULT_TRANSLATE_PROFILE, apiKey: '' })).toBe(true);
   });
 });

@@ -1,9 +1,10 @@
 use futures_util::StreamExt;
+use refpin_backend::credentials::{CredentialSlot, CredentialVault};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
@@ -406,28 +407,72 @@ async fn read_bounded_text(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+fn has_explicit_authorization(headers: &HashMap<String, String>) -> bool {
+    headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && !v.trim().is_empty())
+}
+
+async fn resolve_bearer_from_slot(
+    vault: &Arc<dyn CredentialVault>,
+    auth_slot: Option<CredentialSlot>,
+    has_explicit_auth: bool,
+) -> Result<Option<String>, String> {
+    let Some(slot) = auth_slot else {
+        return Ok(None);
+    };
+    if has_explicit_auth {
+        return Ok(None);
+    }
+    let vault = Arc::clone(vault);
+    let secret = tauri::async_runtime::spawn_blocking(move || vault.get_secret(slot))
+        .await
+        .map_err(|e| format!("resolve credential task failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(secret
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn http_post_json(
     url: String,
     headers: HashMap<String, String>,
     body: String,
     timeout_ms: Option<u64>,
     request_id: Option<String>,
+    auth_slot: Option<CredentialSlot>,
     http: State<'_, HttpClient>,
     registry: State<'_, RequestRegistry>,
+    vault: State<'_, Arc<dyn CredentialVault>>,
 ) -> Result<HttpJsonReply, String> {
     let parsed_url = validate_http_url(&url)?;
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000).clamp(100, 300_000));
 
+    let explicit_auth = has_explicit_authorization(&headers);
+    let bearer_token = resolve_bearer_from_slot(&vault, auth_slot, explicit_auth).await?;
+
     let has_content_type = headers
         .keys()
         .any(|k| k.eq_ignore_ascii_case("content-type"));
-    let mut req = http.client.post(parsed_url).timeout(timeout).body(body);
+    let client = if auth_slot.is_some() {
+        &http.no_redirect_client
+    } else {
+        &http.client
+    };
+    let mut req = client.post(parsed_url).timeout(timeout).body(body);
     if !has_content_type {
         req = req.header("Content-Type", "application/json");
     }
     for (k, v) in headers {
+        if bearer_token.is_some() && k.eq_ignore_ascii_case("authorization") {
+            continue;
+        }
         req = req.header(k, v);
+    }
+    if let Some(token) = bearer_token {
+        req = req.bearer_auth(token);
     }
 
     let clean_request_id = request_id
@@ -435,7 +480,10 @@ pub async fn http_post_json(
         .filter(|s| !s.is_empty());
 
     let work = async move {
-        let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("network error: {}", e.without_url()))?;
         let status = resp.status().as_u16();
         let ok = resp.status().is_success();
         let text = read_bounded_text(resp, MAX_JSON_RESPONSE_BYTES).await?;
@@ -463,28 +511,53 @@ pub async fn http_post_json(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn http_get_json(
     url: String,
+    headers: Option<HashMap<String, String>>,
     timeout_ms: Option<u64>,
     request_id: Option<String>,
+    auth_slot: Option<CredentialSlot>,
     http: State<'_, HttpClient>,
     registry: State<'_, RequestRegistry>,
+    vault: State<'_, Arc<dyn CredentialVault>>,
 ) -> Result<HttpJsonReply, String> {
     let parsed_url = validate_http_url(&url)?;
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(5_000).clamp(100, 120_000));
 
-    let req = http
-        .client
-        .get(parsed_url)
-        .timeout(timeout)
-        .header("Accept", "application/json");
+    let headers = headers.unwrap_or_default();
+    let explicit_auth = has_explicit_authorization(&headers);
+    let bearer_token = resolve_bearer_from_slot(&vault, auth_slot, explicit_auth).await?;
+
+    let has_accept = headers.keys().any(|k| k.eq_ignore_ascii_case("accept"));
+    let client = if auth_slot.is_some() {
+        &http.no_redirect_client
+    } else {
+        &http.client
+    };
+    let mut req = client.get(parsed_url).timeout(timeout);
+    if !has_accept {
+        req = req.header("Accept", "application/json");
+    }
+    for (k, v) in headers {
+        if bearer_token.is_some() && k.eq_ignore_ascii_case("authorization") {
+            continue;
+        }
+        req = req.header(k, v);
+    }
+    if let Some(token) = bearer_token {
+        req = req.bearer_auth(token);
+    }
 
     let clean_request_id = request_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
     let work = async move {
-        let resp = req.send().await.map_err(|e| format!("network error: {e}"))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("network error: {}", e.without_url()))?;
         let status = resp.status().as_u16();
         let ok = resp.status().is_success();
         let text = read_bounded_text(resp, MAX_JSON_RESPONSE_BYTES).await?;
@@ -512,6 +585,7 @@ pub async fn http_get_json(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn http_post_sse(
     app: AppHandle,
     url: String,
@@ -519,8 +593,10 @@ pub async fn http_post_sse(
     body: String,
     timeout_ms: Option<u64>,
     request_id: String,
+    auth_slot: Option<CredentialSlot>,
     http: State<'_, HttpClient>,
     registry: State<'_, RequestRegistry>,
+    vault: State<'_, Arc<dyn CredentialVault>>,
 ) -> Result<(), String> {
     let parsed_url = validate_http_url(&url)?;
     let req_id = request_id.trim().to_string();
@@ -530,21 +606,6 @@ pub async fn http_post_sse(
 
     let idle_timeout = Duration::from_millis(timeout_ms.unwrap_or(60_000).clamp(500, 300_000));
     let (_guard, mut cancel_rx) = registry.register(req_id.clone());
-
-    let has_content_type = headers
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("content-type"));
-    let has_accept = headers.keys().any(|k| k.eq_ignore_ascii_case("accept"));
-    let mut req = http.client.post(parsed_url).body(body);
-    if !has_content_type {
-        req = req.header("Content-Type", "application/json");
-    }
-    if !has_accept {
-        req = req.header("Accept", "text/event-stream");
-    }
-    for (k, v) in headers {
-        req = req.header(k, v);
-    }
 
     let emit_done_error = |err_msg: String| {
         let _ = app.emit(
@@ -559,6 +620,38 @@ pub async fn http_post_sse(
         Err(err_msg)
     };
 
+    let explicit_auth = has_explicit_authorization(&headers);
+    let bearer_token = match resolve_bearer_from_slot(&vault, auth_slot, explicit_auth).await {
+        Ok(token) => token,
+        Err(err) => return emit_done_error(err),
+    };
+
+    let has_content_type = headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("content-type"));
+    let has_accept = headers.keys().any(|k| k.eq_ignore_ascii_case("accept"));
+    let client = if auth_slot.is_some() {
+        &http.no_redirect_client
+    } else {
+        &http.client
+    };
+    let mut req = client.post(parsed_url).body(body);
+    if !has_content_type {
+        req = req.header("Content-Type", "application/json");
+    }
+    if !has_accept {
+        req = req.header("Accept", "text/event-stream");
+    }
+    for (k, v) in headers {
+        if bearer_token.is_some() && k.eq_ignore_ascii_case("authorization") {
+            continue;
+        }
+        req = req.header(k, v);
+    }
+    if let Some(token) = bearer_token {
+        req = req.bearer_auth(token);
+    }
+
     let response = tokio::select! {
         biased;
         _ = &mut cancel_rx => {
@@ -567,7 +660,7 @@ pub async fn http_post_sse(
         res = tokio::time::timeout(idle_timeout, req.send()) => {
             match res {
                 Ok(Ok(resp)) => resp,
-                Ok(Err(e)) => return emit_done_error(format!("network error: {e}")),
+                Ok(Err(e)) => return emit_done_error(format!("network error: {}", e.without_url())),
                 Err(_) => return emit_done_error("SSE request timed out".to_string()),
             }
         }
@@ -795,5 +888,45 @@ mod tests {
         assert_eq!(registry.active_count(), 1);
         drop(guard_new);
         assert_eq!(registry.active_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn resolves_bearer_from_keyring_slot_only_without_explicit_auth() {
+        use refpin_backend::credentials::InMemoryCredentialVault;
+
+        let vault: Arc<dyn CredentialVault> = Arc::new(InMemoryCredentialVault::new());
+        vault
+            .set_secret(CredentialSlot::LlmApiKey, "  sk-keyring-secret  ")
+            .unwrap();
+
+        assert_eq!(
+            resolve_bearer_from_slot(&vault, None, false).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_bearer_from_slot(&vault, Some(CredentialSlot::LlmApiKey), true)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_bearer_from_slot(&vault, Some(CredentialSlot::LlmApiKey), false)
+                .await
+                .unwrap(),
+            Some("sk-keyring-secret".to_string())
+        );
+        assert_eq!(
+            resolve_bearer_from_slot(&vault, Some(CredentialSlot::ExternalParserToken), false)
+                .await
+                .unwrap(),
+            None
+        );
+
+        let mut headers = HashMap::new();
+        assert!(!has_explicit_authorization(&headers));
+        headers.insert("Authorization".to_string(), "   ".to_string());
+        assert!(!has_explicit_authorization(&headers));
+        headers.insert("authorization".to_string(), "Bearer custom".to_string());
+        assert!(has_explicit_authorization(&headers));
     }
 }

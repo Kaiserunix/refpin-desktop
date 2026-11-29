@@ -85,20 +85,42 @@ struct ArchiveBackupPayload {
     kv: Option<Map<String, Value>>,
 }
 
-fn strip_api_keys_recursive(value: &mut Value) {
+fn is_always_stripped_secret_key(key: &str) -> bool {
+    matches!(
+        key,
+        "webdavPassword"
+            | "webdav_password"
+            | "syncE2ePassphrase"
+            | "sync_e2e_passphrase"
+    )
+}
+
+fn is_api_secret_key(key: &str) -> bool {
+    matches!(
+        key,
+        "apiKey"
+            | "api_key"
+            | "externalApiKey"
+            | "external_api_key"
+            | "externalParserToken"
+            | "external_parser_token"
+    )
+}
+
+fn strip_secrets_recursive(value: &mut Value, strip_api_keys: bool) {
     match value {
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
-                if k == "apiKey" || k == "api_key" {
+                if is_always_stripped_secret_key(k) || (strip_api_keys && is_api_secret_key(k)) {
                     *v = Value::String(String::new());
                 } else {
-                    strip_api_keys_recursive(v);
+                    strip_secrets_recursive(v, strip_api_keys);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                strip_api_keys_recursive(item);
+                strip_secrets_recursive(item, strip_api_keys);
             }
         }
         _ => {}
@@ -705,9 +727,7 @@ impl Database {
         for (k, raw_json) in kv_rows {
             let mut val = serde_json::from_str::<Value>(&raw_json)
                 .unwrap_or(Value::String(raw_json));
-            if !include_api_key {
-                strip_api_keys_recursive(&mut val);
-            }
+            strip_secrets_recursive(&mut val, !include_api_key);
             if k == PREFS_KV_KEY {
                 preferences = Some(val.clone());
             }
@@ -1004,6 +1024,18 @@ impl Database {
         Ok(())
     }
 
+    pub fn list_paper_hashes(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("lock db: {e}"))?;
+        let mut stmt = conn
+            .prepare("SELECT paper_hash FROM papers ORDER BY paper_hash ASC")
+            .map_err(|e| format!("prepare list paper hashes: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("query list paper hashes: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("collect list paper hashes: {e}"))
+    }
+
     #[cfg(test)]
     pub fn pragma_i64(&self, pragma: &str) -> Result<i64, String> {
         let conn = self.conn.lock().map_err(|e| format!("lock db: {e}"))?;
@@ -1159,5 +1191,61 @@ mod tests {
         assert!(target.import_archive("not json", 1).is_err());
         assert!(target.import_archive(r#"{"version":2,"papers":[]}"#, 1).is_err());
         assert!(target.import_archive(r#"{"version":1,"papers":"bad"}"#, 1).is_err());
+    }
+
+    #[test]
+    fn export_archive_scrubs_extended_secrets_and_never_exports_sync_credentials() {
+        let db = Database::open_in_memory().unwrap();
+        db.set_kv(
+            PREFS_KV_KEY,
+            r#"{
+                "translateProfile": { "apiKey": "sk-llm-1", "api_key": "sk-llm-2" },
+                "layoutParserConfig": {
+                    "externalApiKey": "ext-key-1",
+                    "external_api_key": "ext-key-2",
+                    "externalParserToken": "ext-tok-1",
+                    "external_parser_token": "ext-tok-2"
+                },
+                "cloudSyncConfig": {
+                    "webdavPassword": "dav-pass-1",
+                    "webdav_password": "dav-pass-2",
+                    "syncE2ePassphrase": "e2e-phrase-1",
+                    "sync_e2e_passphrase": "e2e-phrase-2",
+                    "webdavUrl": "https://dav.example.com/"
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let safe_json = db.export_archive(false, 9000).unwrap();
+        for secret in [
+            "sk-llm-1",
+            "sk-llm-2",
+            "ext-key-1",
+            "ext-key-2",
+            "ext-tok-1",
+            "ext-tok-2",
+            "dav-pass-1",
+            "dav-pass-2",
+            "e2e-phrase-1",
+            "e2e-phrase-2",
+        ] {
+            assert!(
+                !safe_json.contains(secret),
+                "safe archive leaked secret: {secret}"
+            );
+        }
+        assert!(safe_json.contains("https://dav.example.com/"));
+
+        let with_api_key_json = db.export_archive(true, 9000).unwrap();
+        assert!(with_api_key_json.contains("sk-llm-1"));
+        assert!(with_api_key_json.contains("ext-key-1"));
+        assert!(with_api_key_json.contains("ext-tok-1"));
+        for sync_secret in ["dav-pass-1", "dav-pass-2", "e2e-phrase-1", "e2e-phrase-2"] {
+            assert!(
+                !with_api_key_json.contains(sync_secret),
+                "archive with include_api_key=true leaked sync secret: {sync_secret}"
+            );
+        }
     }
 }

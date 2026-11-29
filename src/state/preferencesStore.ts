@@ -5,6 +5,7 @@ import {
   DEFAULT_TRANSLATE_PROFILE,
   type CloudSyncConfig,
   type CloudSyncMode,
+  type CredentialStatus,
   type ExternalParserPreset,
   type LayoutEngineKind,
   type LayoutParserConfig,
@@ -16,6 +17,13 @@ import {
 } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
 
+const DEFAULT_CREDENTIAL_STATUS: CredentialStatus = {
+  llmApiKey: false,
+  externalParserToken: false,
+  webdavPassword: false,
+  syncE2ePassphrase: false,
+};
+
 interface PreferencesState {
   theme: Theme;
   keepFigureColor: boolean;
@@ -25,10 +33,12 @@ interface PreferencesState {
   translateProfile: TranslateProfile;
   layoutParserConfig: LayoutParserConfig;
   cloudSyncConfig: CloudSyncConfig;
+  credentialStatus: CredentialStatus;
   translateViewMode: TranslateViewMode;
   hydrated: boolean;
 
   hydrate: () => Promise<void>;
+  refreshCredentialStatus: () => Promise<CredentialStatus>;
   setTheme: (theme: Theme) => void;
   setKeepFigureColor: (on: boolean) => void;
   setAutoSyncEnabled: (enabled: boolean) => void;
@@ -153,15 +163,22 @@ applyThemeToDom(initialTheme);
 applyKeepFigureColorToDom(true);
 
 function persistPreferences(state: PreferencesState) {
+  const isDesktop = desktopAdapter.isDesktop();
   const payload = {
     theme: state.theme,
     keepFigureColor: state.keepFigureColor,
     autoSyncEnabled: state.autoSyncEnabled,
     readingRulerEnabled: state.readingRulerEnabled,
     scholarLookupEnabled: state.scholarLookupEnabled,
-    translateProfile: state.translateProfile,
-    layoutParserConfig: state.layoutParserConfig,
-    cloudSyncConfig: state.cloudSyncConfig,
+    translateProfile: isDesktop
+      ? { ...state.translateProfile, apiKey: '' }
+      : state.translateProfile,
+    layoutParserConfig: isDesktop
+      ? { ...state.layoutParserConfig, externalApiKey: '' }
+      : state.layoutParserConfig,
+    cloudSyncConfig: isDesktop
+      ? { ...state.cloudSyncConfig, webdavPassword: '' }
+      : state.cloudSyncConfig,
   };
   try {
     window.localStorage?.setItem('refpin.theme.v1', state.theme);
@@ -180,22 +197,51 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   translateProfile: DEFAULT_TRANSLATE_PROFILE,
   layoutParserConfig: DEFAULT_LAYOUT_PARSER_CONFIG,
   cloudSyncConfig: DEFAULT_CLOUD_SYNC_CONFIG,
+  credentialStatus: DEFAULT_CREDENTIAL_STATUS,
   translateViewMode: 'off',
   hydrated: false,
 
+  refreshCredentialStatus: async () => {
+    if (!desktopAdapter.isDesktop()) {
+      set({ credentialStatus: DEFAULT_CREDENTIAL_STATUS });
+      return DEFAULT_CREDENTIAL_STATUS;
+    }
+    try {
+      const status = await desktopAdapter.getCredentialStatus();
+      set({ credentialStatus: status });
+      return status;
+    } catch {
+      return get().credentialStatus;
+    }
+  },
+
   hydrate: async () => {
-    const saved = await desktopAdapter.getKv<{
-      theme?: Theme;
-      keepFigureColor?: boolean;
-      autoSyncEnabled?: boolean;
-      readingRulerEnabled?: boolean;
-      scholarLookupEnabled?: boolean;
-      translateProfile?: Partial<TranslateProfile>;
-      layoutParserConfig?: Partial<LayoutParserConfig>;
-      cloudSyncConfig?: Partial<CloudSyncConfig>;
-    }>(PREFS_KV_KEY);
+    const [saved, credStatus, parserStatus] = await Promise.all([
+      desktopAdapter.getKv<{
+        theme?: Theme;
+        keepFigureColor?: boolean;
+        autoSyncEnabled?: boolean;
+        readingRulerEnabled?: boolean;
+        scholarLookupEnabled?: boolean;
+        translateProfile?: Partial<TranslateProfile>;
+        layoutParserConfig?: Partial<LayoutParserConfig>;
+        cloudSyncConfig?: Partial<CloudSyncConfig>;
+      }>(PREFS_KV_KEY),
+      desktopAdapter.isDesktop()
+        ? desktopAdapter.getCredentialStatus().catch(() => DEFAULT_CREDENTIAL_STATUS)
+        : Promise.resolve(DEFAULT_CREDENTIAL_STATUS),
+      desktopAdapter.isDesktop()
+        ? desktopAdapter.getLayoutParserStatus().catch(() => null)
+        : Promise.resolve(null),
+    ]);
     if (!saved) {
-      set({ hydrated: true });
+      set((state) => ({
+        credentialStatus: credStatus,
+        layoutParserConfig: parserStatus
+          ? { ...state.layoutParserConfig, onnxModelReady: parserStatus.onnxModelReady }
+          : state.layoutParserConfig,
+        hydrated: true,
+      }));
       return;
     }
     const theme: Theme = saved.theme === 'dark' || saved.theme === 'sepia' ? saved.theme : 'light';
@@ -206,7 +252,10 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       ...saved.translateProfile,
       rubyTermMode: saved.translateProfile?.rubyTermMode ?? 'smart',
     });
-    const layoutParserConfig = normalizeLayoutParserConfig(saved.layoutParserConfig);
+    const layoutParserConfig = normalizeLayoutParserConfig({
+      ...saved.layoutParserConfig,
+      ...(parserStatus ? { onnxModelReady: parserStatus.onnxModelReady } : {}),
+    });
     const cloudSyncConfig = normalizeCloudSyncConfig(saved.cloudSyncConfig);
     set({
       theme,
@@ -217,6 +266,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       translateProfile,
       layoutParserConfig,
       cloudSyncConfig,
+      credentialStatus: credStatus,
       hydrated: true,
     });
     if (!isValidRubyTermMode(saved.translateProfile?.rubyTermMode)) {

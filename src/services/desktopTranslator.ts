@@ -6,6 +6,7 @@ import type {
   TranslateTargetLang,
 } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
+import { usePreferencesStore } from '../state/preferencesStore';
 import { normalizePdfGlyphs } from '../utils/textCleanup';
 import { mentionsTerm } from './explanationContext';
 import { lookupShowcaseTranslation } from './showcaseTranslations';
@@ -82,7 +83,10 @@ export function resolveProviderKind(profile: TranslateProfile): TranslateProvide
   return 'openai_compat';
 }
 
-export function isProfileReadyForTranslation(profile: TranslateProfile): boolean {
+export function isProfileReadyForTranslation(
+  profile: TranslateProfile,
+  hasStoredLlmApiKey?: boolean,
+): boolean {
   const kind = resolveProviderKind(profile);
   if (kind === 'deterministic_eval') return true;
   if (kind === 'ollama') {
@@ -92,7 +96,9 @@ export function isProfileReadyForTranslation(profile: TranslateProfile): boolean
   const model = profile.model.trim();
   if (!base || !model) return false;
   const isLocal = /^http:\/\/(?:localhost|127\.0\.0\.1)\b/i.test(base);
-  return isLocal || Boolean(profile.apiKey.trim());
+  const hasStoredKey =
+    hasStoredLlmApiKey ?? usePreferencesStore.getState().credentialStatus.llmApiKey;
+  return isLocal || Boolean(profile.apiKey.trim()) || hasStoredKey;
 }
 
 export function buildCompletionsEndpoint(apiBaseUrl: string): string {
@@ -2224,6 +2230,8 @@ async function postChatCompletionContent(
     signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
+      const useStoredKey =
+        resolveProviderKind(profile) === 'openai_compat' && !headers.Authorization;
       const reply = await desktopAdapter.postJson(
         endpoint,
         headers,
@@ -2236,6 +2244,7 @@ async function postChatCompletionContent(
           timeoutMs: 35_000,
           requestId,
           signal,
+          ...(useStoredKey ? { authSlot: 'llm_api_key' as const } : {}),
         },
       );
 

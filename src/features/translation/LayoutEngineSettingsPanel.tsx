@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { Check, Cloud, Cpu, Download, Loader2, Sparkles, Zap } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Check, Cloud, Cpu, Loader2, RefreshCw, Sparkles, Zap } from 'lucide-react';
 import clsx from 'clsx';
 import type {
   ExternalParserPreset,
   LayoutEngineKind,
   LayoutParserConfig,
+  LayoutParserStatus,
 } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
@@ -12,6 +13,8 @@ import { desktopAdapter } from '../../platform/desktopAdapter';
 interface LayoutEngineSettingsPanelProps {
   draft: LayoutParserConfig;
   onChange: (next: LayoutParserConfig) => void;
+  hasStoredToken?: boolean;
+  onClearStoredToken?: () => Promise<void>;
 }
 
 const PRESET_ENDPOINTS: Record<ExternalParserPreset, string> = {
@@ -31,11 +34,63 @@ const PRESET_LABELS: Array<{ id: ExternalParserPreset; label: string }> = [
 const fieldClass =
   'mt-1 w-full rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-xs text-paper-ink outline-none transition-colors focus:border-paper-gold';
 
-export function LayoutEngineSettingsPanel({ draft, onChange }: LayoutEngineSettingsPanelProps) {
+export function LayoutEngineSettingsPanel({
+  draft,
+  onChange,
+  hasStoredToken = false,
+  onClearStoredToken,
+}: LayoutEngineSettingsPanelProps) {
   const { t } = useI18n();
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [checkingOnnx, setCheckingOnnx] = useState(false);
+  const [onnxStatus, setOnnxStatus] = useState<LayoutParserStatus | null>(null);
   const [onnxNotice, setOnnxNotice] = useState<string | null>(null);
+  const isDesktop = desktopAdapter.isDesktop();
+
+  const refreshOnnxStatus = useCallback(async (showMessage: boolean) => {
+    if (!isDesktop) {
+      if (showMessage) setOnnxNotice(t('sync.desktopOnly'));
+      return;
+    }
+    setCheckingOnnx(true);
+    try {
+      const status = await desktopAdapter.getLayoutParserStatus();
+      setOnnxStatus(status);
+      if (status.onnxModelReady !== draft.onnxModelReady) {
+        onChange({ ...draft, onnxModelReady: status.onnxModelReady });
+      }
+      if (showMessage) {
+        if (!status.onnxCompiled) {
+          setOnnxNotice(t('layout.onnxFeatureDisabled'));
+        } else if (status.onnxModelReady) {
+          setOnnxNotice(t('layout.onnxCompiledReady'));
+        } else {
+          setOnnxNotice(t('layout.onnxModelMissing', { path: status.modelPath }));
+        }
+      }
+    } catch (err) {
+      if (showMessage) {
+        setOnnxNotice(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setCheckingOnnx(false);
+    }
+  }, [draft, isDesktop, onChange, t]);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    let active = true;
+    void desktopAdapter
+      .getLayoutParserStatus()
+      .then((status) => {
+        if (active) setOnnxStatus(status);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isDesktop]);
 
   const selectEngine = (engine: LayoutEngineKind) => {
     setProbeResult(null);
@@ -62,7 +117,15 @@ export function LayoutEngineSettingsPanel({ draft, onChange }: LayoutEngineSetti
     setProbing(true);
     setProbeResult(null);
     try {
-      const reply = await desktopAdapter.getJson(endpoint, 4000);
+      const token = draft.externalApiKey.trim();
+      const reply = await desktopAdapter.getJson(endpoint, {
+        timeoutMs: 4000,
+        ...(token
+          ? { headers: { Authorization: `Bearer ${token}` } }
+          : hasStoredToken
+            ? { authSlot: 'external_parser_token' }
+            : {}),
+      });
       if (reply.status > 0 && reply.status < 500) {
         setProbeResult({ ok: true, msg: t('layout.testOk', { status: reply.status }) });
       } else {
@@ -180,21 +243,30 @@ export function LayoutEngineSettingsPanel({ draft, onChange }: LayoutEngineSetti
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[11px] text-paper-muted">
                       <Sparkles className="h-3 w-3 text-paper-gold" />
-                      {draft.onnxModelReady ? t('layout.onnxReady') : 'DocLayout-YOLO · ONNX Runtime'}
+                      {onnxStatus?.onnxCompiled && onnxStatus.onnxModelReady
+                        ? t('layout.onnxCompiledReady')
+                        : draft.onnxModelReady
+                          ? t('layout.onnxReady')
+                          : 'DocLayout-YOLO · ONNX Runtime'}
                     </span>
                     <button
                       type="button"
-                      onClick={() => setOnnxNotice(t('layout.onnxPendingBackend'))}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-paper-goldborder bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold"
+                      disabled={checkingOnnx}
+                      onClick={() => void refreshOnnxStatus(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-paper-goldborder bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold disabled:opacity-50"
                     >
-                      <Download className="h-3 w-3 text-paper-gold" />
-                      {t('layout.onnxDownload')}
+                      {checkingOnnx ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
+                      ) : (
+                        <RefreshCw className="h-3 w-3 text-paper-gold" />
+                      )}
+                      {t('layout.onnxCheckStatus')}
                     </button>
                   </div>
                   {onnxNotice && (
                     <p
                       role="status"
-                      className="mt-2 rounded-lg border border-paper-border/70 bg-paper-card/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted"
+                      className="mt-2 break-all rounded-lg border border-paper-border/70 bg-paper-card/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted"
                     >
                       {onnxNotice}
                     </p>
@@ -255,15 +327,26 @@ export function LayoutEngineSettingsPanel({ draft, onChange }: LayoutEngineSetti
                   </div>
 
                   <label className="block">
-                    <span className="text-[11px] font-medium text-paper-muted">
-                      {t('layout.apiKeyLabel')}
+                    <span className="flex items-center justify-between gap-1 text-[11px] font-medium text-paper-muted">
+                      <span className="truncate">{t('layout.apiKeyLabel')}</span>
+                      {hasStoredToken && onClearStoredToken && (
+                        <button
+                          type="button"
+                          onClick={() => void onClearStoredToken()}
+                          className="shrink-0 text-[10px] text-paper-goldtext hover:underline"
+                        >
+                          {t('settings.clearKey')}
+                        </button>
+                      )}
                     </span>
                     <input
                       type="password"
                       autoComplete="off"
                       value={draft.externalApiKey}
                       onChange={(e) => onChange({ ...draft, externalApiKey: e.target.value })}
-                      placeholder="••••••••"
+                      placeholder={
+                        hasStoredToken ? t('settings.savedKeyPlaceholder') : '••••••••'
+                      }
                       className={fieldClass}
                     />
                   </label>
