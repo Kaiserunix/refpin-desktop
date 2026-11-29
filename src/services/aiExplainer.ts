@@ -16,6 +16,7 @@ import {
   translateDeterministicEval,
 } from './desktopTranslator';
 import { buildExplainMessages } from './explanationContext';
+import { getDomainLabel, lookupTermDefinition } from './termDefinitions';
 
 export interface StreamExplainOptions {
   profile: TranslateProfile;
@@ -35,7 +36,19 @@ export function buildExplainCacheKey(
   request: ExplainTargetRequest,
   targetLang: TranslateTargetLang,
 ): string {
-  const textHash = hashBlockText(request.text || request.title);
+  const hashSource =
+    request.kind === 'term'
+      ? [
+          request.termZh ?? '',
+          request.termEn ?? '',
+          request.sourceBlockText ?? '',
+          request.translatedBlockText ?? '',
+          request.text ?? '',
+        ]
+          .filter(Boolean)
+          .join('|') || request.title
+      : request.text || request.title;
+  const textHash = hashBlockText(hashSource);
   return JSON.stringify([
     'explain:v1',
     request.paperHash,
@@ -47,6 +60,201 @@ export function buildExplainCacheKey(
   ]);
 }
 
+function focusParagraphExcerpt(
+  paragraph: string,
+  needles: string[],
+  maxLen = 150,
+): string {
+  const clean = paragraph.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+
+  const lower = clean.toLowerCase();
+  let matchIdx = -1;
+  for (const raw of needles) {
+    const needle = raw.trim();
+    if (!needle) continue;
+    const idx = lower.indexOf(needle.toLowerCase());
+    if (idx >= 0) {
+      matchIdx = idx;
+      break;
+    }
+  }
+
+  if (matchIdx < 0) {
+    return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+  }
+
+  const start = Math.max(0, Math.min(clean.length - maxLen, matchIdx - Math.floor(maxLen * 0.35)));
+  const sliced = clean.slice(start, start + maxLen).trim();
+  return `${start > 0 ? '…' : ''}${sliced}${start + maxLen < clean.length ? '…' : ''}`;
+}
+
+function buildDeterministicTermExplanation(
+  request: ExplainTargetRequest,
+  targetLang: TranslateTargetLang,
+  offlineNotice: boolean,
+): string {
+  const isZh = targetLang === 'zh-CN';
+  const lines: string[] = [];
+
+  if (offlineNotice) {
+    lines.push(
+      isZh
+        ? '> 当前处于离线回退模式，以下为基于当前段落与本地学术词典生成的语境解读。'
+        : '> Offline fallback summary grounded in the clicked paragraph and local dictionary.',
+    );
+    lines.push('');
+  }
+
+  const rawTermZh = request.termZh?.trim() ?? '';
+  const rawTermEn = request.termEn?.trim() ?? '';
+  const matchedGlossary = (request.glossaryTerms ?? []).find((entry) => {
+    const tLow = entry.term.trim().toLowerCase();
+    const eLow = entry.expansion.trim().toLowerCase();
+    return (
+      (rawTermEn && (tLow === rawTermEn.toLowerCase() || eLow === rawTermEn.toLowerCase())) ||
+      (rawTermZh && (tLow === rawTermZh.toLowerCase() || eLow === rawTermZh.toLowerCase()))
+    );
+  });
+
+  const def = lookupTermDefinition({
+    termId: request.assetKey,
+    zh: rawTermZh || undefined,
+    en: rawTermEn || undefined,
+    symbol: rawTermEn || request.title || undefined,
+    glossaryEntry: matchedGlossary,
+  });
+
+  const displayZh = rawTermZh || def?.zh || request.title.trim();
+  const displayEn = rawTermEn || def?.en || '';
+  const headingTerm =
+    displayZh && displayEn && displayZh.toLowerCase() !== displayEn.toLowerCase()
+      ? `${displayZh} (${displayEn})`
+      : displayZh || displayEn || request.title.trim();
+
+  const sourceBlock = request.sourceBlockText?.trim() ?? '';
+  const translatedBlock = request.translatedBlockText?.trim() ?? '';
+  const needles = [displayZh, displayEn, matchedGlossary?.term ?? ''].filter(Boolean);
+  const zhSnippet = translatedBlock
+    ? focusParagraphExcerpt(translatedBlock, needles, 150)
+    : '';
+  const enSnippet = sourceBlock
+    ? focusParagraphExcerpt(sourceBlock, needles, 160)
+    : !translatedBlock && request.text.trim()
+      ? focusParagraphExcerpt(request.text, needles, 160)
+      : '';
+
+  const relatedGlossary = (request.glossaryTerms ?? [])
+    .filter((entry) => entry !== matchedGlossary)
+    .slice(0, 4);
+
+  if (isZh) {
+    lines.push(`### 术语语境解读 · ${headingTerm} (p. ${request.pageNumber})`);
+    lines.push('');
+
+    lines.push('**1. 本段中的精确作用**');
+    if (def && !def.id.startsWith('glossary:')) {
+      const domainName = getDomainLabel(def.domain, 'zh');
+      lines.push(
+        `- **${displayZh}**（${domainName}）：${def.summaryZh}`,
+      );
+    } else if (matchedGlossary) {
+      lines.push(
+        `- 论文第 ${matchedGlossary.definedPage} 页将 **${matchedGlossary.term}** 明确界定为 **${matchedGlossary.expansion}**，用于指代当前推导中的核心概念。`,
+      );
+    } else {
+      lines.push(
+        `- 在第 ${request.pageNumber} 页当前语境中，**${headingTerm}** 是作者阐述核心机制与实验设定时的关键术语。`,
+      );
+    }
+
+    if (zhSnippet) {
+      lines.push(`- 当前段落译文线索：「${zhSnippet}」——该术语在句中承接前后条件与核心论断。`);
+    } else if (enSnippet) {
+      lines.push(`- 当前段落原文线索：“${enSnippet}”——该术语在该句中界定了模型计算或分析对象。`);
+    }
+    lines.push('');
+
+    lines.push('**2. 与周围公式 / 方法的关联**');
+    if (def?.formulaHint) {
+      lines.push(`- 对应代表性数学表达：$${def.formulaHint}$`);
+    }
+    if (matchedGlossary?.contextSentence) {
+      const defSentence = focusParagraphExcerpt(matchedGlossary.contextSentence, needles, 160);
+      lines.push(`- 论文原定义上下文（p. ${matchedGlossary.definedPage}）：${defSentence}`);
+    }
+    if (relatedGlossary.length > 0) {
+      const joined = relatedGlossary
+        .map((g) => `**${g.term}**（${g.expansion}）`)
+        .join('、');
+      lines.push(`- 同段关联概念：${joined}`);
+    }
+    if (!def?.formulaHint && !matchedGlossary?.contextSentence && relatedGlossary.length === 0) {
+      const paperSuffix = request.paperTitle?.trim()
+        ? `在《${request.paperTitle.trim()}》第 ${request.pageNumber} 页的方法叙述中，`
+        : `在第 ${request.pageNumber} 页的方法叙述中，`;
+      lines.push(
+        `- ${paperSuffix}**${displayZh}**与上下文参数及实验指标紧密配合，建议结合相邻公式与图表对照阅读。`,
+      );
+    }
+    lines.push('');
+
+    lines.push('**3. 一句话核心直觉**');
+    if (def?.intuitionZh) {
+      lines.push(`- ${def.intuitionZh}`);
+    } else if (matchedGlossary) {
+      lines.push(
+        `- 可将 **${matchedGlossary.term}** 直观理解为「${matchedGlossary.expansion}」，在全文后续出现时均保持同一语义指向。`,
+      );
+    } else {
+      lines.push(
+        `- 抓住 **${displayZh}** 在本段输入与输出之间的桥梁作用，即可快速串起整节推导脉络。`,
+      );
+    }
+  } else {
+    lines.push(`### Contextual Term Breakdown · ${headingTerm} (p. ${request.pageNumber})`);
+    lines.push('');
+    lines.push('**1. Exact Role in This Paragraph**');
+    if (matchedGlossary) {
+      lines.push(
+        `- Defined on p. ${matchedGlossary.definedPage} as **${matchedGlossary.expansion}** (${matchedGlossary.term}).`,
+      );
+    } else {
+      lines.push(
+        `- In this passage on p. ${request.pageNumber}, **${headingTerm}** anchors the mechanism being discussed.`,
+      );
+    }
+    if (enSnippet) {
+      lines.push(`- Local sentence context: "${enSnippet}"`);
+    }
+    lines.push('');
+
+    lines.push('**2. Connection to Surrounding Formulas & Method**');
+    if (def?.formulaHint) {
+      lines.push(`- Representative form: $${def.formulaHint}$`);
+    }
+    if (relatedGlossary.length > 0) {
+      const joined = relatedGlossary.map((g) => `**${g.term}** (${g.expansion})`).join(', ');
+      lines.push(`- Related paper terms in this passage: ${joined}`);
+    } else {
+      lines.push(
+        `- Links directly to the surrounding method formulation and evaluation metrics on p. ${request.pageNumber}.`,
+      );
+    }
+    lines.push('');
+
+    lines.push('**3. Intuitive Takeaway**');
+    lines.push(
+      matchedGlossary
+        ? `- Read **${matchedGlossary.term}** consistently as ${matchedGlossary.expansion} throughout the paper.`
+        : `- Track what **${displayEn || displayZh}** transforms or constrains in this paragraph to follow the surrounding derivation.`,
+    );
+  }
+
+  return lines.join('\n').trim();
+}
+
 /**
  * Generates a structured, context-grounded offline academic explanation when running in
  * `deterministic_eval` mode or when network connectivity is unavailable.
@@ -56,6 +264,10 @@ export function buildDeterministicOfflineExplanation(
   targetLang: TranslateTargetLang,
   offlineNotice = false,
 ): string {
+  if (request.kind === 'term') {
+    return buildDeterministicTermExplanation(request, targetLang, offlineNotice);
+  }
+
   const isZh = targetLang === 'zh-CN';
   const lines: string[] = [];
 

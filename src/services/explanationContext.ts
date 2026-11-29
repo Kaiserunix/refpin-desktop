@@ -262,8 +262,8 @@ export function buildExplainMessages(
       ? '精读解释所选段落：1) 用清晰学术中文概括核心意思；2) 拆解其中的专业术语、符号或隐含前提；3) 说明它与前后文及整篇论文主题的联系。'
       : 'Explain the selected passage: (1) summarize the core claim clearly; (2) unpack technical terminology, symbols, or assumptions; (3) connect it to the surrounding context and paper contribution.',
     term: isZh
-      ? '结合当前论文语境深度解释该学术术语或符号：1) 说明它在本段和本篇论文中的具体含义与作用；2) 给出清晰的直觉理解与关键细节；3) 联系前后文方法或结论。'
-      : 'Explain this academic term or symbol in the context of the paper: (1) clarify its specific meaning and role in this passage; (2) provide crisp intuition and key nuances; (3) connect it to the surrounding method or results.',
+      ? '结合当前点击段落的论文语境深度解读该学术术语或数学符号：1) 精确说明它在本句/本段中的具体角色与含义（对照中英文原词）；2) 阐明它与周围公式、变量或核心方法模块之间的逻辑关联；3) 提炼一条直白易懂的核心直觉要点。'
+      : 'Explain this academic term or mathematical symbol strictly in the context of the clicked passage: (1) clarify its exact role and meaning in this sentence/paragraph; (2) explain how it connects to surrounding formulas, variables, or method components; (3) distill one intuitive takeaway.',
   };
 
   const system = [
@@ -277,11 +277,45 @@ export function buildExplainMessages(
   if (request.paperTitle?.trim()) {
     sections.push(`Paper: ${request.paperTitle.trim()}`);
   }
-  sections.push(
-    `Target (${request.kind}, p. ${request.pageNumber}): ${request.title.trim() || request.kind}`,
-  );
-  if (request.text.trim()) {
-    sections.push(`Excerpt:\n${excerpt(request.text, 2200)}`);
+
+  const termZh = request.termZh?.trim() ?? '';
+  const termEn = request.termEn?.trim() ?? '';
+  const sourceBlockText = request.sourceBlockText?.trim() ?? '';
+  const translatedBlockText = request.translatedBlockText?.trim() ?? '';
+  const termDisplay =
+    termZh && termEn && termZh.toLowerCase() !== termEn.toLowerCase()
+      ? `${termZh} (${termEn})`
+      : termZh || termEn || request.title.trim() || request.kind;
+
+  if (request.kind === 'term') {
+    sections.push(`Target (term, p. ${request.pageNumber}): ${termDisplay}`);
+    if (termZh || termEn) {
+      const pairParts: string[] = [];
+      if (termZh) pairParts.push(`Chinese: ${termZh}`);
+      if (termEn) pairParts.push(`English/Symbol: ${termEn}`);
+      sections.push(`Term identity: ${pairParts.join(' | ')}`);
+    }
+    if (sourceBlockText) {
+      sections.push(
+        `Clicked paragraph (original source, p. ${request.pageNumber}):\n${excerpt(sourceBlockText, 1800, termEn || termZh)}`,
+      );
+    }
+    if (translatedBlockText) {
+      sections.push(
+        `Clicked paragraph (translated, p. ${request.pageNumber}):\n${excerpt(translatedBlockText, 1800, termZh || termEn)}`,
+      );
+    }
+    const rawText = request.text.trim();
+    if (rawText && rawText !== sourceBlockText && rawText !== translatedBlockText) {
+      sections.push(`Additional excerpt:\n${excerpt(rawText, 1600, termEn || termZh)}`);
+    }
+  } else {
+    sections.push(
+      `Target (${request.kind}, p. ${request.pageNumber}): ${request.title.trim() || request.kind}`,
+    );
+    if (request.text.trim()) {
+      sections.push(`Excerpt:\n${excerpt(request.text, 2200)}`);
+    }
   }
 
   const contextLines = (request.contextLines ?? [])
@@ -292,9 +326,23 @@ export function buildExplainMessages(
     sections.push(`Surrounding context & citing discussions:\n${joined}`);
   }
 
-  const combinedForGlossary = [request.title, request.text, ...contextLines].join('\n');
+  const combinedForGlossary = [
+    request.title,
+    termZh,
+    termEn,
+    request.text,
+    sourceBlockText,
+    translatedBlockText,
+    ...contextLines,
+  ]
+    .filter(Boolean)
+    .join('\n');
   const glossaryEntries = (request.glossaryTerms ?? [])
-    .filter((entry) => entry.term && (mentionsTerm(combinedForGlossary, entry.term) || request.glossaryTerms!.length <= 6))
+    .filter(
+      (entry) =>
+        entry.term &&
+        (mentionsTerm(combinedForGlossary, entry.term) || request.glossaryTerms!.length <= 6),
+    )
     .slice(0, 12);
 
   if (glossaryEntries.length > 0) {
@@ -305,9 +353,14 @@ export function buildExplainMessages(
   }
 
   const contextText = sections.join('\n\n');
-  const user = isZh
-    ? `请基于以下论文摘录，用简体中文给出清晰、准确且结构化的学术精读解释：\n\n${contextText}`
-    : `Based on the paper excerpts below, provide a clear, accurate, structured academic explanation:\n\n${contextText}`;
+  const user =
+    request.kind === 'term'
+      ? isZh
+        ? `请结合下方点击段落的原文与译文语境，用简体中文分 3 点深度解读「${termDisplay}」：\n1. **本段中的精确作用**：说明它在本句/本段中的具体含义与承担的角色；\n2. **与周围公式/方法的关联**：阐明它与上下文变量、公式或模块如何衔接；\n3. **一句话核心直觉**：提炼直白易记的关键直觉。\n\n${contextText}`
+        : `Using the clicked paragraph context below, explain "${termDisplay}" concisely in 3 parts:\n1. **Exact role in this paragraph**\n2. **Connection to surrounding formulas / methods**\n3. **One intuitive takeaway**\n\n${contextText}`
+      : isZh
+        ? `请基于以下论文摘录，用简体中文给出清晰、准确且结构化的学术精读解释：\n\n${contextText}`
+        : `Based on the paper excerpts below, provide a clear, accurate, structured academic explanation:\n\n${contextText}`;
 
   return { system, user, contextText };
 }
