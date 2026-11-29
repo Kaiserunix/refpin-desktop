@@ -564,7 +564,10 @@ export function TabBar({
                   type="button"
                   data-canvas-scope={scope}
                   aria-pressed={active}
-                  onClick={() => setCanvasScope(scope)}
+                  onClick={(e) => {
+                    setCanvasScope(scope);
+                    if (e.detail > 0) e.currentTarget.blur();
+                  }}
                   className={clsx(
                     'relative whitespace-nowrap px-0.5 py-1.5 text-[12px] transition-colors',
                     active
@@ -701,7 +704,10 @@ export function TabBar({
                     data-workspace-stage={stage}
                     aria-pressed={active}
                     title={stageMeta[stage].hint}
-                    onClick={() => handleStageSelect(stage)}
+                    onClick={(e) => {
+                      handleStageSelect(stage);
+                      if (e.detail > 0) e.currentTarget.blur();
+                    }}
                     className={clsx(
                       'relative whitespace-nowrap px-0.5 py-1.5 text-[12px] transition-colors',
                       active
@@ -726,7 +732,10 @@ export function TabBar({
               data-term-sheet-toggle="true"
               aria-pressed={termSheetOpen}
               title={t('stage.termsHint')}
-              onClick={toggleTermSheet}
+              onClick={(e) => {
+                toggleTermSheet();
+                if (e.detail > 0) e.currentTarget.blur();
+              }}
               className={clsx(
                 'relative inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-[12px] transition-colors hover:bg-[var(--hover-wash)]',
                 termSheetOpen

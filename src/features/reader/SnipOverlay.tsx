@@ -169,7 +169,7 @@ export function SnipOverlay({
     >
       <div
         data-snip-hud
-        className="pointer-events-auto absolute left-1/2 top-3 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-paper-goldborder bg-paper-card/95 px-3 py-1.5 text-xs text-paper-ink shadow-float backdrop-blur"
+        className="pointer-events-auto absolute left-1/2 top-3 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-paper-goldborder bg-paper-card/95 px-3 py-1.5 text-xs text-paper-ink shadow-float backdrop-blur"
       >
         <Crop className="h-3.5 w-3.5 text-paper-gold" />
         <span>{t('snip.banner')}</span>
@@ -181,7 +181,7 @@ export function SnipOverlay({
             onCancel();
           }}
           aria-label={t('snip.cancel')}
-          className="inline-flex items-center gap-1 rounded-full border border-paper-border px-2 py-0.5 text-[11px] text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+          className="inline-flex items-center gap-1 rounded-md border border-paper-border px-2 py-0.5 text-[11px] text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
         >
           <X className="h-3 w-3" />
           {t('common.cancel')}

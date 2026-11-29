@@ -41,6 +41,7 @@ export interface PdfViewportHandle {
   getScrollTop: () => number;
   getFitWidthScale: () => number | undefined;
   getContainerElement?: () => HTMLDivElement | null;
+  captureScrollAnchor?: () => void;
 }
 
 export interface PdfViewportProps {
@@ -121,6 +122,16 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
   const lastPageRef = useRef(0);
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
+  const prevScaleRef = useRef(scale);
+  const lastScrollTopRef = useRef(initialScrollTop);
+  const onScrollTopChangeRef = useRef(onScrollTopChange);
+  onScrollTopChangeRef.current = onScrollTopChange;
+  const zoomAnchorRef = useRef<{
+    page: number;
+    relInPage: number;
+    prevScrollTop: number;
+    syncedScrollTop: number;
+  } | null>(null);
 
   const pageHighlights = useMemo(() => {
     const byPage: Record<number, Highlight[]> = {};
@@ -169,6 +180,8 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     let cancelled = false;
     didInitialScroll.current = false;
     lastPageRef.current = 0;
+    zoomAnchorRef.current = null;
+    prevScaleRef.current = scaleRef.current;
     setDims(null);
 
     void (async () => {
@@ -191,6 +204,69 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     };
   }, [pdfDoc]);
 
+  const deriveAnchorFromDims = useCallback(
+    (scrollTop: number, activeScale: number) => {
+      if (scrollTop <= 1 || !dims?.length) {
+        return { page: 1, relInPage: 0, prevScrollTop: 0, syncedScrollTop: scrollTop };
+      }
+      const anchorY = scrollTop + 96;
+      let cursor = 28; // py-7
+      let page = 1;
+      let relInPage = 0;
+      for (let i = 0; i < dims.length; i += 1) {
+        const h = dims[i].height * activeScale;
+        if (cursor <= anchorY) {
+          page = i + 1;
+          relInPage = h > 0 ? Math.max(0, Math.min(1, (anchorY - cursor) / h)) : 0;
+        } else {
+          break;
+        }
+        cursor += h + 24; // gap-6
+      }
+      return { page, relInPage, prevScrollTop: scrollTop, syncedScrollTop: scrollTop };
+    },
+    [dims],
+  );
+
+  const captureScrollAnchor = useCallback(() => {
+    const container = scrollRef.current;
+    if (!container || !dims?.length || !didInitialScroll.current) return;
+    const curTop = container.scrollTop;
+    // Reuse existing anchor across consecutive zoom steps without manual scrolling to prevent rounding drift
+    if (zoomAnchorRef.current && Math.abs(curTop - zoomAnchorRef.current.syncedScrollTop) <= 2) {
+      return;
+    }
+    if (curTop <= 1) {
+      zoomAnchorRef.current = { page: 1, relInPage: 0, prevScrollTop: 0, syncedScrollTop: curTop };
+      return;
+    }
+    const pages = container.querySelector('[data-page-list]')?.children;
+    if (pages?.length) {
+      const cRect = container.getBoundingClientRect();
+      const anchorY = cRect.top + 96;
+      let low = 0;
+      let high = pages.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (pages[mid].getBoundingClientRect().top <= anchorY) low = mid + 1;
+        else high = mid;
+      }
+      const page = Math.max(1, low);
+      const pageEl = pages[page - 1] as HTMLElement | undefined;
+      if (pageEl && pageEl.offsetHeight > 0) {
+        const pRect = pageEl.getBoundingClientRect();
+        const pageTop = pRect.top - cRect.top + curTop;
+        const relInPage = Math.max(
+          0,
+          Math.min(1, (curTop + 96 - pageTop) / pageEl.offsetHeight),
+        );
+        zoomAnchorRef.current = { page, relInPage, prevScrollTop: curTop, syncedScrollTop: curTop };
+        return;
+      }
+    }
+    zoomAnchorRef.current = deriveAnchorFromDims(curTop, scaleRef.current);
+  }, [dims, deriveAnchorFromDims]);
+
   // Windows desktop Ctrl + Wheel smooth zoom
   useEffect(() => {
     const el = scrollRef.current;
@@ -198,12 +274,13 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
+      captureScrollAnchor();
       const step = event.deltaY < 0 ? 0.1 : -0.1;
       onScaleChange(clampScale(scaleRef.current + step));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [onScaleChange]);
+  }, [onScaleChange, captureScrollAnchor]);
 
   useEffect(() => {
     const root = scrollRef.current;
@@ -246,6 +323,8 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
         top = pageOffset + rectOrScrollTop.y * pageEl.offsetHeight - 96;
       }
       top = Math.max(0, Math.min(top, container.scrollHeight - container.clientHeight));
+      lastScrollTopRef.current = top;
+      zoomAnchorRef.current = null;
       container.scrollTo({ top, behavior: 'smooth' });
 
       if (flashHighlight) {
@@ -271,6 +350,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
       scrollToPosition,
       getScrollTop: () => scrollRef.current?.scrollTop ?? 0,
       getContainerElement: () => scrollRef.current,
+      captureScrollAnchor,
       getFitWidthScale: () => {
         const w = scrollRef.current?.clientWidth ?? 0;
         if (!dims?.length || w <= 0) return undefined;
@@ -278,7 +358,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
         return clampScale(Math.floor(((w - 56) / widest) * 100) / 100);
       },
     }),
-    [scrollToPosition, dims],
+    [scrollToPosition, dims, captureScrollAnchor],
   );
 
   const detectCurrentPage = useCallback(() => {
@@ -305,6 +385,8 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     const root = scrollRef.current;
     if (!root || !dims?.length || didInitialScroll.current) return;
     didInitialScroll.current = true;
+    prevScaleRef.current = scaleRef.current;
+    zoomAnchorRef.current = null;
     if (initialScrollTop > 0) {
       root.scrollTop = initialScrollTop;
     } else if (initialPage > 1) {
@@ -313,19 +395,75 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
         root.scrollTop += pageEl.getBoundingClientRect().top - root.getBoundingClientRect().top - 16;
       }
     }
+    lastScrollTopRef.current = root.scrollTop;
     detectCurrentPage();
   }, [dims, initialPage, initialScrollTop, detectCurrentPage]);
+
+  // Preserve reading page & intra-page scroll anchor across zoom changes before paint, then re-sync TopBar page
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    const prevScale = prevScaleRef.current;
+    if (!root || !dims?.length || !didInitialScroll.current) {
+      prevScaleRef.current = scale;
+      return;
+    }
+    if (Math.abs(scale - prevScale) < 1e-6) return;
+    prevScaleRef.current = scale;
+
+    const anchor = zoomAnchorRef.current ?? deriveAnchorFromDims(lastScrollTopRef.current, prevScale);
+    if (anchor.prevScrollTop <= 1) {
+      root.scrollTop = 0;
+      lastScrollTopRef.current = 0;
+      zoomAnchorRef.current = { page: 1, relInPage: 0, prevScrollTop: 0, syncedScrollTop: 0 };
+      onScrollTopChangeRef.current(0);
+      detectCurrentPage();
+      return;
+    }
+
+    const ratio = prevScale > 0 ? scale / prevScale : 1;
+    let nextTop = Math.max(0, Math.round(anchor.prevScrollTop * ratio));
+    const pageEl = root.querySelector<HTMLElement>(`[data-page="${anchor.page}"]`);
+    if (pageEl && pageEl.offsetHeight > 0) {
+      const cRect = root.getBoundingClientRect();
+      const pRect = pageEl.getBoundingClientRect();
+      const pageTop = pRect.top - cRect.top + root.scrollTop;
+      nextTop = Math.round(pageTop + anchor.relInPage * pageEl.offsetHeight - 96);
+    }
+
+    const hasLayoutScroll = root.scrollHeight > 0 && root.scrollHeight >= root.clientHeight;
+    const clampedTop = hasLayoutScroll
+      ? Math.max(0, Math.min(root.scrollHeight - root.clientHeight, nextTop))
+      : Math.max(0, nextTop);
+
+    root.scrollTop = clampedTop;
+    lastScrollTopRef.current = clampedTop;
+    zoomAnchorRef.current = {
+      page: anchor.page,
+      relInPage: anchor.relInPage,
+      prevScrollTop: clampedTop,
+      syncedScrollTop: clampedTop,
+    };
+    onScrollTopChangeRef.current(clampedTop);
+    detectCurrentPage();
+  }, [scale, dims, deriveAnchorFromDims, detectCurrentPage]);
 
   // High-FPS rAF-batched scroll reporting (zero React state set on every scroll pixel)
   const rafRef = useRef<number | null>(null);
   const handleScroll = () => {
+    if (didInitialScroll.current && scrollRef.current) {
+      const curTop = scrollRef.current.scrollTop;
+      lastScrollTopRef.current = curTop;
+      if (zoomAnchorRef.current && Math.abs(curTop - zoomAnchorRef.current.syncedScrollTop) > 2) {
+        zoomAnchorRef.current = null;
+      }
+    }
     if (rafRef.current !== null) return;
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = null;
-      if (didInitialScroll.current && scrollRef.current) {
-        onScrollTopChange(scrollRef.current.scrollTop);
-      }
       detectCurrentPage();
+      if (didInitialScroll.current && scrollRef.current) {
+        onScrollTopChangeRef.current(scrollRef.current.scrollTop);
+      }
     });
   };
 

@@ -203,7 +203,10 @@ export function TopBar({
             type="button"
             data-paper-index-toggle="true"
             aria-pressed={drawerOpen}
-            onClick={() => setDrawerOpen(!drawerOpen)}
+            onClick={(e) => {
+              setDrawerOpen(!drawerOpen);
+              if (e.detail > 0) e.currentTarget.blur();
+            }}
             title={t('reader.toggleAssets')}
             className={clsx(
               whisperModeBtn,
@@ -297,7 +300,10 @@ export function TopBar({
             >
               <button
                 type="button"
-                onClick={() => onZoom(scale - 0.15)}
+                onClick={(e) => {
+                  onZoom(scale - 0.15);
+                  if (e.detail > 0) e.currentTarget.blur();
+                }}
                 aria-label={t('reader.zoomOut')}
                 title={t('reader.zoomOut')}
                 className="whitespace-nowrap rounded px-1 py-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
@@ -306,7 +312,10 @@ export function TopBar({
               </button>
               <button
                 type="button"
-                onClick={onFitWidth}
+                onClick={(e) => {
+                  onFitWidth();
+                  if (e.detail > 0) e.currentTarget.blur();
+                }}
                 title={t('reader.fitWidth')}
                 className="whitespace-nowrap rounded px-1 py-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
               >
@@ -314,7 +323,10 @@ export function TopBar({
               </button>
               <button
                 type="button"
-                onClick={() => onZoom(scale + 0.15)}
+                onClick={(e) => {
+                  onZoom(scale + 0.15);
+                  if (e.detail > 0) e.currentTarget.blur();
+                }}
                 aria-label={t('reader.zoomIn')}
                 title={t('reader.zoomIn')}
                 className="whitespace-nowrap rounded px-1 py-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
@@ -328,7 +340,10 @@ export function TopBar({
             <button
               type="button"
               data-jump-back-btn="true"
-              onClick={onJumpBack}
+              onClick={(e) => {
+                onJumpBack();
+                if (e.detail > 0) e.currentTarget.blur();
+              }}
               title={t('stage.jumpBackHint')}
               className="inline-flex shrink-0 items-center whitespace-nowrap text-[11px] font-medium text-paper-goldtext transition-colors hover:underline"
             >
@@ -378,7 +393,10 @@ export function TopBar({
             type="button"
             data-ruby-mode={rubyTermMode}
             aria-pressed={rubyActive}
-            onClick={() => setRubyTermMode(NEXT_RUBY_MODE[rubyTermMode])}
+            onClick={(e) => {
+              setRubyTermMode(NEXT_RUBY_MODE[rubyTermMode]);
+              if (e.detail > 0) e.currentTarget.blur();
+            }}
             title={`${t('topbar.rubyToggle')} (${rubyModeLabel})`}
             aria-label={t('topbar.rubyToggle')}
             className={clsx(
@@ -410,7 +428,10 @@ export function TopBar({
               type="button"
               data-snip-toggle="true"
               aria-pressed={snipMode}
-              onClick={toggleSnipMode}
+              onClick={(e) => {
+                toggleSnipMode();
+                if (e.detail > 0) e.currentTarget.blur();
+              }}
               title={t('snip.shortcut')}
               aria-label={t('snip.tool')}
               className={clsx(

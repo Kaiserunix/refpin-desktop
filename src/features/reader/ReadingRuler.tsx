@@ -133,7 +133,7 @@ export function ReadingRuler({ enabled, containerRef }: ReadingRulerProps) {
         className="reading-ruler-scrim absolute inset-x-0 bottom-0"
         style={{ top: BAND_HEIGHT }}
       />
-      <div className="absolute bottom-3 left-3 rounded-full border border-paper-border/80 bg-paper-card/85 px-2.5 py-1 text-[11px] text-paper-muted shadow-sm backdrop-blur-sm">
+      <div className="absolute bottom-3 left-3 rounded-md border border-paper-border/80 bg-paper-card/85 px-2.5 py-1 text-[11px] text-paper-muted shadow-sm backdrop-blur-sm">
         {t('ruler.hint')}
       </div>
     </div>

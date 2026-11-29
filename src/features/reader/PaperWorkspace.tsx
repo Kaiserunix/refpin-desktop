@@ -13,7 +13,7 @@ import type {
   WorkspaceStage,
 } from '../../domain/desktop';
 import { recropPageRegion } from '../../engine/assetExtractor';
-import { currentPageAssets } from '../../engine/backlinks';
+import { currentPageAssets, glossaryPinId } from '../../engine/backlinks';
 import { getCachedPageLines, searchPageLines } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
@@ -29,7 +29,7 @@ import { desktopAdapter } from '../../platform/desktopAdapter';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
-import { useTabsStore } from '../../state/tabsStore';
+import { clampScale, useTabsStore } from '../../state/tabsStore';
 import { useTranslationStore } from '../../state/translationStore';
 import type {
   GlossaryEntry,
@@ -399,8 +399,11 @@ export function PaperWorkspace({
   const workspaceRef = useRef<HTMLDivElement>(null);
   const paperPaneRef = useRef<HTMLElement>(null);
   const termAsideRef = useRef<HTMLElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number>();
   const scrollSyncTimerRef = useRef<number>();
+  const bilingualScrollRafRef = useRef<number | null>(null);
+  const zoomAnchorRafRef = useRef<number | null>(null);
   const latestScrollTopRef = useRef(tab.scrollTop);
   const hadPdfDocRef = useRef(Boolean(tab.pdfDoc));
   const pointerOverPdfViewerRef = useRef(false);
@@ -469,6 +472,8 @@ export function PaperWorkspace({
   const searchOpenRef = useRef(searchOpen);
   searchOpenRef.current = searchOpen;
   const prevWorkspaceStageRef = useRef<WorkspaceStage>(workspaceStage);
+  const prevTermSheetOpenRef = useRef<boolean>(termSheetOpen);
+  const prevTranslateModeRef = useRef<TranslateViewMode>(translateMode);
   const hasSettledDocStageRef = useRef(false);
   const prevNonSplitModeRef = useRef<Exclude<TranslateViewMode, 'split'>>(
     translateMode === 'split'
@@ -558,129 +563,232 @@ export function PaperWorkspace({
     };
   }, [tab.isOpening, tab.pdfDoc, translateMode]);
 
-  // Auto-fit PDF width ONLY on an explicit same-tab pure -> split transition after initial tab mount settles,
-  // preserving the reader's vertical scroll anchor and never clobbering zoom on tab switches.
-  useEffect(() => {
-    if (tab.isOpening || !tab.pdfDoc) {
-      hasSettledDocStageRef.current = false;
-      prevWorkspaceStageRef.current = workspaceStage;
-      return;
-    }
-    if (!hasSettledDocStageRef.current) {
-      hasSettledDocStageRef.current = true;
-      prevWorkspaceStageRef.current = workspaceStage;
-      return;
-    }
-    const prevStage = prevWorkspaceStageRef.current;
-    prevWorkspaceStageRef.current = workspaceStage;
-    if (prevStage !== 'pure' || workspaceStage !== 'split') return;
-    if (translateMode === 'reader') return;
+  // Debounced SQLite reading-progress persistence (zero impact on scroll FPS)
+  const schedulePersistProgress = useCallback(() => {
+    if (evalTarget) return;
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      const current = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
+      if (!current?.paperHash || !current.pdfDoc) return;
+      void desktopAdapter.upsertPaper({
+        paperHash: current.paperHash,
+        filePath: current.filePath,
+        fileName: current.fileName,
+        sampleId: current.sampleId,
+        numPages: current.numPages,
+        lastPage: current.currentPage,
+        lastScrollTop: latestScrollTopRef.current,
+        scale: current.scale,
+        lastOpenedAt: Date.now(),
+        pinCount: current.pinnedItems.length,
+      });
+    }, 800);
+  }, [tab.id, evalTarget]);
 
-    let cancelled = false;
-    let rafId = 0;
-    let anchorRafId = 0;
-    let timerId = 0;
-    let pendingAnchor: {
-      page: number;
-      prevScrollTop: number;
-      prevScale: number;
-      relInPage: number | null;
-    } | null = null;
-
-    const applyFitIfOverflowing = () => {
-      if (cancelled) return;
-      if (useLayoutStore.getState().workspaceStage !== 'split') return;
-      if (usePreferencesStore.getState().translateViewMode === 'reader') return;
-      const currentTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
+  // Unified scroll-anchored PDF zoom for TopBar +/-/Fit, Ctrl+Wheel, Ctrl+=/−/0, and narrow-pane auto-fit
+  const applyAnchoredScale = useCallback(
+    (nextScale: number, options?: { persist?: boolean }) => {
+      const tabsStore = useTabsStore.getState();
+      const currentTab = tabsStore.tabs.find((item) => item.id === tab.id);
       if (!currentTab) return;
-      const fit = viewerRef.current?.getFitWidthScale();
-      if (typeof fit !== 'number' || !Number.isFinite(fit)) return;
-      if (fit < currentTab.scale - 0.01) {
-        const scrollEl = viewerRef.current?.getContainerElement?.() ?? null;
-        if (!pendingAnchor) {
-          const anchorPage = currentTab.currentPage;
-          const prevScrollTop = scrollEl
-            ? scrollEl.scrollTop
-            : (viewerRef.current?.getScrollTop() ?? latestScrollTopRef.current);
-          let relInPage: number | null = null;
-          if (scrollEl && prevScrollTop > 1) {
-            const pageEl = scrollEl.querySelector<HTMLElement>(`[data-page="${anchorPage}"]`);
-            if (pageEl && pageEl.offsetHeight > 0) {
-              const cRect = scrollEl.getBoundingClientRect();
-              const pRect = pageEl.getBoundingClientRect();
-              const pageTop = pRect.top - cRect.top + scrollEl.scrollTop;
-              relInPage = (scrollEl.scrollTop - pageTop) / pageEl.offsetHeight;
-            }
-          }
-          pendingAnchor = {
-            page: anchorPage,
-            prevScrollTop,
-            prevScale: currentTab.scale,
-            relInPage,
-          };
+      const clamped = clampScale(nextScale);
+      if (Math.abs(clamped - currentTab.scale) < 0.001) return;
+
+      const viewer = viewerRef.current;
+      const scrollEl = viewer?.getContainerElement?.() ?? null;
+      const prevScrollTop = scrollEl
+        ? scrollEl.scrollTop
+        : (viewer?.getScrollTop() ?? latestScrollTopRef.current);
+      const anchorPage = currentTab.currentPage;
+      const prevScale = currentTab.scale;
+      const ratio = prevScale > 0 ? clamped / prevScale : 1;
+      const scaledScrollTop =
+        prevScrollTop <= 1 ? 0 : Math.max(0, Math.round(prevScrollTop * ratio));
+
+      const hasNativeViewportAnchor = typeof viewer?.captureScrollAnchor === 'function';
+      if (hasNativeViewportAnchor) {
+        viewer.captureScrollAnchor?.();
+      }
+
+      let relInPage: number | null = null;
+      if (!hasNativeViewportAnchor && scrollEl && prevScrollTop > 1) {
+        const pageEl = scrollEl.querySelector<HTMLElement>(`[data-page="${anchorPage}"]`);
+        if (pageEl && pageEl.offsetHeight > 0) {
+          const cRect = scrollEl.getBoundingClientRect();
+          const pRect = pageEl.getBoundingClientRect();
+          const pageTop = pRect.top - cRect.top + scrollEl.scrollTop;
+          relInPage = (scrollEl.scrollTop + 96 - pageTop) / pageEl.offsetHeight;
         }
+      }
 
-        const anchor = pendingAnchor;
-        const ratio = anchor.prevScale > 0 ? fit / anchor.prevScale : 1;
-        const scaledScrollTop =
-          anchor.prevScrollTop <= 1 ? 0 : Math.max(0, Math.round(anchor.prevScrollTop * ratio));
+      window.clearTimeout(scrollSyncTimerRef.current);
+      latestScrollTopRef.current = scaledScrollTop;
+      tabsStore.setTabViewport(tab.id, {
+        scale: clamped,
+        scrollTop: scaledScrollTop,
+      });
+      if (options?.persist !== false) {
+        schedulePersistProgress();
+      }
 
-        useTabsStore.getState().setTabViewport(tab.id, {
-          scale: fit,
-          scrollTop: scaledScrollTop,
-        });
-
-        window.cancelAnimationFrame(anchorRafId);
-        anchorRafId = window.requestAnimationFrame(() => {
-          if (cancelled) return;
-          const captured = pendingAnchor;
-          pendingAnchor = null;
-          if (!captured) return;
-
+      if (!hasNativeViewportAnchor) {
+        if (zoomAnchorRafRef.current !== null) {
+          window.cancelAnimationFrame(zoomAnchorRafRef.current);
+        }
+        zoomAnchorRafRef.current = window.requestAnimationFrame(() => {
+          zoomAnchorRafRef.current = null;
           const el = viewerRef.current?.getContainerElement?.() ?? null;
           if (el) {
-            if (captured.prevScrollTop <= 1) {
+            if (prevScrollTop <= 1) {
               el.scrollTop = 0;
               latestScrollTopRef.current = 0;
               return;
             }
-            const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+            const maxScroll =
+              el.scrollHeight > el.clientHeight
+                ? el.scrollHeight - el.clientHeight
+                : Number.POSITIVE_INFINITY;
             let nextTop = scaledScrollTop;
-            const pageEl = el.querySelector<HTMLElement>(`[data-page="${captured.page}"]`);
-            if (pageEl && pageEl.offsetHeight > 0 && captured.relInPage !== null) {
+            const pageEl = el.querySelector<HTMLElement>(`[data-page="${anchorPage}"]`);
+            if (pageEl && pageEl.offsetHeight > 0 && relInPage !== null) {
               const cRect = el.getBoundingClientRect();
               const pRect = pageEl.getBoundingClientRect();
               const pageTop = pRect.top - cRect.top + el.scrollTop;
-              nextTop = Math.round(pageTop + captured.relInPage * pageEl.offsetHeight);
+              nextTop = Math.round(pageTop + relInPage * pageEl.offsetHeight - 96);
             }
             const clampedTop = Math.max(0, Math.min(maxScroll, nextTop));
             el.scrollTop = clampedTop;
             latestScrollTopRef.current = clampedTop;
             useTabsStore.getState().setTabViewport(tab.id, {
-              currentPage: captured.page,
+              currentPage: anchorPage,
               scrollTop: clampedTop,
             });
-          } else if (captured.prevScrollTop > 1) {
+          } else if (prevScrollTop > 1) {
             latestScrollTopRef.current = scaledScrollTop;
-            viewerRef.current?.scrollToPosition(captured.page, scaledScrollTop);
+            viewerRef.current?.scrollToPosition(anchorPage, scaledScrollTop);
           }
         });
+      }
+    },
+    [tab.id, schedulePersistProgress],
+  );
+
+  // Zero-state rAF-throttled intra-page scroll sync event for BilingualSidePane (AGENTS.md Rule #1)
+  const scheduleBilingualScrollSync = useCallback(() => {
+    if (bilingualScrollRafRef.current !== null) return;
+    bilingualScrollRafRef.current = window.requestAnimationFrame(() => {
+      bilingualScrollRafRef.current = null;
+      const currentTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
+      if (!currentTab) return;
+      const scrollEl =
+        viewerRef.current?.getContainerElement?.() ??
+        mainRef.current?.querySelector<HTMLElement>('[data-pdf-viewer]') ??
+        null;
+      if (!scrollEl) return;
+      const page = currentTab.currentPage;
+      const pageEl = scrollEl.querySelector<HTMLElement>(`[data-page="${page}"]`);
+      if (!pageEl) return;
+      const cRect = scrollEl.getBoundingClientRect();
+      const pRect = pageEl.getBoundingClientRect();
+      const pageHeight = pRect.height || pageEl.offsetHeight;
+      if (pageHeight <= 0) return;
+      const denom = Math.max(1, pageHeight - 56);
+      const rawOffset = cRect.top + 16 - pRect.top;
+      let ratio = Math.max(0, Math.min(1, rawOffset / denom));
+      if (
+        page === currentTab.numPages &&
+        scrollEl.scrollHeight > scrollEl.clientHeight &&
+        scrollEl.scrollTop >= scrollEl.scrollHeight - scrollEl.clientHeight - 2 &&
+        rawOffset > 0
+      ) {
+        ratio = 1;
+      }
+      window.dispatchEvent(
+        new CustomEvent('refpin:pdf-page-scroll', {
+          detail: { tabId: tab.id, page, ratio },
+        }),
+      );
+    });
+  }, [tab.id]);
+
+  // Auto-fit PDF width ONLY on explicit same-tab narrowing transitions (pure -> split, opening Terms
+  // in split/bilingual, or entering Bilingual split mode), preserving the vertical scroll anchor and
+  // never clobbering zoom on tab mount or tab switches.
+  useEffect(() => {
+    if (tab.isOpening || !tab.pdfDoc) {
+      hasSettledDocStageRef.current = false;
+      prevWorkspaceStageRef.current = workspaceStage;
+      prevTermSheetOpenRef.current = termSheetOpen;
+      prevTranslateModeRef.current = translateMode;
+      return;
+    }
+    if (!hasSettledDocStageRef.current) {
+      hasSettledDocStageRef.current = true;
+      prevWorkspaceStageRef.current = workspaceStage;
+      prevTermSheetOpenRef.current = termSheetOpen;
+      prevTranslateModeRef.current = translateMode;
+      return;
+    }
+    const prevStage = prevWorkspaceStageRef.current;
+    const prevTermOpen = prevTermSheetOpenRef.current;
+    const prevTransMode = prevTranslateModeRef.current;
+    prevWorkspaceStageRef.current = workspaceStage;
+    prevTermSheetOpenRef.current = termSheetOpen;
+    prevTranslateModeRef.current = translateMode;
+
+    const enteredSplitStage = prevStage === 'pure' && workspaceStage === 'split';
+    const openedTermsInNarrow =
+      !prevTermOpen && termSheetOpen && (workspaceStage === 'split' || translateMode === 'split');
+    const enteredBilingualSplit = prevTransMode !== 'split' && translateMode === 'split';
+
+    if (!enteredSplitStage && !openedTermsInNarrow && !enteredBilingualSplit) return;
+    if (translateMode === 'reader' || workspaceStage === 'full') return;
+
+    let cancelled = false;
+    let rafId = 0;
+    let timerId = 0;
+
+    const applyFitIfOverflowing = () => {
+      if (cancelled) return;
+      const curStage = useLayoutStore.getState().workspaceStage;
+      const curTransMode = usePreferencesStore.getState().translateViewMode;
+      if (curStage === 'full' || curTransMode === 'reader') return;
+      if (curStage !== 'split' && curTransMode !== 'split') return;
+      const currentTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
+      if (!currentTab) return;
+      const fit = viewerRef.current?.getFitWidthScale();
+      if (typeof fit !== 'number' || !Number.isFinite(fit)) return;
+      if (fit < currentTab.scale - 0.01) {
+        applyAnchoredScale(fit, { persist: false });
       }
     };
 
     const paperEl = paperPaneRef.current;
+    const termEl = termAsideRef.current;
     const onTransitionEnd = (event: TransitionEvent) => {
-      if (event.target === paperEl && event.propertyName === 'width') {
+      if (
+        (event.target === paperEl || event.target === termEl) &&
+        event.propertyName === 'width'
+      ) {
         applyFitIfOverflowing();
       }
     };
     paperEl?.addEventListener('transitionend', onTransitionEnd);
+    termEl?.addEventListener('transitionend', onTransitionEnd);
 
     rafId = window.requestAnimationFrame(() => {
       if (cancelled) return;
+      if (enteredBilingualSplit) {
+        applyFitIfOverflowing();
+        return;
+      }
       const wsW = workspaceRef.current?.clientWidth ?? 0;
       const paneW = paperEl?.getBoundingClientRect().width ?? 0;
-      if (wsW === 0 || (prevStage === 'pure' && paneW > 0 && paneW < wsW * 0.85)) {
+      if (
+        wsW === 0 ||
+        (enteredSplitStage && paneW > 0 && paneW < wsW * 0.85) ||
+        openedTermsInNarrow
+      ) {
         applyFitIfOverflowing();
       }
     });
@@ -689,11 +797,19 @@ export function PaperWorkspace({
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
-      window.cancelAnimationFrame(anchorRafId);
       window.clearTimeout(timerId);
       paperEl?.removeEventListener('transitionend', onTransitionEnd);
+      termEl?.removeEventListener('transitionend', onTransitionEnd);
     };
-  }, [workspaceStage, tab.id, tab.isOpening, tab.pdfDoc, translateMode]);
+  }, [
+    workspaceStage,
+    termSheetOpen,
+    translateMode,
+    tab.id,
+    tab.isOpening,
+    tab.pdfDoc,
+    applyAnchoredScale,
+  ]);
 
   const isNarrowPaperPane = useCallback(() => {
     const width =
@@ -776,6 +892,9 @@ export function PaperWorkspace({
         restoreNonSplitTranslateMode();
       }
       const layout = useLayoutStore.getState();
+      if (nextStage === 'full' && layout.snipMode) {
+        layout.setSnipMode(false);
+      }
       if (nextStage !== 'full' && layout.canvasScope === 'cross') {
         layout.setCanvasScope('paper');
         layout.setReturnToCompare(false);
@@ -799,6 +918,10 @@ export function PaperWorkspace({
         prevNonSplitModeRef.current = nextMode;
       }
       prefs.setTranslateViewMode(nextMode);
+      if (nextMode === 'reader') {
+        const layout = useLayoutStore.getState();
+        if (layout.snipMode) layout.setSnipMode(false);
+      }
       if (nextMode === 'split') {
         const layout = useLayoutStore.getState();
         if (layout.workspaceStage === 'split' || layout.workspaceStage === 'full') {
@@ -922,12 +1045,18 @@ export function PaperWorkspace({
     [tab.id, handleTermClick],
   );
 
-  // Exit transient snip mode when switching away from this workspace
+  // Exit transient snip mode when switching away from this workspace or entering full/reader views
   useEffect(() => {
     return () => {
       useLayoutStore.getState().setSnipMode(false);
     };
   }, []);
+
+  useEffect(() => {
+    if ((workspaceStage === 'full' || translateMode === 'reader') && snipMode) {
+      useLayoutStore.getState().setSnipMode(false);
+    }
+  }, [workspaceStage, translateMode, snipMode]);
 
   // DEV-only interactive CDP eval API (`window.__REFPIN_EVAL_API__`)
   useEffect(() => {
@@ -1206,33 +1335,17 @@ export function PaperWorkspace({
     inspectTermByQuery,
   ]);
 
-  // Debounced SQLite reading-progress persistence (zero impact on scroll FPS)
-  const schedulePersistProgress = useCallback(() => {
-    if (evalTarget) return;
-    window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => {
-      const current = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
-      if (!current?.paperHash || !current.pdfDoc) return;
-      void desktopAdapter.upsertPaper({
-        paperHash: current.paperHash,
-        filePath: current.filePath,
-        fileName: current.fileName,
-        sampleId: current.sampleId,
-        numPages: current.numPages,
-        lastPage: current.currentPage,
-        lastScrollTop: latestScrollTopRef.current,
-        scale: current.scale,
-        lastOpenedAt: Date.now(),
-        pinCount: current.pinnedItems.length,
-      });
-    }, 800);
-  }, [tab.id, evalTarget]);
-
   // Flush latest scrollTop to tabsStore on unmount so tab switches always restore exact page & scroll position
   useEffect(
     () => () => {
       window.clearTimeout(saveTimerRef.current);
       window.clearTimeout(scrollSyncTimerRef.current);
+      if (bilingualScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(bilingualScrollRafRef.current);
+      }
+      if (zoomAnchorRafRef.current !== null) {
+        window.cancelAnimationFrame(zoomAnchorRafRef.current);
+      }
       const tabsStore = useTabsStore.getState();
       const current = tabsStore.tabs.find((item) => item.id === tab.id);
       if (!current?.pdfDoc) return;
@@ -1305,15 +1418,15 @@ export function PaperWorkspace({
 
       if (e.defaultPrevented) return;
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const lower = e.key.toLowerCase();
-        if (lower === 'k') {
+        if (!e.shiftKey && lower === 'k') {
           e.preventDefault();
           const overlay = useOverlayStore.getState();
           overlay.setPaletteOpen(!overlay.paletteOpen);
           return;
         }
-        if (lower === 'f') {
+        if (!e.shiftKey && lower === 'f') {
           e.preventDefault();
           if (useLayoutStore.getState().workspaceStage === 'full') {
             useOverlayStore.getState().setPaletteOpen(true);
@@ -1321,6 +1434,39 @@ export function PaperWorkspace({
             toggleSearchWithExclusion();
           }
           return;
+        }
+        const isZoomIn = e.key === '=' || e.key === '+';
+        const isZoomOut = e.key === '-' || e.key === '_';
+        const isZoomReset = !e.shiftKey && e.key === '0';
+        if (isZoomIn || isZoomOut || isZoomReset) {
+          const overlay = useOverlayStore.getState();
+          const hasOpenModal =
+            overlay.translateSettingsOpen ||
+            overlay.paletteOpen ||
+            overlay.shortcutsOpen ||
+            overlay.backupOpen ||
+            Boolean(overlay.lightboxItem) ||
+            Boolean(overlay.explainRequest) ||
+            Boolean(findOpenDialogElement());
+          if (
+            !hasOpenModal &&
+            useLayoutStore.getState().workspaceStage !== 'full' &&
+            usePreferencesStore.getState().translateViewMode !== 'reader'
+          ) {
+            e.preventDefault();
+            if (isZoomReset) {
+              const fit = viewerRef.current?.getFitWidthScale();
+              if (typeof fit === 'number' && Number.isFinite(fit)) {
+                applyAnchoredScale(fit);
+              }
+            } else {
+              const curTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
+              if (curTab) {
+                applyAnchoredScale(curTab.scale + (isZoomIn ? 0.15 : -0.15));
+              }
+            }
+            return;
+          }
         }
       }
 
@@ -1368,12 +1514,16 @@ export function PaperWorkspace({
 
         // 4. snipMode -> 5. readingRuler -> 6. searchOpen -> 7. drawerOpen -> 8. termSheetOpen
         const layout = useLayoutStore.getState();
-        if (layout.snipMode) {
+        const prefs = usePreferencesStore.getState();
+        if (
+          layout.snipMode &&
+          layout.workspaceStage !== 'full' &&
+          prefs.translateViewMode !== 'reader'
+        ) {
           e.preventDefault();
           layout.setSnipMode(false);
           return;
         }
-        const prefs = usePreferencesStore.getState();
         if (
           prefs.readingRulerEnabled &&
           prefs.translateViewMode !== 'reader' &&
@@ -1508,8 +1658,13 @@ export function PaperWorkspace({
         const prefs = usePreferencesStore.getState();
         prefs.setReadingRulerEnabled(!prefs.readingRulerEnabled);
       } else if (noMod && lower === 's') {
+        const layout = useLayoutStore.getState();
+        const prefs = usePreferencesStore.getState();
+        if (layout.workspaceStage === 'full' || prefs.translateViewMode === 'reader') {
+          return;
+        }
         e.preventDefault();
-        useLayoutStore.getState().toggleSnipMode();
+        layout.toggleSnipMode();
       } else if (noMod && lower === 'g') {
         e.preventDefault();
         const prefs = usePreferencesStore.getState();
@@ -1524,6 +1679,7 @@ export function PaperWorkspace({
     handleChangeWorkspaceStage,
     handleChangeTranslateMode,
     toggleSearchWithExclusion,
+    applyAnchoredScale,
   ]);
 
   const assetsList = useMemo(
@@ -1687,7 +1843,17 @@ export function PaperWorkspace({
 
   const handlePinAsset = useCallback(
     (asset: PaperAsset) => {
-      const added = useTabsStore.getState().pinAsset(tab.id, asset);
+      const tabsStore = useTabsStore.getState();
+      const currentTab = tabsStore.tabs.find((item) => item.id === tab.id);
+      const alreadyPinned = Boolean(
+        currentTab?.pinnedItems.some(
+          (item) => item.id === asset.key || item.assetKey === asset.key,
+        ),
+      );
+      if (currentTab && !alreadyPinned) {
+        tabsStore.pushCanvasUndo(tab.id, t('canvas.undoPin', { title: asset.label }));
+      }
+      const added = tabsStore.pinAsset(tab.id, asset);
       revealCanvasIfPure();
       showToast(
         added
@@ -1695,12 +1861,21 @@ export function PaperWorkspace({
           : { key: 'dock.alreadyPinned' },
       );
     },
-    [tab.id, revealCanvasIfPure, showToast],
+    [tab.id, revealCanvasIfPure, showToast, t],
   );
 
   const handlePinReference = useCallback(
     (ref: ReferenceEntry) => {
-      const added = useTabsStore.getState().pinReference(tab.id, ref);
+      const tabsStore = useTabsStore.getState();
+      const currentTab = tabsStore.tabs.find((item) => item.id === tab.id);
+      const alreadyPinned = Boolean(
+        currentTab?.pinnedItems.some((item) => item.id === ref.key || item.assetKey === ref.key),
+      );
+      if (currentTab && !alreadyPinned) {
+        const title = ref.title || t('reference.number', { index: ref.index });
+        tabsStore.pushCanvasUndo(tab.id, t('canvas.undoPin', { title }));
+      }
+      const added = tabsStore.pinReference(tab.id, ref);
       revealCanvasIfPure();
       showToast(
         added
@@ -1708,12 +1883,21 @@ export function PaperWorkspace({
           : { key: 'dock.alreadyPinnedRef', params: { index: ref.index } },
       );
     },
-    [tab.id, revealCanvasIfPure, showToast],
+    [tab.id, revealCanvasIfPure, showToast, t],
   );
 
   const handlePinGlossary = useCallback(
     (entry: GlossaryEntry) => {
-      const added = useTabsStore.getState().pinGlossary(tab.id, entry);
+      const tabsStore = useTabsStore.getState();
+      const currentTab = tabsStore.tabs.find((item) => item.id === tab.id);
+      const pinId = glossaryPinId(entry.term);
+      const alreadyPinned = Boolean(
+        currentTab?.pinnedItems.some((item) => item.id === pinId || item.assetKey === pinId),
+      );
+      if (currentTab && !alreadyPinned) {
+        tabsStore.pushCanvasUndo(tab.id, t('canvas.undoPin', { title: entry.term }));
+      }
+      const added = tabsStore.pinGlossary(tab.id, entry);
       revealCanvasIfPure();
       showToast(
         added
@@ -1721,7 +1905,7 @@ export function PaperWorkspace({
           : { key: 'dock.alreadyPinnedTerm', params: { term: entry.term } },
       );
     },
-    [tab.id, revealCanvasIfPure, showToast],
+    [tab.id, revealCanvasIfPure, showToast, t],
   );
 
   const handleSnip = useCallback(
@@ -1730,14 +1914,17 @@ export function PaperWorkspace({
       if (!tab.pdfDoc) return;
       try {
         const imageUrl = await recropPageRegion(tab.pdfDoc, pageNumber, rect);
-        useTabsStore.getState().pinSnip(tab.id, { pageNumber, cropRect: rect, imageUrl });
+        const tabsStore = useTabsStore.getState();
+        const title = t('snip.pageTitle', { page: pageNumber });
+        tabsStore.pushCanvasUndo(tab.id, t('canvas.undoPin', { title }));
+        tabsStore.pinSnip(tab.id, { pageNumber, cropRect: rect, imageUrl });
         revealCanvasIfPure();
         showToast({ key: 'snip.pinned' });
       } catch {
         showToast({ key: 'snip.failed' });
       }
     },
-    [tab.id, tab.pdfDoc, revealCanvasIfPure, showToast],
+    [tab.id, tab.pdfDoc, revealCanvasIfPure, showToast, t],
   );
 
   const handlePinSelection = useCallback(
@@ -2200,7 +2387,12 @@ export function PaperWorkspace({
         id: 'toggle-snip',
         label: t('palette.toggleSnip'),
         shortcut: 'S',
-        run: () => useLayoutStore.getState().toggleSnipMode(),
+        run: () => {
+          const layout = useLayoutStore.getState();
+          const prefs = usePreferencesStore.getState();
+          if (layout.workspaceStage === 'full' || prefs.translateViewMode === 'reader') return;
+          layout.toggleSnipMode();
+        },
       },
       {
         id: 'open-translate-settings',
@@ -2329,11 +2521,11 @@ export function PaperWorkspace({
     onRetryBlock: translation.retryBlock,
     onPageChange: handlePageChange,
     onScaleChange: (s: number) => {
-      useTabsStore.getState().setTabViewport(tab.id, { scale: s });
-      schedulePersistProgress();
+      applyAnchoredScale(s);
     },
     onScrollTopChange: (top: number) => {
       latestScrollTopRef.current = top;
+      scheduleBilingualScrollSync();
       window.clearTimeout(scrollSyncTimerRef.current);
       scrollSyncTimerRef.current = window.setTimeout(() => {
         const rounded = Math.max(0, Math.round(latestScrollTopRef.current));
@@ -2468,14 +2660,12 @@ export function PaperWorkspace({
             onJumpBack={() => navigateHistoryPos('back')}
             onJumpPage={(p) => handleJump(p)}
             onZoom={(s) => {
-              useTabsStore.getState().setTabViewport(tab.id, { scale: s });
-              schedulePersistProgress();
+              applyAnchoredScale(s);
             }}
             onFitWidth={() => {
               const fit = viewerRef.current?.getFitWidthScale();
-              if (fit) {
-                useTabsStore.getState().setTabViewport(tab.id, { scale: fit });
-                schedulePersistProgress();
+              if (typeof fit === 'number' && Number.isFinite(fit)) {
+                applyAnchoredScale(fit);
               }
             }}
             onChangeTranslateMode={handleChangeTranslateMode}
@@ -2496,7 +2686,7 @@ export function PaperWorkspace({
               {tab.isImageOnly &&
                 layoutParserConfig.autoSuggestComplexPages &&
                 !complexBannerDismissed && (
-                  <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[color:var(--amber-line)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]">
+                  <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[color:var(--amber-line)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]">
                     <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
                     <span className="whitespace-nowrap text-paper-ink">
                       {t('layout.complexBanner')}
@@ -2505,7 +2695,7 @@ export function PaperWorkspace({
                       type="button"
                       disabled={visualParsingPage}
                       onClick={() => void handleVisualParseCurrentPage()}
-                      className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft disabled:opacity-60"
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--amber-soft)] px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft disabled:opacity-60"
                     >
                       {visualParsingPage && <Loader2 className="h-3 w-3 animate-spin" />}
                       {t('layout.complexAction')}
@@ -2514,7 +2704,7 @@ export function PaperWorkspace({
                       type="button"
                       aria-label={t('common.close')}
                       onClick={() => setComplexBannerDismissed(true)}
-                      className="rounded-full p-0.5 text-paper-muted transition-colors hover:text-paper-ink"
+                      className="rounded-md p-0.5 text-paper-muted transition-colors hover:text-paper-ink"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -2528,6 +2718,7 @@ export function PaperWorkspace({
                 >
                   <Search className="h-3.5 w-3.5 text-paper-muted" />
                   <input
+                    ref={searchInputRef}
                     autoFocus
                     value={searchQuery}
                     onFocus={(e) => e.currentTarget.select()}
@@ -2547,6 +2738,22 @@ export function PaperWorkspace({
                     placeholder={t('reader.searchPlaceholder')}
                     className="w-44 bg-transparent text-paper-ink outline-none"
                   />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      data-paper-search-clear="true"
+                      aria-label={t('common.clear')}
+                      title={t('common.clear')}
+                      onClick={() => {
+                        setSearchQuery('');
+                        setMatchIndex(0);
+                        searchInputRef.current?.focus();
+                      }}
+                      className="rounded p-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                   <span className="font-mono text-[11px] text-paper-muted">
                     {searchMatches.length ? `${matchIndex + 1}/${searchMatches.length}` : '0'}
                   </span>

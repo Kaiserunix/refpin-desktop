@@ -552,6 +552,9 @@ export default function App() {
         prefs.setTranslateViewMode('overlay');
       }
       const layout = useLayoutStore.getState();
+      if (stage === 'full' && layout.snipMode) {
+        layout.setSnipMode(false);
+      }
       if (stage !== 'full' && layout.canvasScope === 'cross') {
         layout.setCanvasScope('paper');
         layout.setReturnToCompare(false);
@@ -636,7 +639,7 @@ export default function App() {
     [activeTab],
   );
 
-  // Global desktop window shortcuts: Ctrl+O open PDF, Ctrl+W close active tab, Ctrl+K command palette, ? shortcuts
+  // Global desktop window shortcuts: Ctrl+O open PDF, Ctrl+W close active tab, Ctrl+K command palette, Ctrl+, settings, ? shortcuts
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -657,6 +660,18 @@ export default function App() {
         if (!event.shiftKey && key === 'k') {
           event.preventDefault();
           handleOpenCommandPalette();
+          return;
+        }
+        if (!event.shiftKey && event.key === ',') {
+          event.preventDefault();
+          const overlay = useOverlayStore.getState();
+          if (overlay.paletteOpen) overlay.setPaletteOpen(false);
+          if (overlay.shortcutsOpen) overlay.setShortcutsOpen(false);
+          if (overlay.backupOpen) overlay.setBackupOpen(false);
+          if (overlay.lightboxItem) overlay.setLightboxItem(null);
+          if (overlay.explainRequest) overlay.setExplainRequest(null);
+          setSettingsInitialTab('translation');
+          overlay.setTranslateSettingsOpen(true);
           return;
         }
         if (event.key === 'Tab') {
