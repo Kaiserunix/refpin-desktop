@@ -21,6 +21,8 @@ import {
   translateBatchViaLlm,
   translateDeterministicEval,
 } from '../desktopTranslator';
+import { auditTranslationCleanliness } from '../translationQuality';
+import * as showcaseTranslations from '../showcaseTranslations';
 import { DEFAULT_TRANSLATE_PROFILE, type TranslateProfile } from '../../domain/desktop';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 import { useTranslationStore } from '../../state/translationStore';
@@ -92,14 +94,21 @@ describe('desktopTranslator utilities', () => {
     expect(withStandaloneIn).toContain('IN: Instance Normalization');
   });
 
-  it('bakes PROMPT_VER=v2 into providerCacheKey and distinguishes deterministic_eval stressFactor', () => {
-    expect(PROMPT_VER).toBe('v2');
+  it('bakes PROMPT_VER=v3 into providerCacheKey, distinguishes deterministic_eval stressFactor, and keeps rubyTermMode out of cache key', () => {
+    expect(PROMPT_VER).toBe('v3');
     expect(
       providerCacheKey({
         ...DEFAULT_TRANSLATE_PROFILE,
         apiBaseUrl: 'https://api.deepseek.com/v1///',
       }),
-    ).toBe('https://api.deepseek.com/v1#v2');
+    ).toBe('https://api.deepseek.com/v1#v3');
+
+    // Toggling rubyTermMode must NOT change providerCacheKey (0 cache invalidations!)
+    const smartKey = providerCacheKey({ ...DEFAULT_TRANSLATE_PROFILE, rubyTermMode: 'smart' });
+    const allKey = providerCacheKey({ ...DEFAULT_TRANSLATE_PROFILE, rubyTermMode: 'all' });
+    const offKey = providerCacheKey({ ...DEFAULT_TRANSLATE_PROFILE, rubyTermMode: 'off' });
+    expect(smartKey).toBe(allKey);
+    expect(allKey).toBe(offKey);
 
     const eval108 = providerCacheKey({
       ...DEFAULT_TRANSLATE_PROFILE,
@@ -111,8 +120,8 @@ describe('desktopTranslator utilities', () => {
       providerKind: 'deterministic_eval',
       stressFactor: 1.25,
     });
-    expect(eval108).toBe('deterministic_eval:1.08#v2');
-    expect(eval125).toBe('deterministic_eval:1.25#v2');
+    expect(eval108).toBe('deterministic_eval:1.08#v3');
+    expect(eval125).toBe('deterministic_eval:1.25#v3');
     expect(eval108).not.toBe(eval125);
   });
 });
@@ -178,6 +187,55 @@ describe('deterministic_eval provider & Ollama probe', () => {
 
     expect(out125.length).toBeGreaterThan(out108a.length);
     expect(translateDeterministicEval('Abstract', 'zh-CN', 1.08)).toBe('摘要');
+    expect(translateDeterministicEval('3.2.1 Scaled Dot-Product Attention', 'zh-CN', 1.08)).toBe(
+      '3.2.1 缩放点积注意力',
+    );
+  });
+
+  it('produces zero English residue (two/our/While/it/has/gradients4), zero gibberish loops, and zero mid-character truncation on Attention p4 prose', () => {
+    const p4Block6 =
+      'The two most commonly used attention functions are additive attention [[C0]], and dot-product (multiplicative) attention. Dot-product attention is identical to our algorithm, except for the scaling factor of [[M0]]. Additive attention computes the compatibility function using a feed-forward network with a single hidden layer. While the two are similar in theoretical complexity, dot-product attention is much faster and more space-efficient in practice, since it can be implemented using highly optimized matrix multiplication code.';
+    const p4Block7 =
+      'While for small values of [[M0]] the two mechanisms perform similarly, additive attention outperforms dot product attention without scaling for larger values of [[M1]] [[C0]]. We suspect that for large values of [[M2]], the dot products grow large in magnitude, pushing the softmax function into regions where it has extremely small gradients4. To counteract this effect, we scale the dot products by [[M3]].';
+
+    for (const stress of [1.08, 1.25]) {
+      for (const src of [p4Block6, p4Block7]) {
+        const out = translateDeterministicEval(src, 'zh-CN', stress);
+        const report = auditTranslationCleanliness(out, src);
+        expect(report.functionWordResidueCount, `stress=${stress} out=${out}`).toBe(0);
+        expect(report.englishResidueRatePct, `stress=${stress} out=${out}`).toBe(0);
+        expect(report.gibberishRepetitionCount, `stress=${stress} out=${out}`).toBe(0);
+        expect(report.truncatedEnding, `stress=${stress} out=${out}`).toBe(false);
+        expect(report.fusedFootnoteCount, `stress=${stress} out=${out}`).toBe(0);
+        expect(report.asciiPunctuationCount, `stress=${stress} out=${out}`).toBe(0);
+        expect(out).not.toMatch(/\b(?:two|our|while|it|has|we|additive|gradients4)\b/i);
+        expect(out).not.toMatch(/参数参数|关系关系|特征特征|模块约束特征参数|表现出。|关系显。|进一步分。|在保。/);
+      }
+    }
+  });
+
+  it('prefers lookupShowcaseTranslation when hit and appends only complete un-sliced clauses under stressFactor >= 1.2', () => {
+    const spy = vi
+      .spyOn(showcaseTranslations, 'lookupShowcaseTranslation')
+      .mockReturnValue('本文提出完全基于注意力机制的序列建模架构 [[C0]]。');
+
+    const normal = translateDeterministicEval(
+      'We propose a sequence modeling architecture [[C0]].',
+      'zh-CN',
+      1.08,
+    );
+    const stressed = translateDeterministicEval(
+      'We propose a sequence modeling architecture [[C0]].',
+      'zh-CN',
+      1.25,
+    );
+
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(normal).toBe('本文提出完全基于注意力机制的序列建模架构 [[C0]]。');
+    expect(stressed.length).toBeGreaterThan(normal.length);
+    expect(stressed).toContain('[[C0]]');
+    expect(auditTranslationCleanliness(stressed).clean).toBe(true);
+    expect(auditTranslationCleanliness(stressed).truncatedEnding).toBe(false);
   });
 
   it('probes local Ollama models via desktopAdapter.getJson and returns empty array on failure', async () => {
@@ -292,6 +350,60 @@ describe('resilient LLM batching (partial salvage, 429 backoff, AbortSignal canc
 
     expect(capturedRequestId).toBeTruthy();
     expect(cancelSpy).toHaveBeenCalledWith(capturedRequestId);
+  });
+
+  it('triggers a single targeted post-LLM cleanliness auto-repair retry when a real LLM leaks English prose or gibberish loops', async () => {
+    const postSpy = vi
+      .spyOn(desktopAdapter, 'postJson')
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        body: JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  '0': '如图 [[C0]] 所示，该模型在实验中收敛稳定。',
+                  '1': 'While our 模型使用 two 注意力函数, it has 极小的 gradients4 并导致参数参数。',
+                }),
+              },
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        body: JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  '0': '尽管我们的模型采用两种注意力函数，但其梯度极小，详见 [[C1]]。',
+                }),
+              },
+            },
+          ],
+        }),
+      });
+
+    const results = await translateBatchViaLlm(
+      [
+        'As shown in [[C0]], the model converges steadily.',
+        'While our model uses two attention functions, it has tiny gradients [[C1]].',
+      ],
+      apiProfile,
+    );
+
+    // 1 initial batch call + 1 targeted repair call ONLY for dirty index 1
+    expect(postSpy).toHaveBeenCalledTimes(2);
+    const repairReqBody = postSpy.mock.calls[1][2] as { messages: Array<{ content: string }> };
+    expect(repairReqBody.messages[1].content).toContain('leakedWords');
+    expect(repairReqBody.messages[1].content).not.toContain('收敛稳定');
+
+    expect(results[0]).toBe('如图 [[C0]] 所示，该模型在实验中收敛稳定。');
+    expect(results[1]).toBe('尽管我们的模型采用两种注意力函数，但其梯度极小，详见 [[C1]]。');
+    expect(auditTranslationCleanliness(results[1]).clean).toBe(true);
   });
 });
 
@@ -568,6 +680,132 @@ describe('useDesktopTranslation tab preservation, parsePaper reconciliation & fa
     await flushMicrotasks(10);
     expect(clearSpy).toHaveBeenCalledWith('paper-fault');
     expect(latest.donePages).toBe(2);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('re-annotates ruby segments live in <1ms when profile.rubyTermMode toggles (smart -> all -> off -> smart) with 0 extra LLM calls', async () => {
+    const fakeDoc = { numPages: 1 } as unknown as PDFDocumentProxy;
+    vi.spyOn(pdfParagraphs, 'extractPdfPageBlocks').mockResolvedValue([
+      {
+        id: 'p1-ruby-1',
+        pageNumber: 1,
+        text: 'Each token passes through multi-head attention and then another token enters multi-head attention.',
+        rect: { x: 0.1, y: 0.2, width: 0.8, height: 0.08 },
+        lineCount: 2,
+        isHeading: false,
+        isCaption: false,
+      },
+    ]);
+    vi.spyOn(desktopAdapter, 'getTranslations').mockResolvedValue({});
+    vi.spyOn(desktopAdapter, 'putTranslations').mockResolvedValue();
+    const postSpy = vi.spyOn(desktopAdapter, 'postJson').mockResolvedValue({
+      status: 200,
+      ok: true,
+      body: JSON.stringify({
+        choices: [
+          {
+            message: {
+              content:
+                '{"0": "每个词元经过多头注意力处理，随后下一个词元再次进入多头注意力。"}',
+            },
+          },
+        ],
+      }),
+    });
+
+    const baseProfile: TranslateProfile = {
+      ...DEFAULT_TRANSLATE_PROFILE,
+      providerKind: 'openai_compat',
+      apiBaseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-ruby-toggle',
+      model: 'deepseek-chat',
+      rubyTermMode: 'smart',
+    };
+
+    let latest!: DesktopTranslationController;
+    function Harness(props: UseDesktopTranslationParams) {
+      latest = useDesktopTranslation(props);
+      return null;
+    }
+
+    const baseProps: UseDesktopTranslationParams = {
+      tabId: 'tab-ruby-live',
+      pdfDoc: fakeDoc,
+      paperHash: 'paper-ruby-live',
+      paperTitle: 'Attention',
+      numPages: 1,
+      currentPage: 1,
+      mode: 'overlay',
+      profile: baseProfile,
+      glossaryMap: {},
+    };
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+
+    // 1. Initial mount in 'smart' mode: 1 LLM call, 1st occurrence of 词元 & 多头注意力 annotated
+    await act(async () => {
+      root.render(createElement(Harness, baseProps));
+    });
+    await flushMicrotasks();
+
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    const smartRubies = (latest.blocksByPage[1]?.[0].segments ?? []).filter(
+      (s) => s.kind === 'ruby',
+    );
+    expect(smartRubies.map((s) => (s.kind === 'ruby' ? `${s.text}:${s.ruby}` : ''))).toEqual([
+      '词元:token',
+      '多头注意力:multi-head attention',
+    ]);
+
+    // 2. Toggle to 'all' mode: 0 extra LLM calls, BOTH occurrences annotated!
+    await act(async () => {
+      root.render(
+        createElement(Harness, {
+          ...baseProps,
+          profile: { ...baseProfile, rubyTermMode: 'all' },
+        }),
+      );
+    });
+    await flushMicrotasks();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    const allRubies = (latest.blocksByPage[1]?.[0].segments ?? []).filter(
+      (s) => s.kind === 'ruby',
+    );
+    expect(allRubies).toHaveLength(4);
+
+    // 3. Toggle to 'off' mode: 0 extra LLM calls, 0 ruby segments!
+    await act(async () => {
+      root.render(
+        createElement(Harness, {
+          ...baseProps,
+          profile: { ...baseProfile, rubyTermMode: 'off' },
+        }),
+      );
+    });
+    await flushMicrotasks();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(
+      (latest.blocksByPage[1]?.[0].segments ?? []).some((s) => s.kind === 'ruby'),
+    ).toBe(false);
+
+    // 4. Toggle back to 'smart' mode: 0 extra LLM calls, smart rubies restored!
+    await act(async () => {
+      root.render(
+        createElement(Harness, {
+          ...baseProps,
+          profile: { ...baseProfile, rubyTermMode: 'smart' },
+        }),
+      );
+    });
+    await flushMicrotasks();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(
+      (latest.blocksByPage[1]?.[0].segments ?? []).filter((s) => s.kind === 'ruby'),
+    ).toHaveLength(2);
 
     await act(async () => {
       root.unmount();

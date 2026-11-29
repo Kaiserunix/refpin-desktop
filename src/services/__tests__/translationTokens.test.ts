@@ -258,4 +258,86 @@ describe('translationTokens outbound tokenizer & 3-tier fuzzy parser', () => {
     expect(mathSegs).toHaveLength(1);
     expect(mathSegs[0].kind === 'math' && mathSegs[0].text).toBe('d_{model} = 512');
   });
+
+  it('matches superscript citation digits in BOTH attached ASCII (Evidence14, gradients4) AND Unicode superscripts (Evidence¹⁴, gradients⁴) without touching conv3/layer1', () => {
+    const asciiText = 'Prior Evidence14 shows extremely small gradients4. Meanwhile conv3 and layer1 stay intact.';
+    const asciiCits = [
+      makeCitation('c-ev', '14', 'reference', ['ref-14']),
+      makeCitation('c-fn', '4', 'reference', ['ref-4']),
+    ];
+    const tokAscii = tokenizeBlockText(asciiText, asciiCits);
+    expect(tokAscii.tokenizedText).toBe(
+      'Prior Evidence[[C0]] shows extremely small gradients[[C1]]. Meanwhile conv3 and layer1 stay intact.',
+    );
+
+    const unicodeText = 'Prior Evidence¹⁴ shows extremely small gradients⁴.';
+    const tokUnicode = tokenizeBlockText(unicodeText, asciiCits);
+    expect(tokUnicode.tokenizedText).toBe(
+      'Prior Evidence[[C0]] shows extremely small gradients[[C1]].',
+    );
+
+    const restored = restoreTranslatedSegments(
+      '先前证据 [[C0]] 显示极小梯度[[C1]]。',
+      tokUnicode,
+    );
+    expect(restored.segments.filter((s) => s.kind === 'citation')).toHaveLength(2);
+    expect(restored.text).toBe('先前证据 14 显示极小梯度4。');
+  });
+
+  it('captures inline math variants (1/√d_k, d_k, d_v, d_{model}, d_model, O(n^2)) while NEVER trapping currency pairs ($16.7 billion ... $24.1)', () => {
+    const mathText =
+      'Scaling by 1/√d_k for queries d_k, values d_v, width d_{model} or d_model gives O(n^2) cost.';
+    const tokMath = tokenizeBlockText(mathText);
+    expect(tokMath.mathSpans).toEqual(
+      expect.arrayContaining(['1/√d_k', 'd_k', 'd_v', 'd_{model}', 'd_model', 'O(n^2)']),
+    );
+
+    const econText =
+      'Annual cost reaches $16.7 billion annually, compared with $24.1 billion under $50 million starting capital, a hedge ratio of 0.70, and a $100/MWh cap.';
+    const tokEcon = tokenizeBlockText(econText);
+    expect(tokEcon.mathSpans).toEqual([]);
+    expect(tokEcon.tokenizedText).toBe(econText);
+  });
+
+  it('restores ruby segments when rubyOpts is provided and parses explicit [[T:词元|token]] tags cleanly', () => {
+    const tok = tokenizeBlockText('Each token uses scaled dot-product attention [2].', [
+      makeCitation('c-2', '[2]', 'reference', ['ref-2']),
+    ]);
+    const restored = restoreTranslatedSegments(
+      '每个词元均采用缩放点积注意力 [[C0]]。',
+      tok,
+      SAMPLE_GLOSSARY,
+      {
+        mode: 'smart',
+        sourceText: 'Each token uses scaled dot-product attention [2].',
+      },
+    );
+
+    const rubySegs = restored.segments.filter((s) => s.kind === 'ruby');
+    expect(rubySegs.map((s) => (s.kind === 'ruby' ? `${s.text}:${s.ruby}` : ''))).toEqual([
+      '词元:token',
+      '缩放点积注意力:scaled dot-product attention',
+    ]);
+    expect(restored.segments.some((s) => s.kind === 'citation' && s.label === '[2]')).toBe(true);
+    expect(restored.text).toBe('每个词元均采用缩放点积注意力 [2]。');
+
+    // Explicit LLM [[T:...|...]] tag is parsed in smart mode and stripped in off mode
+    const explicitSmart = restoreTranslatedSegments(
+      '引入[[T:自定义术语|custom term]]机制。',
+      tokenizeBlockText('Introduce custom term mechanism.'),
+      undefined,
+      { mode: 'smart' },
+    );
+    expect(explicitSmart.segments.some((s) => s.kind === 'ruby' && s.ruby === 'custom term')).toBe(
+      true,
+    );
+    const explicitOff = restoreTranslatedSegments(
+      '引入[[T:自定义术语|custom term]]机制。',
+      tokenizeBlockText('Introduce custom term mechanism.'),
+      undefined,
+      { mode: 'off' },
+    );
+    expect(explicitOff.segments.some((s) => s.kind === 'ruby')).toBe(false);
+    expect(explicitOff.text).toBe('引入自定义术语机制。');
+  });
 });

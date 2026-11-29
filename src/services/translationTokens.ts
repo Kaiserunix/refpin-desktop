@@ -5,6 +5,7 @@ import type {
   RichSegment,
 } from '../types/paper';
 import { isLatinOrDigitWordChar } from './explanationContext';
+import { annotateRubySegments, type AnnotateRubyOptions } from './termRuby';
 
 export interface TokenizedBlock {
   tokenizedText: string;
@@ -20,6 +21,49 @@ interface TextSpan {
 }
 
 const WORD_EDGE_RE = /[A-Za-z0-9]/;
+
+const ASCII_TO_SUPER_DIGIT: Record<string, string> = {
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '-': '⁻',
+  '–': '⁻',
+};
+
+const SUPER_TO_ASCII_DIGIT: Record<string, string> = {
+  '⁰': '0',
+  '¹': '1',
+  '²': '2',
+  '³': '3',
+  '⁴': '4',
+  '⁵': '5',
+  '⁶': '6',
+  '⁷': '7',
+  '⁸': '8',
+  '⁹': '9',
+  '⁻': '-',
+};
+
+const NUMERIC_SUPERSCRIPT_CIT_RE =
+  /^[0-9⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}(?:\s*[,–\-⁻]\s*[0-9⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3})*$/;
+
+const NON_FOOTNOTE_TECH_STEM_RE =
+  /^(?:conv|val|layer|block|stage|fig|tab|eq|sec|ref|dim|top|deg|resnet|resnext|vgg|gpt|llama|qwen|bert|wmt|cifar|float|bfloat|fp|bf|uint|int|log|norm|exp|step|tier|phase|level|rank|type|part|case|node|zone|band|cell|port|bus|line|gen|unit|sub|aux|img|vec|mat|var|col|row|bit|sha|md|utf|http|tls|ipv|html|css|cuda|win|gw|lvt|p0|l|h)$/i;
+
+function toUnicodeSuperscript(raw: string): string {
+  return raw.replace(/[0-9\-–]/g, (ch) => ASCII_TO_SUPER_DIGIT[ch] ?? ch);
+}
+
+function fromUnicodeSuperscript(raw: string): string {
+  return raw.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁻]/g, (ch) => SUPER_TO_ASCII_DIGIT[ch] ?? ch);
+}
 
 const ROMAN_TO_ARABIC: Record<string, string> = {
   I: '1',
@@ -54,32 +98,35 @@ const ARABIC_TO_ROMAN: Record<string, string> = Object.fromEntries(
  * `（C0）`, `《C0》`, spaced brackets `[[ C 0 ]]`, and mismatched double/single brackets `[[C0]`.
  */
 const FUZZY_TOKEN_RE =
-  /(?:\[\s*\[|【\s*【|⟦|\[|【|《|\(|（)\s*([CGM])\s*(\d+)\s*(?:\]\s*\]|】\s*】|⟧|\]|】|》|\)|）)/g;
+  /\[\[T:([^|\]]{1,40})\|([^\]]{1,64})\]\]|(?:\[\s*\[|【\s*【|⟦|\[|【|《|\(|（)\s*([CGM])\s*(\d+)\s*(?:\]\s*\]|】\s*】|⟧|\]|】|》|\)|）)/g;
 
 /**
  * High-precision inline math & symbol expression detector.
  * Matches:
- * 1. Delimited LaTeX `$...$` (excluding currency like `$100` or `$5.2M`) and `\(...\)`
+ * 1. Delimited LaTeX `$...$` (strictly excluding currency spans like `$16.7 billion ... $24.1`) and `\(...\)`
  * 2. Big-O / asymptotic complexity (`O(n^2)`, `O(k · n · d)`, `Θ(n log n)`)
- * 3. Subscripted/superscripted symbols & equations (`d_{model}=512`, `d_k = 64`, `W_i^Q`, `10^{-4}`)
+ * 3. Subscripted/superscripted symbols & equations (`d_{model}=512`, `d_k = 64`, `W_i^Q`, `QK^T`, `10^{-4}`)
  * 4. LaTeX command runs (`\alpha`, `\frac{1}{2}`, `\sqrt{d_k}`, `\sum_{i=1}^n`)
- * 5. Greek / mathematical Unicode operator expressions (`β₁ = 0.9`, `√d_k`, `α ∈ [0, 1]`, `ℝ^{d×d}`)
+ * 5. Greek / mathematical Unicode operator expressions (`β₁ = 0.9`, `1/√d_k`, `α ∈ [0, 1]`, `ℝ^{d×d}`)
  * 6. Compact single-variable equations/inequalities (`h = 8`, `p < 0.001`, `N = 6`)
+ * 7. Flattened subscript model dimensions (`dk`, `dv`, `dmodel`, `dff`)
  */
 const INLINE_MATH_PATTERNS: RegExp[] = [
-  // Delimited LaTeX: $...$ (must contain non-currency math chars) or \(...\)
-  /\$(?!\d+(?:[.,]\d+)?(?:\s*[kKmMbBtT%])?\$)[^$\n]{1,120}\$|\\\([^)\n]{1,120}\\\)/g,
+  // Delimited LaTeX: $...$ (never spans currency amounts like "$16.7 billion ... $") or \(...\)
+  /\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s*(?:million|billion|trillion|thousand|k|m|b|t|%|\/[A-Za-z]+)|\s+[A-Za-z]{2,}|\$))(?:[^$\n]{0,118}[^\s$])\$|\\\([^)\n]{1,120}\\\)/gi,
   // Asymptotic complexity O(...), Θ(...), Ω(...)
   /(?<![A-Za-z0-9_])[OΘΩ]\([^()\n]{1,64}(?:\([^()\n]{1,32}\)[^()\n]{0,32})?\)/g,
   // LaTeX commands with optional scripts/groups
   /\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega|frac|sqrt|sum|prod|int|infty|partial|nabla|approx|leq|geq|neq|times|cdot|pm|to|rightarrow|leftarrow|in|subset|forall|exists|mathbb|mathcal|mathrm|mathbf|text|hat|bar|tilde|vec|norm)(?:\{[^}\n]{0,40}\}|[_^](?:\{[^}\n]{0,30}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·+\-*/])\s*[A-Za-z0-9\\α-ωΑ-Ω_{}^()./+-]+)*/g,
-  // Subscripted / superscripted variable or power expressions (with optional chained relations)
-  /(?<![A-Za-z0-9_])(?:[A-Za-zα-ωΑ-Ωℝℤℕℂ]|10)(?:_\{[^}\n]{1,32}\}|_[A-Za-z0-9]+|\^\{[^}\n]{1,32}\}|\^[A-Za-z0-9+-]+)+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·÷/+\-*])\s*(?:[A-Za-zα-ωΑ-Ω0-9]+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*|\([^()\n]{1,32}\)))*/g,
-  // Expressions containing Greek math letters or mathematical Unicode operators
+  // Subscripted / superscripted variable or power expressions (including QK^T, d_k, d_v, d_{model}, d_model)
+  /(?<![A-Za-z0-9_])(?:[A-Z]{1,2}|[a-zα-ωΑ-Ωℝℤℕℂ]|10)(?:_\{[^}\n]{1,32}\}|_[A-Za-z0-9]+|\^\{[^}\n]{1,32}\}|\^[A-Za-z0-9+-]+)+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*(?:\s*(?:[=<>≤≥≈≠±×·÷/+\-*])\s*(?:[A-Za-zα-ωΑ-Ω0-9]+(?:[_^](?:\{[^}\n]{1,32}\}|[A-Za-z0-9+-]+))*|\([^()\n]{1,32}\)))*/g,
+  // Expressions containing Greek math letters or mathematical Unicode operators (1/√d_k, √d_k, β₁ = 0.9)
   // Only attach numeric or single-variable mathematical prefixes (never preceding English prose words like "where ")
   /(?<![A-Za-z0-9_])(?:[0-9]+(?:\.[0-9]+)?(?:\s*[/·×*+-]\s*)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,16}\}|[A-Za-z0-9]+))?\s*(?=[∈∀∃≈≠≤≥±×÷·→←↔]))?[α-ωΑ-Ωℝℤℕℂ∈∀∃∑∏∫√∞≈≠≤≥±×÷·→←↔∂∇](?:[A-Za-z0-9α-ωΑ-Ωℝℤℕℂ₀-₉⁰-⁹¹²³⁺⁻_{}^()./×·÷±=<>≤≥≈≠∈∀∃∑∏∫√∞→←↔∂∇+-]|\s+(?=[=<>≤≥≈≠±×÷·∈→←↔+\-*/]|[0-9α-ωΑ-Ωℝℤℕℂ√])|\s*(?<=[=<>≤≥≈≠±×÷·∈→←↔+\-*/])\s*){0,48}/g,
   // Compact single-letter mathematical assignment/comparison (e.g. "h = 8", "p < 0.001", "N = 6")
   /(?<![A-Za-z0-9_])[A-Za-z]\s*(?:[=<>≤≥≈≠])\s*[-+]?(?:\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,24}\}|[A-Za-z0-9]+))?)(?:\s*[/·×*+-]\s*(?:\d+(?:\.\d+)?|[A-Za-z](?:[_^](?:\{[^}\n]{1,24}\}|[A-Za-z0-9]+))?))*/g,
+  // Flattened subscript dimension variables extracted from PDFs (dk, dv, dmodel, dff)
+  /(?<![A-Za-z0-9_])(?:d(?:model|ff|[kv]))(?![A-Za-z0-9_])/g,
 ];
 
 function escapeRegex(value: string): string {
@@ -97,6 +144,7 @@ function findCitationSpanInText(
   text: string,
   rawText: string,
   claimed: TextSpan[],
+  citationKind?: InlineCitation['kind'],
 ): { start: number; end: number } | null {
   const clean = rawText.trim();
   if (!clean) return null;
@@ -131,6 +179,48 @@ function findCitationSpanInText(
       if (startsWithWord && start > 0 && WORD_EDGE_RE.test(text[start - 1])) continue;
       if (endsWithWord && end < text.length && WORD_EDGE_RE.test(text[end])) continue;
       return { start, end };
+    }
+  }
+
+  // Superscript numeric / footnote citation fallback:
+  // Matches BOTH Unicode superscripts ("Evidence¹⁴", "gradients⁴.") and attached ASCII digits ("Evidence14", "gradients4.")
+  // while protecting technical alphanumeric stems like "conv3", "layer1", "val1", "fig1", "top5".
+  if (NUMERIC_SUPERSCRIPT_CIT_RE.test(clean)) {
+    const asciiDigits = fromUnicodeSuperscript(clean);
+    const superDigits = toUnicodeSuperscript(asciiDigits);
+
+    // 1) Unicode superscript match (e.g., "gradients⁴.", "Evidence¹⁴")
+    const superPattern = escapeRegex(superDigits).replace(/\\\s+/g, '\\s*');
+    const superRe = new RegExp(`(?<![⁰¹²³⁴⁵⁶⁷⁸⁹])${superPattern}(?![⁰¹²³⁴⁵⁶⁷⁸⁹])`, 'g');
+    while ((match = superRe.exec(text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (overlapsAny(claimed, start, end)) continue;
+      return { start, end };
+    }
+
+    // 2) Attached ASCII superscript match after prose word or punctuation (e.g., "Evidence14", "gradients4.")
+    if (citationKind === undefined || citationKind === 'reference') {
+      const asciiPattern = escapeRegex(asciiDigits).replace(/\\\s+/g, '\\s*');
+      const attachedRe = new RegExp(`${asciiPattern}(?![A-Za-z0-9])`, 'g');
+      while ((match = attachedRe.exec(text)) !== null) {
+        const start = match.index;
+        const end = start + match[0].length;
+        if (overlapsAny(claimed, start, end)) continue;
+        if (start === 0) continue;
+        const prevChar = text[start - 1];
+        if (/[.,;:!?)}\]]/.test(prevChar)) {
+          return { start, end };
+        }
+        if (/[a-z]/.test(prevChar)) {
+          const prefixSlice = text.slice(Math.max(0, start - 24), start);
+          const stemMatch = prefixSlice.match(/([A-Za-z]+)$/);
+          const stem = stemMatch?.[1] ?? '';
+          if (stem.length >= 3 && !NON_FOOTNOTE_TECH_STEM_RE.test(stem)) {
+            return { start, end };
+          }
+        }
+      }
     }
   }
 
@@ -193,6 +283,25 @@ function looksLikeValidMathSpan(candidate: string): boolean {
   // Preserve standalone Greek / math set symbols (e.g. α, λ, ℝ, ∞)
   if (candidate.length === 1) {
     return /^[α-ωΑ-Ωℝℤℕℂ∞∂∇]$/.test(candidate);
+  }
+  // Flattened subscript model dimensions from PDF extraction (dk, dv, dmodel, dff)
+  if (/^d(?:model|ff|[kv])$/.test(candidate)) {
+    return true;
+  }
+  // Strict validation for $...$ LaTeX spans so two currency amounts ("$16.7 billion ... $") never trap prose
+  if (candidate.startsWith('$') && candidate.endsWith('$')) {
+    const inner = candidate.slice(1, -1);
+    if (!inner || /^\s|\s$/.test(inner)) return false;
+    if (
+      /^\d+(?:[.,]\d+)?(?:\s*(?:million|billion|trillion|thousand|k|m|b|t|%|\/[A-Za-z]+)|\s+[A-Za-z]{2,}|$)/i.test(
+        inner,
+      )
+    ) {
+      return false;
+    }
+    const strippedTextCmd = inner.replace(/\\text\{[^}]*\}/g, '');
+    if (/[a-z]{3,}\s+[a-z]{3,}/i.test(strippedTextCmd)) return false;
+    return /^[A-Za-z]$|[=<>≤≥≈≠^_\\α-ωΑ-Ωℝℤℕℂ∈∀∃∑∏∫√∞±×÷·→←↔∂∇₀-₉⁰-⁹¹²³+\-*/]/.test(inner);
   }
   // Avoid matching standalone English/punctuation artifacts or pure numbers
   if (/^\d+(?:[.,]\d+)?$/.test(candidate)) return false;
@@ -263,7 +372,7 @@ export function tokenizeBlockText(
 
   const citationSpansByIdx = new Map<number, { start: number; end: number }>();
   for (const { cit, index } of citationOrder) {
-    const span = findCitationSpanInText(text, cit.rawText, claimed);
+    const span = findCitationSpanInText(text, cit.rawText, claimed, cit.kind);
     if (span) {
       citationSpansByIdx.set(index, span);
       claimed.push({ start: span.start, end: span.end, token: `[[C${index}]]` });
@@ -356,6 +465,18 @@ function buildLocalizedCitationRegexes(citation: InlineCitation): RegExp[] {
   } else if (raw.startsWith('(') && raw.endsWith(')')) {
     const inner = escapeRegex(raw.slice(1, -1).trim()).replace(/\\\s+/g, '\\s+');
     patterns.push(new RegExp(`(?:\\(|（)\\s*${inner}\\s*(?:\\)|）)`));
+  } else if (NUMERIC_SUPERSCRIPT_CIT_RE.test(raw)) {
+    const asciiDigits = fromUnicodeSuperscript(raw);
+    const superDigits = toUnicodeSuperscript(asciiDigits);
+    patterns.push(
+      new RegExp(`(?<![⁰¹²³⁴⁵⁶⁷⁸⁹])${escapeRegex(superDigits).replace(/\\\s+/g, '\\s*')}(?![⁰¹²³⁴⁵⁶⁷⁸⁹])`),
+    );
+    patterns.push(
+      new RegExp(`(?:\\[|【)\\s*${escapeRegex(asciiDigits).replace(/\\\s+/g, '\\s*')}\\s*(?:\\]|】)`),
+    );
+    patterns.push(
+      new RegExp(`(?<=[\\u4e00-\\u9fff.,;:!?。，；：])${escapeRegex(asciiDigits)}(?![A-Za-z0-9])`),
+    );
   }
 
   // 3. Localized EN <-> ZH asset references (Fig. 2 <-> 图 2, Table I <-> 表 1 / 表 I, Eq. (3) <-> 式 (3))
@@ -460,6 +581,7 @@ export function restoreTranslatedSegments(
   translatedText: string,
   tokenized: TokenizedBlock,
   glossaryMap?: Record<string, GlossaryEntry>,
+  rubyOpts?: AnnotateRubyOptions,
 ): { text: string; segments: RichSegment[] } {
   const raw = translatedText ?? '';
   if (!raw && tokenized.citations.length === 0) {
@@ -471,14 +593,34 @@ export function restoreTranslatedSegments(
   const usedGlossary = new Set<number>();
   const usedMath = new Set<number>();
 
-  // --- Tier 1: Canonical & fuzzy bracket restoration ---
+  // --- Tier 1: Canonical & fuzzy bracket restoration (+ optional [[T:中文|English]] ruby tags) ---
   FUZZY_TOKEN_RE.lastIndex = 0;
   let cursor = 0;
   let match: RegExpExecArray | null;
 
   while ((match = FUZZY_TOKEN_RE.exec(raw)) !== null) {
-    const kindCode = match[1];
-    const index = Number(match[2]);
+    // Handle explicit [[T:中文|English]] ruby tag if emitted by an LLM
+    if (match[1] !== undefined && match[2] !== undefined) {
+      const zhBase = match[1].trim();
+      const enRuby = match[2].trim();
+      if (match.index > cursor) {
+        segments.push({ kind: 'text', text: raw.slice(cursor, match.index) });
+      }
+      if (
+        rubyOpts?.mode !== 'off' &&
+        /\p{Script=Han}/u.test(zhBase) &&
+        /[A-Za-z]/.test(enRuby)
+      ) {
+        segments.push({ kind: 'ruby', text: zhBase, ruby: enRuby });
+      } else {
+        segments.push({ kind: 'text', text: zhBase });
+      }
+      cursor = match.index + match[0].length;
+      continue;
+    }
+
+    const kindCode = match[3];
+    const index = Number(match[4]);
     let resolved: RichSegment | null = null;
 
     if (kindCode === 'C' && index >= 0 && index < tokenized.citations.length) {
@@ -630,8 +772,11 @@ export function restoreTranslatedSegments(
   }
 
   const normalized = normalizeSegments(segments);
+  const finalSegments = rubyOpts
+    ? annotateRubySegments(normalized, { glossaryMap, ...rubyOpts })
+    : normalized;
   return {
-    text: segmentsToPlainText(normalized),
-    segments: normalized,
+    text: segmentsToPlainText(finalSegments),
+    segments: finalSegments,
   };
 }
