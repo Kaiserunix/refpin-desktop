@@ -104,11 +104,21 @@ export function TopBar({
   const setReadingRulerEnabled = usePreferencesStore((s) => s.setReadingRulerEnabled);
   const translateMode = usePreferencesStore((s) => s.translateViewMode);
   const setTranslateMode = usePreferencesStore((s) => s.setTranslateViewMode);
+  const rubyTermMode = usePreferencesStore((s) => s.translateProfile.rubyTermMode ?? 'smart');
+  const setRubyTermMode = usePreferencesStore((s) => s.setRubyTermMode);
 
   const [pageInput, setPageInput] = useState('');
 
   const themeLabel =
     theme === 'dark' ? t('theme.dark') : theme === 'sepia' ? t('theme.sepia') : t('theme.light');
+
+  const rubyActive = rubyTermMode !== 'off';
+  const rubyModeLabel =
+    rubyTermMode === 'all'
+      ? t('translate.rubyModeAll')
+      : rubyTermMode === 'smart'
+        ? t('translate.rubyModeSmart')
+        : t('translate.rubyModeOff');
 
   const translateModes: Array<[TranslateViewMode, string]> = [
     ['off', t('translate.modeOff')],
@@ -212,6 +222,23 @@ export function TopBar({
             {label}
           </button>
         ))}
+        {translateMode !== 'off' && (
+          <button
+            type="button"
+            aria-pressed={rubyActive}
+            onClick={() => setRubyTermMode(rubyActive ? 'off' : 'smart')}
+            title={`${t('topbar.rubyToggle')} (${rubyModeLabel})`}
+            aria-label={t('topbar.rubyToggle')}
+            className={clsx(
+              'ml-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition',
+              rubyActive
+                ? 'bg-paper-goldbg text-paper-goldtext ring-1 ring-paper-goldborder'
+                : 'text-paper-muted hover:bg-paper-card hover:text-paper-ink',
+            )}
+          >
+            {t('topbar.rubyShort')}
+          </button>
+        )}
         {translateMode !== 'off' && (
           <span className="flex items-center gap-1 px-1 font-mono text-[11px] text-paper-goldtext">
             {translating && <Loader2 className="h-3 w-3 animate-spin" />}

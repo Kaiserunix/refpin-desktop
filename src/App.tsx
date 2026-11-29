@@ -4,6 +4,7 @@ import {
   DEFAULT_TRANSLATE_PROFILE,
   TRANSLATE_PRESETS,
   type RecentPaperRecord,
+  type RubyTermMode,
   type Theme,
   type TranslateTargetLang,
   type TranslateViewMode,
@@ -74,6 +75,7 @@ interface ParsedEvalQuery {
   scale?: number;
   evalStress: number;
   targetLang: TranslateTargetLang;
+  rubyTermMode: RubyTermMode;
   dockOpen: boolean;
 }
 
@@ -116,6 +118,10 @@ function parseDevEvalQuery(): ParsedEvalQuery | null {
   const rawLang = params.get('targetLang');
   const targetLang: TranslateTargetLang = rawLang === 'en' ? 'en' : 'zh-CN';
 
+  const rawRuby = params.get('ruby') ?? params.get('rubyTermMode');
+  const rubyTermMode: RubyTermMode =
+    rawRuby === 'smart' || rawRuby === 'all' || rawRuby === 'off' ? rawRuby : 'smart';
+
   const dockOpen = params.get('dock') === 'open';
 
   return {
@@ -127,6 +133,7 @@ function parseDevEvalQuery(): ParsedEvalQuery | null {
     scale,
     evalStress,
     targetLang,
+    rubyTermMode,
     dockOpen,
   };
 }
@@ -199,6 +206,7 @@ export default function App() {
           model: evalPreset.model,
           targetLang: evalQuery.targetLang,
           stressFactor: evalQuery.evalStress,
+          rubyTermMode: evalQuery.rubyTermMode,
         });
         prefs.setTranslateViewMode(evalQuery.mode);
         if (!evalQuery.dockOpen) {

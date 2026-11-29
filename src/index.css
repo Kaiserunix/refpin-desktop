@@ -154,6 +154,80 @@
   color: rgb(var(--paper-goldtext-rgb));
 }
 
+.overlay-ruby-term {
+  ruby-position: over;
+  ruby-align: center;
+  margin-inline: 0.05em;
+  border-bottom: 1px dotted rgb(var(--paper-muted-rgb) / 36%);
+}
+
+.overlay-ruby-term rp {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.overlay-ruby-btn {
+  display: inline;
+  margin-inline: 0.05em;
+  padding: 0 0.05em;
+  border: 0;
+  border-bottom: 1px dotted rgb(var(--paper-gold-rgb) / 78%);
+  border-radius: 2px;
+  background-color: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.overlay-ruby-btn:hover,
+.overlay-ruby-btn:focus-visible {
+  background-color: rgb(var(--paper-goldbg-rgb) / 78%);
+  border-bottom-color: rgb(var(--paper-gold-rgb));
+  color: rgb(var(--paper-goldtext-rgb));
+}
+
+.overlay-ruby-btn .overlay-ruby-term,
+.overlay-glossary-chip .overlay-ruby-term {
+  margin-inline: 0;
+  border-bottom: 0;
+}
+
+.overlay-ruby-rt {
+  font-family: Inter, 'Segoe UI Variable', system-ui, sans-serif;
+  font-size: max(6.5px, 0.48em);
+  font-weight: 500;
+  font-style: normal;
+  line-height: 1.02;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: rgb(var(--paper-muted-rgb));
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:root[data-theme='sepia'] .overlay-ruby-rt {
+  color: rgb(var(--paper-goldtext-rgb) / 88%);
+}
+
+:root[data-theme='dark'] .overlay-ruby-rt {
+  color: rgb(var(--paper-goldtext-rgb) / 82%);
+}
+
+.overlay-ruby-btn:hover .overlay-ruby-rt,
+.overlay-ruby-btn:focus-visible .overlay-ruby-rt {
+  color: rgb(var(--paper-goldtext-rgb));
+}
+
+[data-ruby-suppressed='true']:not(.overlay-block-elevated) .overlay-ruby-rt {
+  display: none;
+}
+
 .overlay-math-span {
   display: inline;
   padding-inline: 0.08em;
