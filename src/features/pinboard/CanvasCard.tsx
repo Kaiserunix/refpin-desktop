@@ -132,6 +132,7 @@ export const CanvasCard = memo(function CanvasCard({
       title: displayTitle,
       subtitle: item.subtitle,
       pageNumber: item.pageNumber,
+      kind: item.kind,
     });
   };
 

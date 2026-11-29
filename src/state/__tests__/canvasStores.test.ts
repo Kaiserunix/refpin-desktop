@@ -14,13 +14,18 @@ import {
 } from '../crossCanvasStore';
 import { useLayoutStore } from '../layoutStore';
 import {
+  CANVAS_CARD_VERTICAL_GAP,
   CANVAS_SLOT_GHOST_CLEAR_Y,
   CANVAS_SLOT_MIN_DX,
   CANVAS_SLOT_MIN_DY,
   CANVAS_SLOT_MIN_Y,
+  clampCanvasScale,
+  DEFAULT_CANVAS_CARD_WIDTH,
   DEFAULT_CANVAS_VIEWPORT,
   findNextCanvasSlot,
   flushPendingCanvasStateSaves,
+  getEstimatedCardHeight,
+  loadSavedSessionTabs,
   MAX_CANVAS_UNDO_STEPS,
   MIN_CANVAS_CARD_Z,
   useTabsStore,
@@ -512,6 +517,219 @@ describe('tabsStore infinite canvas mutations & 30-step per-tab undo', () => {
     ]);
     expect(reloadedTab.canvasViewport).toEqual({ x: 142, y: 96, scale: 0.78 });
     vi.useRealTimers();
+  });
+
+  it('stacks tall single-paper figures and mixed cards with zero 2D overlap and cascades height push-down', () => {
+    const store = useTabsStore.getState();
+    const tabId = store.createTab({ fileName: 'Attention.pdf', persist: false });
+
+    // Tall portrait Figure 1 (e.g. Transformer architecture, actual DOM ~349px)
+    const tallFig1: PaperAsset = {
+      key: 'figure:1',
+      kind: 'figure',
+      label: 'Figure 1',
+      caption: 'The Transformer - model architecture.',
+      pageNumber: 3,
+      cropRect: { x: 0.22, y: 0.08, width: 0.56, height: 0.48 },
+    };
+    // Tall portrait Figure 2 so both columns are tall before Table 1 lands in Col 0
+    const tallFig2: PaperAsset = {
+      key: 'figure:2',
+      kind: 'figure',
+      label: 'Figure 2',
+      caption: 'Scaled Dot-Product and Multi-Head Attention.',
+      pageNumber: 4,
+      cropRect: { x: 0.22, y: 0.1, width: 0.56, height: 0.48 },
+    };
+    const table1: PaperAsset = {
+      key: 'table:1',
+      kind: 'table',
+      label: 'Table 1',
+      caption: 'Maximum path lengths and per-layer complexity.',
+      pageNumber: 6,
+      cropRect: { x: 0.1, y: 0.12, width: 0.8, height: 0.14 },
+    };
+    const table2: PaperAsset = {
+      key: 'table:2',
+      kind: 'table',
+      label: 'Table 2',
+      caption: 'BLEU scores on WMT 2014 translation tasks.',
+      pageNumber: 8,
+      cropRect: { x: 0.1, y: 0.12, width: 0.8, height: 0.16 },
+    };
+
+    expect(getEstimatedCardHeight({ kind: 'note' })).toBe(168);
+    expect(getEstimatedCardHeight({ kind: 'table' })).toBe(240);
+    expect(
+      getEstimatedCardHeight({
+        kind: 'figure',
+        title: tallFig1.label,
+        subtitle: tallFig1.caption,
+        cropRect: tallFig1.cropRect,
+      }),
+    ).toBeGreaterThanOrEqual(340);
+
+    store.pinAsset(tabId, tallFig1);
+    store.pinAsset(tabId, tallFig2);
+    store.pinAsset(tabId, table1);
+    store.pinAsset(tabId, table2);
+
+    const assertZeroOverlap = (pins: PinnedItem[], heightById: Record<string, number>) => {
+      for (let i = 0; i < pins.length; i++) {
+        const a = pins[i];
+        const ax = a.canvasX ?? 0;
+        const ay = a.canvasY ?? 0;
+        const aw = a.canvasWidth ?? DEFAULT_CANVAS_CARD_WIDTH;
+        const ah = heightById[a.id] ?? getEstimatedCardHeight(a);
+        for (let j = i + 1; j < pins.length; j++) {
+          const b = pins[j];
+          const bx = b.canvasX ?? 0;
+          const by = b.canvasY ?? 0;
+          const bw = b.canvasWidth ?? DEFAULT_CANVAS_CARD_WIDTH;
+          const bh = heightById[b.id] ?? getEstimatedCardHeight(b);
+          const xOverlap = ax < bx + bw + 28 && ax + aw + 28 > bx;
+          const yOverlap = ay < by + bh + 28 && ay + ah + 28 > by;
+          expect(xOverlap && yOverlap, `Cards ${a.id} and ${b.id} must have >=28px clearance`).toBe(
+            false,
+          );
+        }
+      }
+    };
+
+    let tab = useTabsStore.getState().tabs.find((t) => t.id === tabId)!;
+    assertZeroOverlap(tab.pinnedItems, {
+      'figure:1': 349,
+      'figure:2': 349,
+      'table:1': 156,
+      'table:2': 164,
+    });
+
+    // If Figure 1's actual DOM height grows even taller after image decode (e.g. 420px),
+    // auto-placed cards below it in Col 0 automatically push down to prevBottom + 28
+    const fig1Before = tab.pinnedItems.find((p) => p.id === 'figure:1')!;
+    store.updatePinCanvasHeight(tabId, 'figure:1', 420);
+    tab = useTabsStore.getState().tabs.find((t) => t.id === tabId)!;
+    const tab1After = tab.pinnedItems.find((p) => p.id === 'table:1')!;
+    expect(tab1After.canvasX).toBe(fig1Before.canvasX);
+    expect(tab1After.canvasY).toBeGreaterThanOrEqual(
+      fig1Before.canvasY! + 420 + CANVAS_CARD_VERTICAL_GAP,
+    );
+    assertZeroOverlap(tab.pinnedItems, {
+      'figure:1': 420,
+      'figure:2': 349,
+      'table:1': 156,
+      'table:2': 164,
+    });
+
+    // Manually positioned cards are NOT shifted when an upper card changes height
+    store.updatePinCanvas(tabId, 'table:1', { canvasX: fig1Before.canvasX!, canvasY: 700 });
+    store.updatePinCanvasHeight(tabId, 'figure:1', 500);
+    tab = useTabsStore.getState().tabs.find((t) => t.id === tabId)!;
+    expect(tab.pinnedItems.find((p) => p.id === 'table:1')!.canvasY).toBe(700);
+  });
+
+  it('persists and restores canvasStage (full / split / pure) across full page reload and allows 0.25 scale', async () => {
+    expect(clampCanvasScale(0.25)).toBe(0.25);
+    expect(clampCanvasScale(0.1)).toBe(0.25);
+
+    const fakePdfDoc = { numPages: 15, destroy: vi.fn().mockResolvedValue(undefined) } as unknown as PDFDocumentProxy;
+    const store = useTabsStore.getState();
+
+    // Tab 1: sample paper switched to Full Canvas
+    const tabId = store.createTab({
+      fileName: 'Attention Is All You Need.pdf',
+      sampleId: 'attention',
+      persist: true,
+    });
+    store.installDocument(tabId, {
+      pdfDoc: fakePdfDoc,
+      paperHash: 'hash-att-stage',
+      fileName: 'Attention Is All You Need.pdf',
+      pins: [
+        {
+          id: 'figure:1',
+          kind: 'figure',
+          title: 'Figure 1',
+          pageNumber: 3,
+          canvasX: 80,
+          canvasY: 90,
+          createdAt: 1,
+        },
+      ],
+    });
+    expect(useTabsStore.getState().tabs[0].canvasStage).toBe('split');
+
+    store.setTabCanvasStage(tabId, 'full', true);
+    expect(useTabsStore.getState().tabs[0].canvasStage).toBe('full');
+
+    // Simulate full page reload: reset Zustand store completely and run App.tsx hydration sequence
+    useTabsStore.setState({ tabs: [], activeTabId: null, canvasUndoStacks: {} });
+    const session = await loadSavedSessionTabs();
+    expect(session.tabs).toHaveLength(1);
+    expect(session.tabs[0].canvasStage).toBe('full');
+
+    // App.tsx calls createTab(..., { activate: false, persist: false }) -> activateTab(id) -> installDocument(...)
+    const restoredId = useTabsStore.getState().createTab({
+      fileName: session.tabs[0].fileName,
+      sampleId: session.tabs[0].sampleId,
+      activate: false,
+      persist: false,
+    });
+    useTabsStore.getState().activateTab(restoredId);
+    expect(useTabsStore.getState().tabs[0].canvasStage).toBe('full');
+
+    // installDocument WITHOUT explicit canvasStage consumes restored stage from loadSavedSessionTabs()
+    useTabsStore.getState().installDocument(restoredId, {
+      pdfDoc: fakePdfDoc,
+      paperHash: 'hash-att-stage',
+      fileName: 'Attention Is All You Need.pdf',
+      pins: [
+        {
+          id: 'figure:1',
+          kind: 'figure',
+          title: 'Figure 1',
+          pageNumber: 3,
+          canvasX: 80,
+          canvasY: 90,
+          createdAt: 1,
+        },
+      ],
+    });
+    expect(useTabsStore.getState().tabs[0].canvasStage).toBe('full');
+    expect(useTabsStore.getState().tabs[0].canvasRevealed).toBe(true);
+
+    // Restoring 'split' with 0 pins defaults cleanly to 'pure', while 'full' with 0 pins stays 'full'
+    const splitEmptyId = useTabsStore.getState().createTab({
+      fileName: 'EmptySplit.pdf',
+      persist: false,
+    });
+    useTabsStore.getState().installDocument(splitEmptyId, {
+      pdfDoc: fakePdfDoc,
+      paperHash: 'hash-empty-split',
+      fileName: 'EmptySplit.pdf',
+      pins: [],
+      canvasStage: 'split',
+      skipPersist: true,
+    });
+    expect(
+      useTabsStore.getState().tabs.find((t) => t.id === splitEmptyId)?.canvasStage,
+    ).toBe('pure');
+
+    const fullEmptyId = useTabsStore.getState().createTab({
+      fileName: 'EmptyFull.pdf',
+      persist: false,
+    });
+    useTabsStore.getState().installDocument(fullEmptyId, {
+      pdfDoc: fakePdfDoc,
+      paperHash: 'hash-empty-full',
+      fileName: 'EmptyFull.pdf',
+      pins: [],
+      canvasStage: 'full',
+      skipPersist: true,
+    });
+    expect(
+      useTabsStore.getState().tabs.find((t) => t.id === fullEmptyId)?.canvasStage,
+    ).toBe('full');
   });
 });
 

@@ -32,7 +32,7 @@ export const clampScale = (scale: number) =>
   Math.min(3.0, Math.max(0.5, Number(scale.toFixed(2))));
 
 export const clampCanvasScale = (scale: number) =>
-  Math.min(2.4, Math.max(0.3, Number(scale.toFixed(3))));
+  Math.min(2.4, Math.max(0.25, Number(scale.toFixed(3))));
 
 export const DEFAULT_CANVAS_VIEWPORT: CanvasViewportState = { x: 48, y: 80, scale: 0.92 };
 export const DEFAULT_CANVAS_CARD_WIDTH = 256;
@@ -43,11 +43,126 @@ export const CANVAS_SLOT_MIN_DX = 284;
 export const CANVAS_SLOT_MIN_DY = 240;
 export const CANVAS_SLOT_MIN_Y = 56;
 export const CANVAS_SLOT_GHOST_CLEAR_Y = 316;
+export const CANVAS_CARD_VERTICAL_GAP = 28;
+const CANVAS_CARD_HORIZONTAL_GAP = 28;
 const CANVAS_SLOT_STEP_X = 296;
-const CANVAS_SLOT_STEP_Y = 248;
+const CANVAS_CARD_IMAGE_MAX_H = 240;
+const CANVAS_CARD_IMAGE_MIN_H = 48;
+const CANVAS_CARD_CHROME_BASE_H = 72;
+const CANVAS_CARD_CHROME_SUBTITLE_H = 112;
+const CANVAS_CARD_NOTE_HEIGHT = 168;
+const CANVAS_CARD_FALLBACK_HEIGHT = 240;
+const CANVAS_CARD_TALL_FALLBACK_HEIGHT = 320;
+const CANVAS_CARD_COLLAPSED_HEIGHT = 64;
+const PDF_PAGE_DEFAULT_ASPECT = 1.32;
 const CANVAS_STATE_SAVE_DEBOUNCE_MS = 200;
 
 const OPEN_TABS_KV_KEY = 'session.openTabs.v1';
+
+export type StoredTabDescriptor = PersistedTabDescriptor & {
+  canvasStage?: WorkspaceStage;
+};
+
+type PinWithMeasuredHeight = PinnedItem & {
+  canvasHeight?: number;
+  imageWidth?: number;
+  imageHeight?: number;
+};
+
+export type CanvasSlotPin = Pick<PinnedItem, 'canvasX' | 'canvasY' | 'sticky'> & {
+  id?: string;
+  kind?: PinnedItem['kind'];
+  title?: string;
+  subtitle?: string;
+  canvasWidth?: number;
+  canvasHeight?: number;
+  collapsed?: boolean;
+  cropRect?: NormalizedRect;
+  imageUrl?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+};
+
+interface PendingRestoredStageEntry {
+  filePath?: string | null;
+  sampleId?: string | null;
+  paperHash?: string | null;
+  canvasStage: WorkspaceStage;
+}
+
+const pendingRestoredTabStages: PendingRestoredStageEntry[] = [];
+const autoPlacedPinKeys = new Set<string>();
+
+function isValidWorkspaceStage(value: unknown): value is WorkspaceStage {
+  return value === 'pure' || value === 'split' || value === 'full';
+}
+
+function autoPlacedKey(tabId: string, pinId: string): string {
+  return `${tabId}:${pinId}`;
+}
+
+function markAutoPlacedPin(tabId: string, pinId: string): void {
+  autoPlacedPinKeys.add(autoPlacedKey(tabId, pinId));
+}
+
+function clearAutoPlacedPin(tabId: string, pinId: string): void {
+  autoPlacedPinKeys.delete(autoPlacedKey(tabId, pinId));
+}
+
+function clearTabAutoPlacedPins(tabId: string): void {
+  const prefix = `${tabId}:`;
+  for (const key of autoPlacedPinKeys) {
+    if (key.startsWith(prefix)) {
+      autoPlacedPinKeys.delete(key);
+    }
+  }
+}
+
+function getMeasuredPinHeight(pin: Partial<CanvasSlotPin>): number | undefined {
+  const h = (pin as Partial<PinWithMeasuredHeight>).canvasHeight;
+  return typeof h === 'number' && Number.isFinite(h) && h > 0 ? Math.round(h) : undefined;
+}
+
+function stripMeasuredPinHeight(pin: PinnedItem): PinnedItem {
+  if ((pin as PinWithMeasuredHeight).canvasHeight === undefined) return pin;
+  const { canvasHeight: _dropped, ...rest } = pin as PinWithMeasuredHeight;
+  return rest;
+}
+
+function matchesRestoredStage(
+  entry: PendingRestoredStageEntry,
+  filePath?: string | null,
+  sampleId?: string | null,
+  paperHash?: string | null,
+): boolean {
+  if (filePath && entry.filePath && entry.filePath === filePath) return true;
+  if (sampleId && entry.sampleId && entry.sampleId === sampleId) return true;
+  if (paperHash && entry.paperHash && entry.paperHash === paperHash) return true;
+  return false;
+}
+
+function peekRestoredTabStage(
+  filePath?: string | null,
+  sampleId?: string | null,
+): WorkspaceStage | undefined {
+  const match = pendingRestoredTabStages.find((entry) =>
+    matchesRestoredStage(entry, filePath, sampleId, null),
+  );
+  return match?.canvasStage;
+}
+
+function consumeRestoredTabStage(
+  filePath?: string | null,
+  sampleId?: string | null,
+  paperHash?: string | null,
+): WorkspaceStage | undefined {
+  const idx = pendingRestoredTabStages.findIndex((entry) =>
+    matchesRestoredStage(entry, filePath, sampleId, paperHash),
+  );
+  if (idx < 0) return undefined;
+  const [entry] = pendingRestoredTabStages.splice(idx, 1);
+  return entry.canvasStage;
+}
 
 const canvasStateTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingCanvasStates = new Map<string, PersistedCanvasState>();
@@ -140,53 +255,137 @@ export function reorderPins(items: PinnedItem[], id: string, delta: number): Pin
   return next;
 }
 
+export function getEstimatedCardHeight(pin: Partial<CanvasSlotPin>): number {
+  const measured = getMeasuredPinHeight(pin);
+  if (measured !== undefined) return measured;
+  if (pin.collapsed) return CANVAS_CARD_COLLAPSED_HEIGHT;
+  if (pin.kind === 'note') return CANVAS_CARD_NOTE_HEIGHT;
+  if (pin.kind === 'reference') return 210;
+  if (pin.kind === 'glossary') return 180;
+
+  const width = pin.canvasWidth ?? DEFAULT_CANVAS_CARD_WIDTH;
+  const innerImgWidth = Math.max(120, width - 44);
+  const trimmedTitle = pin.title?.trim() ?? '';
+  const trimmedSubtitle = pin.subtitle?.trim() ?? '';
+  const hasSubtitle = Boolean(trimmedSubtitle && trimmedSubtitle !== trimmedTitle);
+  const chromeH = hasSubtitle ? CANVAS_CARD_CHROME_SUBTITLE_H : CANVAS_CARD_CHROME_BASE_H;
+
+  if (
+    typeof pin.imageWidth === 'number' &&
+    Number.isFinite(pin.imageWidth) &&
+    pin.imageWidth > 0 &&
+    typeof pin.imageHeight === 'number' &&
+    Number.isFinite(pin.imageHeight) &&
+    pin.imageHeight > 0
+  ) {
+    const aspectRatio = pin.imageHeight / pin.imageWidth;
+    const imgH = Math.min(
+      CANVAS_CARD_IMAGE_MAX_H,
+      Math.max(CANVAS_CARD_IMAGE_MIN_H, Math.round(innerImgWidth * aspectRatio)),
+    );
+    return Math.min(380, Math.max(120, imgH + chromeH));
+  }
+
+  if (
+    pin.cropRect &&
+    Number.isFinite(pin.cropRect.width) &&
+    pin.cropRect.width > 0 &&
+    Number.isFinite(pin.cropRect.height) &&
+    pin.cropRect.height > 0
+  ) {
+    const aspectRatio = (pin.cropRect.height * PDF_PAGE_DEFAULT_ASPECT) / pin.cropRect.width;
+    const imgH = Math.min(
+      CANVAS_CARD_IMAGE_MAX_H,
+      Math.max(CANVAS_CARD_IMAGE_MIN_H, Math.round(innerImgWidth * aspectRatio)),
+    );
+    return Math.min(380, Math.max(120, imgH + chromeH));
+  }
+
+  if (pin.kind === 'figure' || pin.kind === 'snip') {
+    return CANVAS_CARD_TALL_FALLBACK_HEIGHT;
+  }
+  return CANVAS_CARD_FALLBACK_HEIGHT;
+}
+
 export function findNextCanvasSlot(
-  existingPins: ReadonlyArray<
-    Pick<PinnedItem, 'canvasX' | 'canvasY' | 'sticky'> & { canvasWidth?: number }
-  >,
+  existingPins: ReadonlyArray<CanvasSlotPin>,
   viewport?: CanvasViewportState,
+  candidate?: Partial<CanvasSlotPin>,
 ): { x: number; y: number } {
   const vp = viewport ?? DEFAULT_CANVAS_VIEWPORT;
   const scale = vp.scale > 0 ? vp.scale : 1;
   const baseX = Math.round((200 - vp.x) / scale - 128);
   const baseY = Math.max(CANVAS_SLOT_MIN_Y, Math.round((CANVAS_SLOT_GHOST_CLEAR_Y - vp.y) / scale));
-  const placed = existingPins.filter(
-    (p) => !p.sticky && typeof p.canvasX === 'number' && typeof p.canvasY === 'number',
-  );
+  const placed = existingPins
+    .filter((p) => !p.sticky && typeof p.canvasX === 'number' && typeof p.canvasY === 'number')
+    .map((p) => ({
+      x: p.canvasX!,
+      y: p.canvasY!,
+      w: p.canvasWidth ?? (p.kind === 'note' ? DEFAULT_CANVAS_NOTE_WIDTH : DEFAULT_CANVAS_CARD_WIDTH),
+      h: getEstimatedCardHeight(p),
+    }));
 
-  const hasOverlap = (tx: number, ty: number) =>
+  const candW =
+    candidate?.canvasWidth ??
+    (candidate?.kind === 'note' ? DEFAULT_CANVAS_NOTE_WIDTH : DEFAULT_CANVAS_CARD_WIDTH);
+  const candH = candidate ? getEstimatedCardHeight(candidate) : CANVAS_CARD_FALLBACK_HEIGHT;
+
+  const hasOverlap = (tx: number, ty: number): boolean =>
     placed.some((c) => {
-      const cx = c.canvasX ?? 0;
-      const cy = c.canvasY ?? 0;
-      const minDx =
-        tx >= cx
-          ? Math.max(CANVAS_SLOT_MIN_DX, (c.canvasWidth ?? DEFAULT_CANVAS_CARD_WIDTH) + 28)
-          : CANVAS_SLOT_MIN_DX;
-      return Math.abs(cx - tx) < minDx && Math.abs(cy - ty) < CANVAS_SLOT_MIN_DY;
+      const xOverlaps =
+        tx < c.x + c.w + CANVAS_CARD_HORIZONTAL_GAP &&
+        tx + candW + CANVAS_CARD_HORIZONTAL_GAP > c.x;
+      const yOverlaps =
+        ty < c.y + c.h + CANVAS_CARD_VERTICAL_GAP &&
+        ty + candH + CANVAS_CARD_VERTICAL_GAP > c.y;
+      return xOverlaps && yOverlaps;
     });
 
-  // Search tidy 2-column rows first (fits comfortably inside Split view), expanding to 3 columns below
-  const maxCols = 3;
-  for (let row = 0; row < 24; row++) {
-    const colsThisRow = row < 2 ? 2 : maxCols;
-    for (let col = 0; col < colsThisRow; col++) {
-      const tx = Math.round(baseX + col * CANVAS_SLOT_STEP_X);
-      const ty = Math.max(CANVAS_SLOT_MIN_Y, Math.round(baseY + row * CANVAS_SLOT_STEP_Y));
-      if (!hasOverlap(tx, ty)) {
-        return { x: tx, y: ty };
+  // Compute shortest-column candidate across tidy 2-column Split layout, guaranteeing real 2D clearance
+  const colCount = 2;
+  let bestSlot: { x: number; y: number } | null = null;
+
+  for (let col = 0; col < colCount; col++) {
+    const colX = Math.round(baseX + col * CANVAS_SLOT_STEP_X);
+    let maxBottom = baseY - CANVAS_CARD_VERTICAL_GAP;
+    for (const c of placed) {
+      const xIntersects =
+        colX < c.x + c.w + CANVAS_CARD_HORIZONTAL_GAP &&
+        colX + candW + CANVAS_CARD_HORIZONTAL_GAP > c.x;
+      if (xIntersects) {
+        maxBottom = Math.max(maxBottom, c.y + c.h);
+      }
+    }
+    let ty = Math.max(
+      CANVAS_SLOT_MIN_Y,
+      Math.max(baseY, Math.round(maxBottom + CANVAS_CARD_VERTICAL_GAP)),
+    );
+
+    for (let guard = 0; guard < 120 && hasOverlap(colX, ty); guard++) {
+      let nextTy = ty + CANVAS_CARD_VERTICAL_GAP;
+      for (const c of placed) {
+        const xIntersects =
+          colX < c.x + c.w + CANVAS_CARD_HORIZONTAL_GAP &&
+          colX + candW + CANVAS_CARD_HORIZONTAL_GAP > c.x;
+        const yIntersects =
+          ty < c.y + c.h + CANVAS_CARD_VERTICAL_GAP &&
+          ty + candH + CANVAS_CARD_VERTICAL_GAP > c.y;
+        if (xIntersects && yIntersects) {
+          nextTy = Math.max(nextTy, Math.round(c.y + c.h + CANVAS_CARD_VERTICAL_GAP));
+        }
+      }
+      ty = nextTy;
+    }
+
+    if (!hasOverlap(colX, ty)) {
+      if (!bestSlot || ty < bestSlot.y) {
+        bestSlot = { x: colX, y: ty };
       }
     }
   }
 
-  for (let idx = 0; idx < 200; idx++) {
-    const tx = Math.round(baseX + ((idx % 6) + maxCols) * CANVAS_SLOT_STEP_X);
-    const ty = Math.max(
-      CANVAS_SLOT_MIN_Y,
-      Math.round(baseY + Math.floor(idx / 6) * CANVAS_SLOT_STEP_Y),
-    );
-    if (!hasOverlap(tx, ty)) {
-      return { x: tx, y: ty };
-    }
+  if (bestSlot) {
+    return bestSlot;
   }
 
   return {
@@ -226,7 +425,9 @@ function createEmptyTab(init: {
   fileName: string;
   filePath?: string | null;
   sampleId?: string | null;
+  canvasStage?: WorkspaceStage;
 }): PaperTabSession {
+  const initialStage = init.canvasStage ?? 'pure';
   return {
     id: init.id,
     fileName: init.fileName,
@@ -261,8 +462,8 @@ function createEmptyTab(init: {
     activeTermLookup: null,
     termHistory: [],
     paperTerms: [],
-    canvasStage: 'pure',
-    canvasRevealed: false,
+    canvasStage: initialStage,
+    canvasRevealed: initialStage === 'full',
     canvasViewport: { ...DEFAULT_CANVAS_VIEWPORT },
     canvasEdges: [],
     canvasGroups: [],
@@ -271,11 +472,12 @@ function createEmptyTab(init: {
 
 function persistOpenTabList(tabs: PaperTabSession[], activeTabId: string | null) {
   const persistable = tabs.filter((tab) => tab.filePath || tab.sampleId);
-  const descriptors: PersistedTabDescriptor[] = persistable.map((tab) => ({
+  const descriptors: StoredTabDescriptor[] = persistable.map((tab) => ({
     filePath: tab.filePath,
     sampleId: tab.sampleId,
     fileName: tab.fileName,
     paperHash: tab.paperHash,
+    ...(tab.canvasStage ? { canvasStage: tab.canvasStage } : {}),
   }));
   const activeIndex = activeTabId
     ? persistable.findIndex((tab) => tab.id === activeTabId)
@@ -289,6 +491,7 @@ export interface CreateTabOptions {
   fileName: string;
   filePath?: string | null;
   sampleId?: string | null;
+  canvasStage?: WorkspaceStage;
   activate?: boolean;
   persist?: boolean;
 }
@@ -324,6 +527,7 @@ interface TabsState {
       canvasEdges?: CanvasEdge[];
       canvasGroups?: CanvasGroup[];
       canvasViewport?: CanvasViewportState;
+      canvasStage?: WorkspaceStage;
       skipPersist?: boolean;
     },
   ) => void;
@@ -361,6 +565,7 @@ interface TabsState {
   setTabCanvasStage: (tabId: string, stage: WorkspaceStage, revealed?: boolean) => void;
   setCanvasViewport: (tabId: string, vp: CanvasViewportState) => void;
   updatePinCanvas: (tabId: string, pinId: string, patch: PinCanvasPatch) => void;
+  updatePinCanvasHeight: (tabId: string, pinId: string, height: number) => void;
   addCanvasNote: (
     tabId: string,
     note: { x: number; y: number; pageNumber: number; title?: string; noteText?: string },
@@ -439,11 +644,15 @@ export const useTabsStore = create<TabsState>((set, get) => ({
 
   createTab: (init) => {
     const id = `tab-${Date.now()}-${++tabCounter}`;
+    const restoredStage = isValidWorkspaceStage(init.canvasStage)
+      ? init.canvasStage
+      : peekRestoredTabStage(init.filePath, init.sampleId);
     const tab = createEmptyTab({
       id,
       fileName: init.fileName,
       filePath: init.filePath,
       sampleId: init.sampleId,
+      canvasStage: restoredStage,
     });
     const shouldActivate = init.activate ?? true;
     const shouldPersist = init.persist ?? true;
@@ -468,6 +677,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     const index = tabs.findIndex((item) => item.id === tabId);
     if (index < 0) return;
     const target = tabs[index];
+    clearTabAutoPlacedPins(tabId);
     if (target.paperHash) {
       flushPendingCanvasStateSaves(target.paperHash);
     }
@@ -493,6 +703,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     const translationStore = useTranslationStore.getState();
     for (const tab of tabs) {
       if (tab.id === keepTabId) continue;
+      clearTabAutoPlacedPins(tab.id);
       if (tab.paperHash) {
         flushPendingCanvasStateSaves(tab.paperHash);
       }
@@ -519,6 +730,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   installDocument: (tabId, payload) => {
     set((state) => {
       const tabs = updateTabInList(state.tabs, tabId, (tab) => {
+        clearTabAutoPlacedPins(tabId);
         const savedVp = payload.canvasViewport;
         const vp: CanvasViewportState =
           savedVp &&
@@ -537,7 +749,10 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         const restoredPins: PinnedItem[] = [];
         for (const item of payload.pins ?? []) {
           const hasCoords = typeof item.canvasX === 'number' && typeof item.canvasY === 'number';
-          const slot = hasCoords ? null : findNextCanvasSlot(restoredPins, vp);
+          const slot = hasCoords ? null : findNextCanvasSlot(restoredPins, vp, item);
+          if (!hasCoords) {
+            markAutoPlacedPin(tabId, item.id);
+          }
           restoredPins.push({
             ...item,
             canvasX: item.canvasX ?? slot?.x,
@@ -567,12 +782,42 @@ export const useTabsStore = create<TabsState>((set, get) => ({
           ? cloneGroups(payload.canvasGroups)
           : (tab.canvasGroups ?? []);
         const hasPins = restoredPins.length > 0 || restoredGroups.length > 0;
+        const resolvedFilePath = payload.filePath !== undefined ? payload.filePath : tab.filePath;
+        const consumedStage = consumeRestoredTabStage(
+          resolvedFilePath,
+          tab.sampleId,
+          payload.paperHash,
+        );
+        const explicitStage = isValidWorkspaceStage(payload.canvasStage)
+          ? payload.canvasStage
+          : consumedStage;
+
+        let nextCanvasStage: WorkspaceStage;
+        let nextCanvasRevealed: boolean;
+        if (explicitStage === 'full') {
+          nextCanvasStage = 'full';
+          nextCanvasRevealed = true;
+        } else if (explicitStage === 'split') {
+          nextCanvasStage = hasPins ? 'split' : 'pure';
+          nextCanvasRevealed = hasPins;
+        } else if (explicitStage === 'pure') {
+          nextCanvasStage = 'pure';
+          nextCanvasRevealed = false;
+        } else {
+          nextCanvasStage = tab.canvasRevealed
+            ? (tab.canvasStage ?? 'split')
+            : hasPins
+              ? 'split'
+              : 'pure';
+          nextCanvasRevealed = Boolean(tab.canvasRevealed || hasPins);
+        }
+
         return {
           ...tab,
           pdfDoc: payload.pdfDoc,
           paperHash: payload.paperHash,
           fileName: payload.fileName,
-          filePath: payload.filePath !== undefined ? payload.filePath : tab.filePath,
+          filePath: resolvedFilePath,
           numPages: payload.pdfDoc.numPages,
           currentPage: Math.min(
             payload.pdfDoc.numPages,
@@ -584,8 +829,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
           error: null,
           highlights: payload.highlights ?? [],
           pinnedItems: restoredPins,
-          canvasStage: tab.canvasRevealed ? tab.canvasStage ?? 'split' : hasPins ? 'split' : 'pure',
-          canvasRevealed: tab.canvasRevealed || hasPins,
+          canvasStage: nextCanvasStage,
+          canvasRevealed: nextCanvasRevealed,
           canvasViewport: vp,
           canvasEdges: restoredEdges,
           canvasGroups: restoredGroups,
@@ -684,7 +929,12 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       return false;
     }
     const hasCoords = typeof input.canvasX === 'number' && typeof input.canvasY === 'number';
-    const slot = hasCoords ? null : findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport);
+    const slot = hasCoords ? null : findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport, input);
+    if (!hasCoords) {
+      markAutoPlacedPin(tabId, input.id);
+    } else {
+      clearAutoPlacedPin(tabId, input.id);
+    }
     const item: PinnedItem = {
       ...input,
       createdAt: input.createdAt ?? Date.now(),
@@ -718,7 +968,20 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     ) {
       return false;
     }
-    const slot = pos ?? findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport);
+    const candidate: Partial<CanvasSlotPin> = {
+      kind: asset.kind,
+      title: asset.label,
+      subtitle: asset.caption,
+      cropRect: asset.cropRect,
+      imageUrl: asset.imageUrl,
+      canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+    };
+    const slot = pos ?? findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport, candidate);
+    if (!pos) {
+      markAutoPlacedPin(tabId, asset.key);
+    } else {
+      clearAutoPlacedPin(tabId, asset.key);
+    }
     const item: PinnedItem = {
       id: asset.key,
       assetKey: asset.key,
@@ -756,7 +1019,19 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     ) {
       return false;
     }
-    const slot = pos ?? findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport);
+    const slot =
+      pos ??
+      findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport, {
+        kind: 'reference',
+        title: reference.title,
+        subtitle: reference.authors,
+        canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+      });
+    if (!pos) {
+      markAutoPlacedPin(tabId, reference.key);
+    } else {
+      clearAutoPlacedPin(tabId, reference.key);
+    }
     const item: PinnedItem = {
       id: reference.key,
       assetKey: reference.key,
@@ -790,7 +1065,19 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     if (!tab || tab.pinnedItems.some((item) => item.id === id || item.assetKey === id)) {
       return false;
     }
-    const slot = pos ?? findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport);
+    const slot =
+      pos ??
+      findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport, {
+        kind: 'glossary',
+        title: entry.term,
+        subtitle: entry.expansion,
+        canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+      });
+    if (!pos) {
+      markAutoPlacedPin(tabId, id);
+    } else {
+      clearAutoPlacedPin(tabId, id);
+    }
     const item: PinnedItem = {
       id,
       assetKey: id,
@@ -822,9 +1109,21 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
         const hasCoords = typeof canvasX === 'number' && typeof canvasY === 'number';
-        const slot = hasCoords ? null : findNextCanvasSlot(current.pinnedItems, current.canvasViewport);
+        const slot = hasCoords
+          ? null
+          : findNextCanvasSlot(current.pinnedItems, current.canvasViewport, {
+              kind: 'snip',
+              title,
+              cropRect,
+              imageUrl,
+              canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+            });
+        const id = `snip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        if (!hasCoords) {
+          markAutoPlacedPin(tabId, id);
+        }
         const item: PinnedItem = {
-          id: `snip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id,
           kind: 'snip',
           automaticTitle: !title,
           title: title || t('snip.pageTitle', { page: pageNumber }),
@@ -851,6 +1150,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   unpinItem: (tabId, id) =>
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
+        clearAutoPlacedPin(tabId, id);
         const nextPins = current.pinnedItems.filter((item) => item.id !== id);
         const prevEdges = current.canvasEdges ?? [];
         const nextEdges = prevEdges.filter((edge) => edge.fromId !== id && edge.toId !== id);
@@ -872,14 +1172,14 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
         const nextPins = current.pinnedItems.map((item) =>
           item.id === id
-            ? {
+            ? stripMeasuredPinHeight({
                 ...item,
                 originalCropRect: item.originalCropRect ?? item.cropRect,
                 originalImageUrl:
                   item.originalImageUrl ?? (item.originalCropRect ? undefined : item.imageUrl),
                 cropRect,
                 imageUrl,
-              }
+              })
             : item,
         );
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
@@ -901,7 +1201,14 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         const rect = target.originalCropRect;
         const img = target.originalImageUrl ?? fallbackImageUrl ?? target.imageUrl;
         const nextPins = current.pinnedItems.map((item) =>
-          item.id === id ? { ...item, cropRect: rect, imageUrl: img, originalImageUrl: img } : item,
+          item.id === id
+            ? stripMeasuredPinHeight({
+                ...item,
+                cropRect: rect,
+                imageUrl: img,
+                originalImageUrl: img,
+              })
+            : item,
         );
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
         return {
@@ -918,7 +1225,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
         const nextPins = current.pinnedItems.map((item) =>
-          item.id === id ? { ...item, collapsed: !item.collapsed } : item,
+          item.id === id ? stripMeasuredPinHeight({ ...item, collapsed: !item.collapsed }) : item,
         );
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
         return { ...current, pinnedItems: nextPins };
@@ -950,6 +1257,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
 
   clearPinnedItems: (tabId) => {
     const previous = get().tabs.find((item) => item.id === tabId)?.pinnedItems ?? [];
+    clearTabAutoPlacedPins(tabId);
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, []);
@@ -976,8 +1284,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     })),
 
   setTabCanvasStage: (tabId, stage, revealed) =>
-    set((state) =>
-      patchTab(state, tabId, (current) => {
+    set((state) => {
+      const next = patchTab(state, tabId, (current) => {
         const nextRevealed =
           revealed !== undefined ? revealed : Boolean(current.canvasRevealed || stage !== 'pure');
         if (current.canvasStage === stage && Boolean(current.canvasRevealed) === nextRevealed) {
@@ -988,8 +1296,15 @@ export const useTabsStore = create<TabsState>((set, get) => ({
           canvasStage: stage,
           canvasRevealed: nextRevealed,
         };
-      }),
-    ),
+      });
+      if ('tabs' in next && next.tabs !== state.tabs) {
+        const updatedTab = next.tabs.find((tab) => tab.id === tabId);
+        if (updatedTab && (updatedTab.filePath || updatedTab.sampleId)) {
+          persistOpenTabList(next.tabs, state.activeTabId);
+        }
+      }
+      return next;
+    }),
 
   setCanvasViewport: (tabId, vp) =>
     set((state) =>
@@ -1023,6 +1338,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     set((state) =>
       patchTab(state, tabId, (current) => {
         let changed = false;
+        const movedManually = patch.canvasX !== undefined || patch.canvasY !== undefined;
+        const invalidatesHeight =
+          patch.canvasWidth !== undefined || patch.collapsed !== undefined;
         const nextPins = current.pinnedItems.map((item) => {
           if (item.id !== pinId) return item;
           const patchKeys = Object.keys(patch) as Array<keyof PinCanvasPatch>;
@@ -1031,17 +1349,108 @@ export const useTabsStore = create<TabsState>((set, get) => ({
             (patch.title !== undefined && item.automaticTitle !== false);
           if (!differs) return item;
           changed = true;
-          return {
+          if (movedManually) {
+            clearAutoPlacedPin(tabId, pinId);
+          }
+          const updated: PinnedItem = {
             ...item,
             ...patch,
             ...(patch.title !== undefined ? { automaticTitle: false } : {}),
           };
+          return invalidatesHeight ? stripMeasuredPinHeight(updated) : updated;
         });
         if (!changed) return current;
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
         return { ...current, pinnedItems: nextPins };
       }),
     ),
+
+  updatePinCanvasHeight: (tabId, pinId, height) => {
+    if (!Number.isFinite(height) || height < 40) return;
+    const roundedHeight = Math.round(height);
+    set((state) =>
+      patchTab(state, tabId, (current) => {
+        const target = current.pinnedItems.find((item) => item.id === pinId);
+        if (!target) return current;
+        const prevMeasured = getMeasuredPinHeight(target);
+        if (prevMeasured !== undefined && Math.abs(prevMeasured - roundedHeight) <= 2) {
+          return current;
+        }
+
+        let nextPins = current.pinnedItems.map((item) =>
+          item.id === pinId
+            ? ({ ...item, canvasHeight: roundedHeight } as PinnedItem)
+            : item,
+        );
+
+        let positionsChanged = false;
+        if (
+          !target.sticky &&
+          typeof target.canvasX === 'number' &&
+          typeof target.canvasY === 'number'
+        ) {
+          const worldSorted = nextPins
+            .filter(
+              (item) =>
+                !item.sticky &&
+                typeof item.canvasX === 'number' &&
+                typeof item.canvasY === 'number',
+            )
+            .sort((a, b) => (a.canvasY ?? 0) - (b.canvasY ?? 0));
+
+          const yUpdates = new Map<string, number>();
+          const getCurY = (item: PinnedItem) => yUpdates.get(item.id) ?? (item.canvasY ?? 0);
+          const getCurW = (item: PinnedItem) =>
+            item.canvasWidth ??
+            (item.kind === 'note' ? DEFAULT_CANVAS_NOTE_WIDTH : DEFAULT_CANVAS_CARD_WIDTH);
+          const getCurH = (item: PinnedItem) => getEstimatedCardHeight(item);
+
+          const targetIdx = worldSorted.findIndex((item) => item.id === pinId);
+          if (targetIdx >= 0) {
+            const shiftedOrTrigger = new Set<string>([pinId]);
+            for (let i = targetIdx; i < worldSorted.length; i++) {
+              const upper = worldSorted[i];
+              if (!shiftedOrTrigger.has(upper.id)) continue;
+              const upperX = upper.canvasX ?? 0;
+              const upperY = getCurY(upper);
+              const upperW = getCurW(upper);
+              const upperH = getCurH(upper);
+              const requiredTop = Math.round(upperY + upperH + CANVAS_CARD_VERTICAL_GAP);
+
+              for (let j = i + 1; j < worldSorted.length; j++) {
+                const lower = worldSorted[j];
+                if (!autoPlacedPinKeys.has(autoPlacedKey(tabId, lower.id))) continue;
+                const lowerX = lower.canvasX ?? 0;
+                const lowerY = getCurY(lower);
+                const lowerW = getCurW(lower);
+                const sameColumn =
+                  lowerX < upperX + upperW + CANVAS_CARD_HORIZONTAL_GAP &&
+                  lowerX + lowerW + CANVAS_CARD_HORIZONTAL_GAP > upperX;
+                if (!sameColumn) continue;
+                if (lowerY < requiredTop) {
+                  yUpdates.set(lower.id, requiredTop);
+                  shiftedOrTrigger.add(lower.id);
+                  positionsChanged = true;
+                }
+              }
+            }
+          }
+
+          if (positionsChanged) {
+            nextPins = nextPins.map((item) => {
+              const updatedY = yUpdates.get(item.id);
+              return updatedY !== undefined ? { ...item, canvasY: updatedY } : item;
+            });
+          }
+        }
+
+        if (positionsChanged && current.paperHash) {
+          void desktopAdapter.savePins(current.paperHash, nextPins);
+        }
+        return { ...current, pinnedItems: nextPins };
+      }),
+    );
+  },
 
   addCanvasNote: (tabId, note) => {
     const tab = get().tabs.find((item) => item.id === tabId);
@@ -1191,6 +1600,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         const nextPins = current.pinnedItems.map((item) => {
           if (item.sticky || !memberSet.has(item.id)) return item;
           pinsMoved = true;
+          clearAutoPlacedPin(tabId, item.id);
           return {
             ...item,
             canvasX: (item.canvasX ?? 0) + dx,
@@ -1461,18 +1871,37 @@ export const useTabsStore = create<TabsState>((set, get) => ({
 }));
 
 export async function loadSavedSessionTabs(): Promise<{
-  tabs: PersistedTabDescriptor[];
+  tabs: StoredTabDescriptor[];
   activeIndex: number;
 }> {
+  pendingRestoredTabStages.length = 0;
   const saved = await desktopAdapter.getKv<{
-    tabs?: PersistedTabDescriptor[];
+    tabs?: StoredTabDescriptor[];
     activeIndex?: number;
   }>(OPEN_TABS_KV_KEY);
-  const tabs = Array.isArray(saved?.tabs)
-    ? saved.tabs.filter((desc): desc is PersistedTabDescriptor =>
-        Boolean(desc && (desc.filePath || desc.sampleId) && typeof desc.fileName === 'string'),
-      )
+  const tabs: StoredTabDescriptor[] = Array.isArray(saved?.tabs)
+    ? saved.tabs
+        .filter((desc): desc is StoredTabDescriptor =>
+          Boolean(desc && (desc.filePath || desc.sampleId) && typeof desc.fileName === 'string'),
+        )
+        .map((desc) => ({
+          filePath: desc.filePath,
+          sampleId: desc.sampleId,
+          fileName: desc.fileName,
+          paperHash: desc.paperHash,
+          ...(isValidWorkspaceStage(desc.canvasStage) ? { canvasStage: desc.canvasStage } : {}),
+        }))
     : [];
+  for (const desc of tabs) {
+    if (desc.canvasStage) {
+      pendingRestoredTabStages.push({
+        filePath: desc.filePath,
+        sampleId: desc.sampleId,
+        paperHash: desc.paperHash,
+        canvasStage: desc.canvasStage,
+      });
+    }
+  }
   if (tabs.length === 0) {
     return { tabs: [], activeIndex: -1 };
   }

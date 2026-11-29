@@ -46,11 +46,14 @@ import { StickyCornerDock } from './StickyCornerDock';
 
 const MIN_INTERACTIVE_SCALE = 0.42;
 const MAX_INTERACTIVE_SCALE = 1.9;
+const MIN_FIT_SCALE = 0.25;
 const MIN_INV_SCALE = 0.54;
 const MAX_INV_SCALE = 2.35;
 const LOW_ZOOM_GRID_THRESHOLD = 0.58;
 const WHEEL_COMMIT_DEBOUNCE_MS = 160;
 const RESIZE_REFIT_DEBOUNCE_MS = 160;
+const RESIZE_REFIT_THRESHOLD_PX = 24;
+const RESTORE_VIEWPORT_GRACE_MS = 750;
 const EMPTY_PINS: PinnedItem[] = [];
 const EMPTY_EDGES: CanvasEdge[] = [];
 const EMPTY_GROUPS: CanvasGroup[] = [];
@@ -467,8 +470,9 @@ const CANVAS_SCOPED_CSS = `
 }
 `;
 
-function clampInteractiveScale(scale: number): number {
-  return Math.min(MAX_INTERACTIVE_SCALE, Math.max(MIN_INTERACTIVE_SCALE, Number(scale.toFixed(3))));
+function clampInteractiveScale(scale: number, currentScale = MIN_INTERACTIVE_SCALE): number {
+  const floor = Math.min(MIN_INTERACTIVE_SCALE, Math.max(MIN_FIT_SCALE, currentScale));
+  return Math.min(MAX_INTERACTIVE_SCALE, Math.max(floor, Number(scale.toFixed(3))));
 }
 
 function escapeAttr(value: string): string {
@@ -616,6 +620,16 @@ export function InfinitePinCanvas({
   const lastFittedWidthRef = useRef(0);
   const lastFittedSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const lastMeasuredSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const restoreGraceUntilRef = useRef<number>(Date.now() + RESTORE_VIEWPORT_GRACE_MS);
+  const prevWorkspaceStageRef = useRef(workspaceStage);
+  const prevTabOrScopeRef = useRef<string>(`${scope}:${resolvedTabId ?? ''}`);
+  const lastCommittedVpRef = useRef<CanvasViewportState | null>(null);
+  const scopeRef = useRef<CanvasScope>(scope);
+  scopeRef.current = scope;
+  const resolvedTabIdRef = useRef<string | null>(resolvedTabId);
+  resolvedTabIdRef.current = resolvedTabId;
+  const cardHeightRoRef = useRef<ResizeObserver | null>(null);
+  const observedCardElsRef = useRef<Set<HTMLElement>>(new Set());
   const pendingFitRef = useRef<{ needed: boolean; card: CanvasCardItem | null; animate?: boolean }>({
     needed: false,
     card: null,
@@ -677,8 +691,9 @@ export function InfinitePinCanvas({
       const clean: CanvasViewportState = {
         x: Math.round(vp.x * 10) / 10,
         y: Math.round(vp.y * 10) / 10,
-        scale: clampInteractiveScale(vp.scale),
+        scale: Math.min(2.4, Math.max(MIN_FIT_SCALE, Number(vp.scale.toFixed(3)))),
       };
+      lastCommittedVpRef.current = clean;
       if (scope === 'cross') {
         useCrossCanvasStore.getState().setCrossViewport(clean);
       } else if (resolvedTabId) {
@@ -707,9 +722,38 @@ export function InfinitePinCanvas({
 
   // Sync DOM viewport whenever store viewport or scope/tab changes
   useEffect(() => {
+    const tabScopeKey = `${scope}:${resolvedTabId ?? ''}`;
+    const tabOrScopeChanged = prevTabOrScopeRef.current !== tabScopeKey;
+    prevTabOrScopeRef.current = tabScopeKey;
+
+    const lastCommitted = lastCommittedVpRef.current;
+    const isExternalViewportHydration =
+      !lastCommitted ||
+      Math.abs(lastCommitted.x - storeViewport.x) > 0.5 ||
+      Math.abs(lastCommitted.y - storeViewport.y) > 0.5 ||
+      Math.abs(lastCommitted.scale - storeViewport.scale) > 0.005;
+
+    if (tabOrScopeChanged || isExternalViewportHydration) {
+      window.clearTimeout(resizeFitTimerRef.current);
+      restoreGraceUntilRef.current = Date.now() + RESTORE_VIEWPORT_GRACE_MS;
+      if (tabOrScopeChanged) {
+        lastMeasuredSizeRef.current = { width: 0, height: 0 };
+        lastFittedSizeRef.current = { width: 0, height: 0 };
+      }
+    }
+
     vpRef.current = { ...storeViewport };
     applyViewportDom(vpRef.current);
   }, [storeViewport.x, storeViewport.y, storeViewport.scale, scope, resolvedTabId, applyViewportDom]);
+
+  // Explicit split <-> full stage toggle while mounted clears post-mount restore grace
+  useEffect(() => {
+    const prevStage = prevWorkspaceStageRef.current;
+    prevWorkspaceStageRef.current = workspaceStage;
+    if (prevStage !== workspaceStage && prevStage !== 'pure' && workspaceStage !== 'pure') {
+      restoreGraceUntilRef.current = 0;
+    }
+  }, [workspaceStage]);
 
   // Clear stale selection & menu when switching scope or tab
   useEffect(() => {
@@ -762,7 +806,8 @@ export function InfinitePinCanvas({
         const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
           `[data-card-id="${escapeAttr(focusCard.id)}"]`,
         );
-        const h = domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : 170;
+        const h =
+          domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : (focusCard.canvasHeight ?? 170);
         const scale = Math.max(0.76, Math.min(1.0, vpRef.current.scale));
         const centerRegionX = padLeft + Math.max(140, r.width - padLeft - padRight) * 0.5;
         const nextVp: CanvasViewportState = {
@@ -789,7 +834,7 @@ export function InfinitePinCanvas({
         const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
           `[data-card-id="${escapeAttr(c.id)}"]`,
         );
-        const h = domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : 185;
+        const h = domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : (c.canvasHeight ?? 185);
         minX = Math.min(minX, box.x);
         minY = Math.min(minY, box.y);
         maxX = Math.max(maxX, box.x + box.width);
@@ -823,7 +868,10 @@ export function InfinitePinCanvas({
       const availH = Math.max(160, r.height - padTop - padBot);
       const spanW = Math.max(1, maxX - minX);
       const spanH = Math.max(1, maxY - minY);
-      const scale = Math.max(0.45, Math.min(1.0, Math.min(availW / spanW, availH / spanH)));
+      const scale = Math.max(
+        MIN_FIT_SCALE,
+        Math.min(1.0, Math.min(availW / spanW, availH / spanH)),
+      );
       const nextVp: CanvasViewportState = {
         scale: Number(scale.toFixed(3)),
         x: Math.round(padLeft + Math.max(0, (availW - spanW * scale) / 2) - minX * scale),
@@ -877,6 +925,70 @@ export function InfinitePinCanvas({
     }, 280);
   }, [termSheetOpen]);
 
+  // Shared card-height ResizeObserver (single instance, mounted before viewport observer)
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      if (scopeRef.current !== 'paper' || !resolvedTabIdRef.current) return;
+      const tabIdToUpdate = resolvedTabIdRef.current;
+      const tabsStore = useTabsStore.getState();
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement;
+        const cardId = el.dataset.cardId;
+        if (!cardId) continue;
+        const measured = Math.round(el.offsetHeight || entry.contentRect.height);
+        if (measured >= 40) {
+          tabsStore.updatePinCanvasHeight(tabIdToUpdate, cardId, measured);
+        }
+      }
+    });
+    cardHeightRoRef.current = ro;
+    const observed = observedCardElsRef.current;
+    return () => {
+      ro.disconnect();
+      cardHeightRoRef.current = null;
+      observed.clear();
+    };
+  }, []);
+
+  // Observe rendered single-paper world cards so actual decoded heights prevent column overlap
+  useEffect(() => {
+    const layer = cardsLayerRef.current;
+    const ro = cardHeightRoRef.current;
+    const observed = observedCardElsRef.current;
+    if (!layer || scope !== 'paper' || !resolvedTabId) {
+      if (ro) {
+        for (const el of observed) ro.unobserve(el);
+      }
+      observed.clear();
+      return;
+    }
+
+    const currentEls = new Set(
+      Array.from(layer.querySelectorAll<HTMLElement>('[data-card-id]')),
+    );
+    if (ro) {
+      for (const el of [...observed]) {
+        if (!currentEls.has(el)) {
+          ro.unobserve(el);
+          observed.delete(el);
+        }
+      }
+    }
+    const tabsStore = useTabsStore.getState();
+    for (const el of currentEls) {
+      if (ro && !observed.has(el)) {
+        ro.observe(el);
+        observed.add(el);
+      }
+      const cardId = el.dataset.cardId;
+      const measured = Math.round(el.offsetHeight);
+      if (cardId && measured >= 40) {
+        tabsStore.updatePinCanvasHeight(resolvedTabId, cardId, measured);
+      }
+    }
+  }, [scope, resolvedTabId, worldCards]);
+
   // ResizeObserver viewport sync (ref-backed fitView prevents teardown/re-observe loops)
   useEffect(() => {
     const vpEl = viewportRef.current;
@@ -891,20 +1003,26 @@ export function InfinitePinCanvas({
         pendingFitRef.current = { needed: false, card: null, animate: false };
         lastFittedWidthRef.current = rect.width;
         lastMeasuredSizeRef.current = { width: rect.width, height: rect.height };
+        lastFittedSizeRef.current = { width: rect.width, height: rect.height };
         fitViewRef.current(focusCard, Boolean(animate));
         return;
       }
 
       const prev = lastMeasuredSizeRef.current;
-      // Record first visible measurement without clobbering a persisted/restored viewport
-      if (prev.width === 0 && prev.height === 0) {
+      // Record initial measurement & absorb post-mount/tab-switch settle without clobbering restored viewport
+      if (
+        (prev.width === 0 && prev.height === 0) ||
+        Date.now() < restoreGraceUntilRef.current
+      ) {
+        window.clearTimeout(resizeFitTimerRef.current);
         lastMeasuredSizeRef.current = { width: rect.width, height: rect.height };
+        lastFittedSizeRef.current = { width: rect.width, height: rect.height };
         lastFittedWidthRef.current = rect.width;
         return;
       }
 
-      const widthChanged = Math.abs(rect.width - prev.width) > 4;
-      const heightChanged = Math.abs(rect.height - prev.height) > 4;
+      const widthChanged = Math.abs(rect.width - prev.width) > RESIZE_REFIT_THRESHOLD_PX;
+      const heightChanged = Math.abs(rect.height - prev.height) > RESIZE_REFIT_THRESHOLD_PX;
       if (!widthChanged && !heightChanged) return;
 
       lastMeasuredSizeRef.current = { width: rect.width, height: rect.height };
@@ -918,6 +1036,7 @@ export function InfinitePinCanvas({
         if (settled.width < 120 || settled.height < 80) return;
         lastMeasuredSizeRef.current = { width: settled.width, height: settled.height };
         if (
+          Date.now() < restoreGraceUntilRef.current ||
           activeInteractionCountRef.current > 0 ||
           Date.now() - lastWheelZoomAtRef.current < 300 ||
           vpEl.dataset.panning === 'true' ||
@@ -930,8 +1049,8 @@ export function InfinitePinCanvas({
         const fitted = lastFittedSizeRef.current;
         if (
           fitted.width > 0 &&
-          Math.abs(settled.width - fitted.width) <= 4 &&
-          Math.abs(settled.height - fitted.height) <= 4
+          Math.abs(settled.width - fitted.width) <= RESIZE_REFIT_THRESHOLD_PX &&
+          Math.abs(settled.height - fitted.height) <= RESIZE_REFIT_THRESHOLD_PX
         ) {
           return;
         }
@@ -969,7 +1088,7 @@ export function InfinitePinCanvas({
       const my = ev.clientY - r.top;
       const prev = vpRef.current;
       const factor = ev.deltaY < 0 ? 1.08 : 0.92;
-      const nextScale = clampInteractiveScale(prev.scale * factor);
+      const nextScale = clampInteractiveScale(prev.scale * factor, prev.scale);
       if (nextScale === prev.scale) return;
 
       const nextX = mx - ((mx - prev.x) / prev.scale) * nextScale;
@@ -2145,7 +2264,7 @@ export function InfinitePinCanvas({
   const handleZoomStep = (factor: number) => {
     const vpEl = viewportRef.current;
     const prev = vpRef.current;
-    const nextScale = clampInteractiveScale(prev.scale * factor);
+    const nextScale = clampInteractiveScale(prev.scale * factor, prev.scale);
     if (nextScale === prev.scale) return;
 
     let nextX = prev.x;
@@ -2195,6 +2314,7 @@ export function InfinitePinCanvas({
       title: pinTitle(item),
       subtitle: item.subtitle,
       pageNumber: item.pageNumber,
+      kind: item.kind,
     });
   }, []);
 

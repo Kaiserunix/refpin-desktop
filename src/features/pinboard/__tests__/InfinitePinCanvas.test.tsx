@@ -1343,7 +1343,7 @@ describe('Wave-2 Hydrogen regressions: fitView ghost measurement, ResizeObserver
     // Initial ResizeObserver observation on mount must NOT overwrite restored viewport
     act(() => {
       observedCallback!([], {} as ResizeObserver);
-      vi.advanceTimersByTime(300);
+      vi.advanceTimersByTime(800);
     });
     expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual({
       x: 185,
@@ -1545,5 +1545,216 @@ describe('Wave-2 Hydrogen regressions: fitView ghost measurement, ResizeObserver
     expect(crossCards).toHaveLength(2);
     expect(crossCards[0].canvasHeight).toBe(350);
     expect(crossCards[1].canvasY).toBe(crossCards[0].canvasY! + 350 + 28);
+  });
+});
+
+describe('Wave-3 Hydrogen regressions: reload viewport guard, 0.25 fitView floor, lightbox kind & card height push-down', () => {
+  it('never clobbers restored viewport during post-reload layout settle or <=24px jitter, yet refits on genuine >24px shifts', () => {
+    vi.useFakeTimers();
+    let viewportRoCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        viewportRoCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    const tabId = createTabWithPins([
+      makePin({ id: 'c1', canvasX: 80, canvasY: 90 }),
+      makePin({ id: 'c2', canvasX: 640, canvasY: 320 }),
+    ]);
+    // Simulate persisted zoom/pan restored from reload
+    useTabsStore.getState().setCanvasViewport(tabId, { x: 118.1, y: -110.7, scale: 1.17 });
+
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+
+    // 1. During 750ms mount grace (e.g. PaperWorkspace 260ms pane width transition 310 -> 743 -> 747),
+    // restored viewport must NOT be clobbered!
+    mockViewportRect(viewport, { left: 0, top: 0, width: 310, height: 860 });
+    act(() => {
+      viewportRoCallback!([], {} as ResizeObserver);
+      vi.advanceTimersByTime(250);
+    });
+    mockViewportRect(viewport, { left: 0, top: 0, width: 743, height: 860 });
+    act(() => {
+      viewportRoCallback!([], {} as ResizeObserver);
+      vi.advanceTimersByTime(160);
+    });
+    mockViewportRect(viewport, { left: 0, top: 0, width: 747, height: 860 });
+    act(() => {
+      viewportRoCallback!([], {} as ResizeObserver);
+      vi.advanceTimersByTime(500);
+    });
+    expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual({
+      x: 118.1,
+      y: -110.7,
+      scale: 1.17,
+    });
+
+    // 2. After grace window, small <=24px scrollbar/border settle (747 -> 763, +16px) still preserves viewport
+    mockViewportRect(viewport, { left: 0, top: 0, width: 763, height: 860 });
+    act(() => {
+      viewportRoCallback!([], {} as ResizeObserver);
+      vi.advanceTimersByTime(250);
+    });
+    expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual({
+      x: 118.1,
+      y: -110.7,
+      scale: 1.17,
+    });
+
+    // 3. Genuine >24px layout shift after mount (e.g. splitter narrowed 763 -> 440) refits cleanly
+    mockViewportRect(viewport, { left: 0, top: 0, width: 440, height: 860 });
+    act(() => {
+      viewportRoCallback!([], {} as ResizeObserver);
+      vi.advanceTimersByTime(180);
+    });
+    const refitted = useTabsStore.getState().tabs[0].canvasViewport!;
+    expect(refitted.scale).not.toBe(1.17);
+    expect(refitted.x + (640 + 256) * refitted.scale).toBeLessThanOrEqual(440);
+  });
+
+  it('allows fitView to scale down to 0.25 on narrow Split+Terms spreads without clipping and preserves --inv-scale clamp', () => {
+    const tabId = createTabWithPins([
+      makePin({ id: 'c1', canvasX: 40, canvasY: 120 }),
+      makePin({ id: 'c2', canvasX: 340, canvasY: 120 }),
+      makePin({ id: 'c3', canvasX: 640, canvasY: 120 }),
+      makePin({ id: 'n1', kind: 'note', title: 'Note', imageUrl: undefined, canvasX: 840, canvasY: 120, canvasWidth: 236 }),
+    ]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    const world = container.querySelector<HTMLDivElement>('[data-canvas-world="true"]')!;
+    const zoomTxt = container.querySelector<HTMLSpanElement>('[data-hud-zoom-text="true"]')!;
+    // Narrow 324px Split+Terms pane width against 1036px card span (40..1076)
+    mockViewportRect(viewport, { left: 0, top: 0, width: 324, height: 760 });
+
+    const fitBtn = container.querySelector<HTMLButtonElement>('[data-hud-fit="true"]')!;
+    act(() => fitBtn.click());
+
+    const vp = useTabsStore.getState().tabs[0].canvasViewport!;
+    // Scale drops below old 0.45 floor (and below 0.42 interactive floor) without being clamped back up!
+    expect(vp.scale).toBeGreaterThanOrEqual(0.25);
+    expect(vp.scale).toBeLessThan(0.35);
+    // Rightmost edge of note card (840 + 236 = 1076) fits strictly inside 324px pane
+    expect(vp.x + 1076 * vp.scale).toBeLessThanOrEqual(324);
+    expect(vp.x + 40 * vp.scale).toBeGreaterThanOrEqual(0);
+    // --inv-scale stays safely clamped at MAX_INV_SCALE (2.350)
+    expect(world.style.getPropertyValue('--inv-scale')).toBe('2.350');
+    expect(zoomTxt.textContent).toBe(`${Math.round(vp.scale * 100)}%`);
+  });
+
+  it('forwards true item.kind into setLightboxItem on renamed world and sticky cards', () => {
+    const renamedTable = makePin({
+      id: 'table:1',
+      kind: 'table',
+      title: 'Figure comparison',
+      canvasX: 60,
+      canvasY: 120,
+    });
+    const renamedFigure = makePin({
+      id: 'figure:1',
+      kind: 'figure',
+      title: 'Transformer Architecture',
+      canvasX: 380,
+      canvasY: 120,
+    });
+    const stickyRenamedTable = makePin({
+      id: 'table:2',
+      kind: 'table',
+      title: 'Figure summary',
+      sticky: true,
+    });
+    const tabId = createTabWithPins([renamedTable, renamedFigure, stickyRenamedTable]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    // 1. Renamed Table ("Figure comparison") -> kind MUST remain 'table'
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-lightbox="table:1"]')!.click();
+    });
+    expect(useOverlayStore.getState().lightboxItem).toMatchObject({
+      title: 'Figure comparison',
+      kind: 'table',
+    });
+
+    // 2. Renamed Figure ("Transformer Architecture") -> kind MUST remain 'figure'
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-lightbox="figure:1"]')!.click();
+    });
+    expect(useOverlayStore.getState().lightboxItem).toMatchObject({
+      title: 'Transformer Architecture',
+      kind: 'figure',
+    });
+
+    // 3. Sticky renamed Table ("Figure summary") -> kind MUST remain 'table'
+    const stickyImg = container.querySelector<HTMLImageElement>('[data-sticky-card-id="table:2"] img')!;
+    act(() => {
+      stickyImg.click();
+    });
+    expect(useOverlayStore.getState().lightboxItem).toMatchObject({
+      title: 'Figure summary',
+      kind: 'table',
+    });
+  });
+
+  it('measures rendered single-paper card height via ResizeObserver and pushes down overlapping auto-placed lower cards', () => {
+    const roCallbacks: ResizeObserverCallback[] = [];
+    class MultiMockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallbacks.push(cb);
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('ResizeObserver', MultiMockResizeObserver);
+
+    const tabId = createTabWithPins([]);
+    const store = useTabsStore.getState();
+    // Auto-place 3 cards without cropRect so card #1 initially gets conservative estimate
+    store.pinItem(tabId, {
+      id: 'fig-a',
+      kind: 'table',
+      title: 'Tall Table',
+      pageNumber: 3,
+      imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    store.pinItem(tabId, {
+      id: 'fig-b',
+      kind: 'table',
+      title: 'Right Table',
+      pageNumber: 4,
+      imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    store.pinItem(tabId, {
+      id: 'tab-below',
+      kind: 'table',
+      title: 'Below Tall Table',
+      pageNumber: 6,
+      imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+    const figAEl = container.querySelector<HTMLElement>('[data-card-id="fig-a"]')!;
+    const figABefore = useTabsStore.getState().tabs[0].pinnedItems.find((p) => p.id === 'fig-a')!;
+    const tabBelowBefore = useTabsStore.getState().tabs[0].pinnedItems.find((p) => p.id === 'tab-below')!;
+    expect(tabBelowBefore.canvasX).toBe(figABefore.canvasX);
+
+    // Simulate Tall Table image finishing decode and expanding DOM offsetHeight to 390px
+    Object.defineProperty(figAEl, 'offsetHeight', { configurable: true, value: 390 });
+    act(() => {
+      // First ResizeObserver instance is the shared card-height observer
+      roCallbacks[0](
+        [{ target: figAEl, contentRect: { height: 390 } } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    });
+
+    const tabBelowAfter = useTabsStore.getState().tabs[0].pinnedItems.find((p) => p.id === 'tab-below')!;
+    expect(tabBelowAfter.canvasY).toBeGreaterThanOrEqual(figABefore.canvasY! + 390 + 28);
   });
 });
