@@ -3,8 +3,13 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
 import { LandingView } from '../LandingView';
+import { TopBar } from '../TopBar';
+import { TabBar } from '../../tabs/TabBar';
 import { TranslateSettingsDialog } from '../../translation/TranslateSettingsDialog';
+import { useLayoutStore } from '../../../state/layoutStore';
+import { useOverlayStore } from '../../../state/overlayStore';
 import { usePreferencesStore } from '../../../state/preferencesStore';
+import { useTabsStore } from '../../../state/tabsStore';
 import { isProfileReadyForTranslation } from '../../../services/desktopTranslator';
 import { DEFAULT_TRANSLATE_PROFILE } from '../../../domain/desktop';
 
@@ -198,5 +203,158 @@ describe('LandingView & Unified Settings UI', () => {
       },
     });
     expect(isProfileReadyForTranslation({ ...DEFAULT_TRANSLATE_PROFILE, apiKey: '' })).toBe(true);
+  });
+
+  it('renders v3 40px quiet shell TabBar with full-canvas scope switch, conditional term dot, and overflow menu', () => {
+    useTabsStore.setState({ tabs: [], activeTabId: null });
+    useLayoutStore.setState({
+      workspaceStage: 'split',
+      canvasScope: 'paper',
+      termSheetOpen: false,
+    });
+    useOverlayStore.setState({
+      paletteOpen: false,
+      backupOpen: false,
+      shortcutsOpen: false,
+      translateSettingsOpen: false,
+    });
+
+    const tabId = useTabsStore.getState().createTab({
+      fileName: 'Attention.pdf',
+      persist: false,
+    });
+
+    const onOpenLocalPicker = vi.fn();
+    const workspaceEvents: string[] = [];
+    const onWorkspaceAction = (ev: Event) => {
+      workspaceEvents.push((ev as CustomEvent<{ action: string }>).detail.action);
+    };
+    window.addEventListener('refpin:workspace-action', onWorkspaceAction);
+
+    const { container, unmount } = render(<TabBar onOpenLocalPicker={onOpenLocalPicker} />);
+
+    // Center canvas scope is hidden in split mode
+    expect(container.querySelector('[data-canvas-scope="paper"]')).toBeNull();
+    // Active term dot is hidden when activeTermLookup is null
+    expect(container.querySelector('[data-term-active-dot="true"]')).toBeNull();
+
+    // Switch stage to full -> center canvas scope switch appears
+    const fullBtn = container.querySelector<HTMLButtonElement>('[data-workspace-stage="full"]');
+    expect(fullBtn).toBeTruthy();
+    act(() => {
+      fullBtn?.click();
+    });
+    expect(useLayoutStore.getState().workspaceStage).toBe('full');
+    const crossBtn = container.querySelector<HTMLButtonElement>('[data-canvas-scope="cross"]');
+    expect(crossBtn).toBeTruthy();
+    act(() => {
+      crossBtn?.click();
+    });
+    expect(useLayoutStore.getState().canvasScope).toBe('cross');
+
+    // Inspect a term -> 5px amber dot appears while term sheet is closed, hides when opened
+    act(() => {
+      useTabsStore.getState().inspectTerm(tabId, {
+        key: 'id:attention',
+        sourceKind: 'lexicon',
+        zh: '注意力',
+        en: 'attention',
+        sourcePage: 1,
+      });
+    });
+    expect(container.querySelector('[data-term-active-dot="true"]')).toBeTruthy();
+
+    const termsBtn = container.querySelector<HTMLButtonElement>('[data-term-sheet-toggle="true"]');
+    act(() => {
+      termsBtn?.click();
+    });
+    expect(useLayoutStore.getState().termSheetOpen).toBe(true);
+    expect(container.querySelector('[data-term-active-dot="true"]')).toBeNull();
+
+    // Open overflow menu and trigger theme switch + export-zip custom event + settings
+    const moreBtn = container.querySelector<HTMLButtonElement>('[data-shell-more-btn="true"]');
+    act(() => {
+      moreBtn?.click();
+    });
+    expect(moreBtn?.getAttribute('aria-expanded')).toBe('true');
+
+    const sepiaBtn = container.querySelector<HTMLButtonElement>('[data-theme-set="sepia"]');
+    act(() => {
+      sepiaBtn?.click();
+    });
+    expect(usePreferencesStore.getState().theme).toBe('sepia');
+
+    const exportZipBtn = container.querySelector<HTMLButtonElement>(
+      '[data-shell-menu-action="export-zip"]',
+    );
+    act(() => {
+      exportZipBtn?.click();
+    });
+    expect(workspaceEvents).toContain('export-zip');
+
+    window.removeEventListener('refpin:workspace-action', onWorkspaceAction);
+    unmount();
+  });
+
+  it('renders v3 Paper Whisper TopBar with reading modes, ruby cycling, jump-back, and reader-mode snip hiding', () => {
+    useLayoutStore.setState({ drawerOpen: false, snipMode: false });
+    usePreferencesStore.setState({
+      translateViewMode: 'overlay',
+      translateProfile: { ...DEFAULT_TRANSLATE_PROFILE, rubyTermMode: 'smart' },
+    });
+
+    const onJumpPage = vi.fn();
+    const onJumpBack = vi.fn();
+    const onZoom = vi.fn();
+    const onFitWidth = vi.fn();
+
+    const { container, unmount } = render(
+      <TopBar
+        numPages={15}
+        currentPage={4}
+        scale={1.0}
+        assetCount={7}
+        translating={true}
+        translatedPages={3}
+        canJumpBack={true}
+        jumpBackPage={2}
+        onJumpBack={onJumpBack}
+        onJumpPage={onJumpPage}
+        onZoom={onZoom}
+        onFitWidth={onFitWidth}
+      />,
+    );
+
+    // Translating progress counter visible while translating
+    expect(container.querySelector('[data-translate-progress="true"]')?.textContent).toContain(
+      '3/15',
+    );
+
+    // Jump-back link fires callback
+    const jumpBackBtn = container.querySelector<HTMLButtonElement>('[data-jump-back-btn="true"]');
+    expect(jumpBackBtn).toBeTruthy();
+    act(() => {
+      jumpBackBtn?.click();
+    });
+    expect(onJumpBack).toHaveBeenCalledTimes(1);
+
+    // Ruby cycles smart -> underline -> all -> off
+    const rubyBtn = container.querySelector<HTMLButtonElement>('[data-ruby-mode]');
+    expect(rubyBtn?.getAttribute('data-ruby-mode')).toBe('smart');
+    act(() => {
+      rubyBtn?.click();
+    });
+    expect(usePreferencesStore.getState().translateProfile.rubyTermMode).toBe('underline');
+
+    // Snip visible in overlay mode, hidden in reader mode
+    expect(container.querySelector('[data-snip-toggle="true"]')).toBeTruthy();
+    const readerBtn = container.querySelector<HTMLButtonElement>('[data-translate-mode="reader"]');
+    act(() => {
+      readerBtn?.click();
+    });
+    expect(usePreferencesStore.getState().translateViewMode).toBe('reader');
+    expect(container.querySelector('[data-snip-toggle="true"]')).toBeNull();
+
+    unmount();
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle,
   Check,
@@ -6,7 +6,6 @@ import {
   Cpu,
   Crosshair,
   Eye,
-  Languages,
   Loader2,
   Play,
   RefreshCw,
@@ -352,12 +351,16 @@ export function BilingualSidePane({
   };
 
   const providerBadge = formatProviderBadge(profile, t);
+  const headerProgressStyle = {
+    '--trans-pct': `${Math.max(progressPct, running ? 8 : 0)}%`,
+    '--trans-active': running ? 1 : 0,
+  } as CSSProperties;
 
   return (
     <aside
       ref={asideRef}
       style={{ width: resolvedWidth }}
-      className="relative flex h-full min-h-0 shrink-0 flex-col border-l border-paper-border bg-paper-card"
+      className="relative flex h-full min-h-0 shrink-0 flex-col border-l border-[var(--hairline)] bg-paper-bg"
     >
       {/* Left-edge Direct-DOM drag resize handle */}
       <div
@@ -372,18 +375,20 @@ export function BilingualSidePane({
         onKeyDown={handleResizeKeyDown}
         className="group absolute -left-1.5 top-0 z-20 flex h-full w-3 cursor-col-resize items-center justify-center focus-visible:outline-none"
       >
-        <span className="h-12 w-1 rounded-full bg-paper-muted/45 opacity-0 transition group-hover:bg-paper-gold group-hover:opacity-100 group-focus-visible:bg-paper-gold group-focus-visible:opacity-100" />
+        <span className="h-full w-px bg-transparent transition-colors group-hover:bg-[var(--amber-line)] group-focus-visible:bg-[var(--amber-line)]" />
       </div>
 
-      {/* Primary Header */}
-      <div className="relative flex h-10 shrink-0 items-center gap-1.5 border-b border-paper-border bg-paper-bg/70 px-3">
-        <Languages className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
-        <span className="truncate text-xs font-semibold text-paper-ink">
+      {/* Quiet Primary Header with 1px hairline translation progress */}
+      <div
+        style={headerProgressStyle}
+        className="paper-whisper-progress flex h-10 shrink-0 items-center gap-2 border-b border-[var(--hairline)] bg-paper-bg px-3.5"
+      >
+        <span className="truncate text-[12px] font-medium text-paper-ink">
           {t('translate.bilingualPaneTitle', { page: currentPage })}
         </span>
         <span
           title={t('translate.done', { done: donePages, total: numPages })}
-          className="shrink-0 rounded bg-paper-goldbg px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-paper-goldtext"
+          className="shrink-0 font-mono text-[11px] text-paper-muted"
         >
           {donePages}/{numPages}
         </span>
@@ -395,9 +400,9 @@ export function BilingualSidePane({
               onClick={stop}
               title={t('translate.pause')}
               aria-label={t('translate.pause')}
-              className="inline-flex items-center gap-1 rounded-md bg-paper-ink px-2 py-1 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
             >
-              <Loader2 className="h-3 w-3 animate-spin" />
+              <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
               <Square className="h-2.5 w-2.5 fill-current" />
             </button>
           ) : (
@@ -407,7 +412,7 @@ export function BilingualSidePane({
                 type="button"
                 onClick={resume}
                 title={t('translate.resume')}
-                className="inline-flex items-center gap-1 rounded-md bg-paper-gold px-2 py-1 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium text-paper-gold transition-colors hover:bg-[var(--amber-soft)]"
               >
                 <Play className="h-2.5 w-2.5 fill-current" />
                 {t('translate.resume')}
@@ -421,7 +426,7 @@ export function BilingualSidePane({
             onClick={() => void handleClearPaperCache()}
             title={t('translate.clearCacheCurrent')}
             aria-label={t('translate.clearCacheCurrent')}
-            className="rounded-md p-1 text-paper-muted transition hover:bg-paper-card hover:text-paper-ink disabled:opacity-40"
+            className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink disabled:opacity-40"
           >
             {clearingCache ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -435,41 +440,27 @@ export function BilingualSidePane({
             onClick={onOpenSettings}
             title={t('translate.overlaySettings')}
             aria-label={t('translate.overlaySettings')}
-            className="rounded-md p-1 text-paper-muted transition hover:bg-paper-card hover:text-paper-ink"
+            className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
           >
             <Settings className="h-3.5 w-3.5" />
           </button>
         </div>
-
-        {/* Thin progress accent line along header bottom */}
-        {numPages > 0 && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-transparent">
-            <div
-              className={clsx(
-                'h-full bg-paper-gold transition-all duration-300',
-                running && 'opacity-95',
-                !running && donePages >= numPages && 'opacity-45',
-              )}
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-        )}
       </div>
 
-      {/* Sub-toolbar: Active provider/model badge + Global Bilingual / Translation / Original switcher */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-paper-border/80 bg-paper-bg/40 px-3 py-1.5">
+      {/* Whisper Sub-bar: Provider link + Pure-Text Bilingual / Translation / Original Switch */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--hairline)] px-3.5 py-1.5">
         <button
           type="button"
           onClick={onOpenSettings}
           title={t('translate.overlaySettings')}
-          className="inline-flex min-w-0 max-w-[55%] items-center gap-1 rounded-md border border-paper-border bg-paper-card px-1.5 py-0.5 text-[10.5px] text-paper-muted transition hover:border-paper-goldborder hover:text-paper-ink"
+          className="inline-flex min-w-0 max-w-[55%] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
         >
           {profile.providerKind === 'ollama' ? (
-            <Server className="h-3 w-3 shrink-0 text-paper-gold" />
+            <Server className="h-3 w-3 shrink-0 text-paper-gold/85" />
           ) : profile.providerKind === 'deterministic_eval' ? (
-            <Sparkles className="h-3 w-3 shrink-0 text-paper-gold" />
+            <Sparkles className="h-3 w-3 shrink-0 text-paper-gold/85" />
           ) : (
-            <Cpu className="h-3 w-3 shrink-0 text-paper-gold" />
+            <Cpu className="h-3 w-3 shrink-0 text-paper-gold/85" />
           )}
           <span className="truncate font-mono">{providerBadge}</span>
         </button>
@@ -477,7 +468,7 @@ export function BilingualSidePane({
         <div
           role="group"
           aria-label={t('translate.bilingual')}
-          className="inline-flex shrink-0 items-center rounded-md border border-paper-border bg-paper-bg p-0.5 text-[10.5px]"
+          className="inline-flex shrink-0 items-center gap-2.5 text-[11px]"
         >
           {(
             [
@@ -485,25 +476,34 @@ export function BilingualSidePane({
               ['only', t('translate.only')],
               ['original', t('translate.original')],
             ] as const
-          ).map(([modeKey, label]) => (
-            <button
-              key={modeKey}
-              type="button"
-              aria-pressed={sourceMode === modeKey}
-              onClick={() => {
-                setSourceMode(modeKey);
-                setCardSourceOverrides({});
-              }}
-              className={clsx(
-                'rounded px-1.5 py-0.5 font-medium transition',
-                sourceMode === modeKey
-                  ? 'bg-paper-card text-paper-ink shadow-sm'
-                  : 'text-paper-muted hover:text-paper-ink',
-              )}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([modeKey, label]) => {
+            const active = sourceMode === modeKey;
+            return (
+              <button
+                key={modeKey}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  setSourceMode(modeKey);
+                  setCardSourceOverrides({});
+                }}
+                className={clsx(
+                  'relative whitespace-nowrap py-0.5 transition-colors',
+                  active
+                    ? 'font-medium text-paper-ink'
+                    : 'text-paper-muted hover:text-paper-ink',
+                )}
+              >
+                <span>{label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-[3px] left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-paper-gold"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -511,14 +511,14 @@ export function BilingualSidePane({
       {error && configured && (
         <div
           role="alert"
-          className="flex items-start gap-2 border-b border-paper-goldborder bg-paper-goldbg px-3 py-2 text-xs text-paper-ink"
+          className="flex items-start gap-2 border-b border-[var(--hairline-strong)] border-l-2 border-l-paper-gold bg-[var(--surface-ghost)] px-3.5 py-2 text-xs text-paper-ink"
         >
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-paper-goldtext" />
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-paper-gold" />
           <p className="min-w-0 flex-1 leading-relaxed">{error}</p>
           <button
             type="button"
             onClick={resume}
-            className="shrink-0 rounded bg-paper-card px-2 py-0.5 text-[11px] font-medium text-paper-ink shadow-sm transition hover:border-paper-gold"
+            className="shrink-0 rounded-md border border-[var(--hairline-strong)] bg-paper-card px-2 py-0.5 text-[11px] font-medium text-paper-ink transition-colors hover:border-[var(--amber-line)]"
           >
             {t('translate.resume')}
           </button>
@@ -526,14 +526,14 @@ export function BilingualSidePane({
       )}
 
       {/* Main paragraph list / cold-start surface */}
-      <div ref={listRef} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
+      <div ref={listRef} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5">
         {!configured && pageBlocks.length === 0 ? (
-          <div className="rounded-xl border border-paper-goldborder bg-paper-goldbg/55 p-4 text-xs text-paper-ink shadow-sm">
-            <div className="flex items-center gap-2 font-semibold text-paper-ink">
-              <Sparkles className="h-4 w-4 shrink-0 text-paper-gold" />
+          <div className="rounded-xl border border-[var(--hairline-strong)] border-l-2 border-l-paper-gold bg-paper-card p-4 text-xs text-paper-ink shadow-[var(--card-shadow)]">
+            <div className="flex items-center gap-2 font-medium text-paper-ink">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
               <span>{t('translate.settings')}</span>
             </div>
-            <p className="mt-2 leading-relaxed text-paper-ink">
+            <p className="mt-2 leading-relaxed text-[var(--paper-ink-2)]">
               {t('translate.evalPreviewBanner')}
             </p>
             <p className="mt-1.5 text-[11px] leading-relaxed text-paper-muted">
@@ -542,7 +542,7 @@ export function BilingualSidePane({
 
             {/* Auto-detected local Ollama models */}
             {ollamaModels.length > 0 && (
-              <div className="mt-3 rounded-lg border border-paper-border bg-paper-card p-2.5">
+              <div className="mt-3 rounded-lg border border-[var(--hairline)] bg-paper-bg/60 p-2.5">
                 <p className="text-[11px] font-medium text-paper-ink">
                   {t('translate.ollamaDetected', { count: ollamaModels.length })}
                 </p>
@@ -552,7 +552,7 @@ export function BilingualSidePane({
                       key={m.name}
                       type="button"
                       onClick={() => handleEnableOllamaModel(m.name)}
-                      className="inline-flex items-center gap-1 rounded-md border border-paper-goldborder bg-paper-goldbg px-2 py-1 text-[11px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--amber-line)] bg-[var(--amber-soft)] px-2 py-1 text-[11px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
                     >
                       <Server className="h-3 w-3" />
                       {t('translate.ollamaOneClick', { model: m.name })}
@@ -577,7 +577,7 @@ export function BilingualSidePane({
                   type="button"
                   disabled={ollamaProbing}
                   onClick={() => void probeLocalOllama(1500)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-paper-bg/60 px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-[var(--amber-line)] disabled:opacity-60"
                 >
                   {ollamaProbing ? (
                     <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
@@ -592,7 +592,7 @@ export function BilingualSidePane({
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-paper-bg/60 px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-[var(--amber-line)]"
                 >
                   <Settings className="h-3 w-3 text-paper-muted" />
                   <span className="truncate">{t('translate.settings')}</span>
@@ -648,13 +648,13 @@ export function BilingualSidePane({
                   setHoveredBlockId((prev) => (prev === block.id ? null : prev))
                 }
                 className={clsx(
-                  'group rounded-xl border p-3 transition-all',
+                  'group rounded-[10px] border px-3.5 py-3 transition-all',
                   isFocused
-                    ? 'border-paper-gold bg-paper-card shadow-sm ring-1 ring-paper-gold/25'
+                    ? 'border-[var(--amber-line)] bg-paper-card shadow-[var(--card-shadow)] ring-1 ring-[var(--amber-soft)]'
                     : isHovered
-                      ? 'border-paper-goldborder bg-paper-card shadow-sm'
-                      : 'border-paper-border bg-paper-bg/50',
-                  block.error && 'border-paper-goldborder/90',
+                      ? 'border-[var(--hairline-strong)] bg-paper-card shadow-[var(--card-shadow)]'
+                      : 'border-[var(--hairline)] bg-paper-card',
+                  block.error && 'border-[var(--amber-line)]',
                 )}
               >
                 {/* Clickable paragraph content (avoids nesting interactive OverlayRichText chips inside <button>) */}
@@ -676,19 +676,19 @@ export function BilingualSidePane({
                     'cursor-pointer text-left text-paper-ink outline-none',
                     block.isHeading
                       ? hasRuby
-                        ? 'font-serif text-[13.5px] font-semibold leading-[1.85]'
-                        : 'font-serif text-[13.5px] font-semibold leading-snug'
+                        ? 'font-sans text-[13.5px] font-semibold leading-[1.85]'
+                        : 'font-sans text-[13.5px] font-semibold leading-snug'
                       : block.isCaption
                         ? hasRuby
-                          ? 'font-serif text-[12px] italic leading-[1.85] text-paper-ink/90'
-                          : 'font-serif text-[12px] italic leading-relaxed text-paper-ink/90'
+                          ? 'font-serif text-[12.5px] italic leading-[1.88] text-[var(--paper-ink-2)]'
+                          : 'font-serif text-[12.5px] italic leading-[1.72] text-[var(--paper-ink-2)]'
                         : hasRuby
-                          ? 'font-serif text-[13px] leading-[1.85]'
-                          : 'font-serif text-[13px] leading-[1.68]',
+                          ? 'font-serif text-[13.5px] leading-[1.9]'
+                          : 'font-serif text-[13.5px] leading-[1.78]',
                   )}
                 >
                   {showOriginalOnly ? (
-                    <p className="font-sans text-[12px] leading-relaxed text-paper-ink">
+                    <p className="font-sans text-[12.5px] leading-[1.68] text-[var(--paper-ink-2)]">
                       {block.text}
                     </p>
                   ) : block.translated ? (
@@ -713,7 +713,7 @@ export function BilingualSidePane({
                     <button
                       type="button"
                       onClick={() => void handleRetryBlock(block)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-paper-goldborder bg-paper-goldbg px-2 py-1 font-sans text-[11px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--amber-line)] bg-[var(--amber-soft)] px-2 py-1 font-sans text-[11px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
                     >
                       <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                       <span>{t('translate.blockError')}</span>
@@ -731,7 +731,7 @@ export function BilingualSidePane({
                   <button
                     type="button"
                     onClick={() => void handleRetryBlock(block)}
-                    className="mt-2 flex w-full items-center gap-1.5 rounded-md border border-paper-goldborder bg-paper-goldbg px-2 py-1 text-left text-[11px] text-paper-goldtext transition hover:border-paper-gold"
+                    className="mt-2 flex w-full items-center gap-1.5 rounded-md border border-[var(--amber-line)] bg-[var(--amber-soft)] px-2 py-1 text-left text-[11px] text-paper-goldtext transition hover:border-paper-gold"
                   >
                     <AlertCircle className="h-3 w-3 shrink-0" />
                     <span className="truncate">{block.error || t('translate.blockError')}</span>
@@ -740,22 +740,22 @@ export function BilingualSidePane({
 
                 {/* Original source passage when showing bilingual comparison */}
                 {showOriginalBelow && (
-                  <div className="mt-2 rounded-lg border border-paper-border/70 bg-paper-bg/70 px-2.5 py-1.5">
-                    <p className="text-[11px] leading-relaxed text-paper-muted">{block.text}</p>
-                  </div>
+                  <p className="mt-2.5 border-l-2 border-[var(--hairline-strong)] pl-3 text-[11.5px] leading-[1.62] text-paper-muted">
+                    {block.text}
+                  </p>
                 )}
 
                 {/* Card footer actions */}
-                <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-paper-border/60 pt-1.5">
+                <div className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-[var(--hairline)] pt-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="font-mono text-[10px] text-paper-muted">
+                    <span className="font-mono text-[10px] text-[var(--paper-faint)]">
                       #{index + 1}
                     </span>
                     <button
                       type="button"
                       onClick={() => handleFocusAndJump(block)}
                       title={t('common.locate')}
-                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] text-paper-muted transition hover:bg-paper-bg hover:text-paper-gold"
+                      className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
                     >
                       <Crosshair className="h-3 w-3" />
                       <span>{t('common.locate')}</span>
@@ -768,10 +768,10 @@ export function BilingualSidePane({
                       aria-pressed={isFlipped}
                       onClick={() => toggleCardSource(block.id)}
                       className={clsx(
-                        'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition',
+                        'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
                         isFlipped
-                          ? 'bg-paper-goldbg text-paper-goldtext'
-                          : 'text-paper-muted hover:bg-paper-bg hover:text-paper-ink',
+                          ? 'bg-[var(--amber-soft)] text-paper-goldtext'
+                          : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                       )}
                     >
                       <Eye className="h-3 w-3" />
@@ -785,7 +785,7 @@ export function BilingualSidePane({
                       onClick={() => void handleCopyBlock(block)}
                       title={t('translate.copy')}
                       aria-label={t('translate.copy')}
-                      className="rounded p-1 text-paper-muted opacity-75 transition hover:bg-paper-bg hover:text-paper-ink group-hover:opacity-100"
+                      className="rounded p-1 text-paper-muted opacity-65 transition hover:bg-[var(--hover-wash)] hover:text-paper-ink group-hover:opacity-100"
                     >
                       {copiedId === block.id ? (
                         <Check className="h-3 w-3 text-paper-gold" />
@@ -801,10 +801,10 @@ export function BilingualSidePane({
                       title={t('translate.retryBlock')}
                       aria-label={t('translate.retryBlock')}
                       className={clsx(
-                        'rounded p-1 text-paper-muted transition hover:bg-paper-bg hover:text-paper-gold disabled:opacity-50',
+                        'rounded p-1 text-paper-muted transition hover:bg-[var(--hover-wash)] hover:text-paper-goldtext disabled:opacity-50',
                         block.error || isRetrying || isFocused
                           ? 'opacity-100'
-                          : 'opacity-70 group-hover:opacity-100',
+                          : 'opacity-65 group-hover:opacity-100',
                       )}
                     >
                       <RefreshCw className={clsx('h-3 w-3', isRetrying && 'animate-spin text-paper-gold')} />

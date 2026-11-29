@@ -8,12 +8,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent,
 } from 'react';
 import clsx from 'clsx';
 import {
   AlertCircle,
-  BookOpen,
   Crosshair,
   Eye,
   EyeOff,
@@ -285,9 +285,9 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
               ? 'mb-2.5 mt-6 px-1 py-0.5'
               : 'mb-3 mt-7 px-1 py-0.5'
             : block.isCaption
-              ? 'my-3 border-l-2 border-paper-border pl-3.5 py-0.5'
+              ? 'my-3 border-l-2 border-[var(--hairline-strong)] pl-3.5 py-0.5'
               : 'mb-4 px-1 py-0.5',
-        isHighlighted && 'bg-paper-goldbg/45 ring-2 ring-paper-gold/55',
+        isHighlighted && 'bg-[var(--amber-soft)] ring-1 ring-[var(--amber-line)]',
       )}
     >
       {/* Inline hover/focus control strip in Translated-only mode */}
@@ -328,8 +328,8 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
               className={clsx(
                 'inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-sans text-[11px] font-medium transition focus-visible:opacity-100',
                 isExpandedOriginal
-                  ? 'bg-paper-goldbg text-paper-goldtext'
-                  : 'bg-paper-bg/85 text-paper-muted hover:bg-paper-bg hover:text-paper-ink',
+                  ? 'bg-[var(--amber-soft)] text-paper-goldtext'
+                  : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
               )}
             >
               {isExpandedOriginal ? (
@@ -389,7 +389,7 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
         <p
           data-reader-original-text={block.id}
           className={clsx(
-            'mt-2 border-l-2 border-paper-goldborder/70 pl-3.5 font-sans text-[13.5px] leading-[1.6] text-paper-muted',
+            'mt-2 border-l-2 border-[var(--amber-line)] pl-3.5 font-sans text-[13.5px] leading-[1.6] text-paper-muted',
             isPageTitle && 'mx-auto max-w-[64ch] text-left',
           )}
         >
@@ -476,7 +476,7 @@ const ReaderPageSection = memo(function ReaderPageSection({
           pageNumber === 1 ? 'mb-5' : 'pt-2',
         )}
       >
-        <span className="h-px flex-1 bg-paper-border/75" />
+        <span className="h-px flex-1 bg-[var(--hairline)]" />
         <div className="flex items-center gap-2 font-sans text-[11px] text-paper-muted">
           <span className="font-medium text-paper-ink/80">
             {t('readerMode.pageBadge', { page: pageNumber })}
@@ -484,7 +484,7 @@ const ReaderPageSection = memo(function ReaderPageSection({
           {totalPages > 1 && (
             <span className="font-mono text-[10.5px] opacity-65">/ {totalPages}</span>
           )}
-          <span aria-hidden="true" className="opacity-45">
+          <span aria-hidden="true" className="text-[var(--paper-faint)]">
             ·
           </span>
           <button
@@ -492,13 +492,13 @@ const ReaderPageSection = memo(function ReaderPageSection({
             data-reader-page-locate={pageNumber}
             onClick={() => onLocateInPdf(pageNumber)}
             title={t('readerMode.locatePdf', { page: pageNumber })}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-paper-muted transition hover:bg-paper-bg hover:text-paper-goldtext"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-paper-muted transition hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
           >
-            <Crosshair className="h-3 w-3 text-paper-gold" />
+            <Crosshair className="h-3 w-3 text-paper-gold/80" />
             <span>{t('readerMode.locatePdf', { page: pageNumber })}</span>
           </button>
         </div>
-        <span className="h-px flex-1 bg-paper-border/75" />
+        <span className="h-px flex-1 bg-[var(--hairline)]" />
       </div>
 
       {/* Page content */}
@@ -1038,6 +1038,10 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
     const progressPct =
       totalPages > 0 ? Math.min(100, Math.round((translation.donePages / totalPages) * 100)) : 0;
     const isStreaming = translation.running || (configured && translation.donePages < totalPages);
+    const whisperProgressStyle = {
+      '--trans-pct': `${Math.max(progressPct, translation.running ? 8 : 0)}%`,
+      '--trans-active': translation.running ? 1 : 0,
+    } as CSSProperties;
 
     return (
       <div
@@ -1056,46 +1060,61 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
         onScroll={handleScroll}
         className="relative flex h-full w-full flex-col overflow-y-auto bg-paper-bg"
       >
-        {/* Sticky Compact Editorial Sub-Toolbar */}
-        <header className="sticky top-0 z-20 shrink-0 border-b border-paper-border/85 bg-paper-card/90 backdrop-blur-md">
-          <div className="mx-auto flex h-10 w-full max-w-[860px] items-center justify-between gap-2 px-3 sm:px-6">
-            {/* Left: Global Translated / Bilingual Segmented Toggle + Streaming Status */}
+        {/* Whisper-light borderless inline editorial strip (zero double-stacked header) */}
+        <header className="sticky top-0 z-20 shrink-0 bg-paper-bg/88 backdrop-blur-md">
+          <div
+            style={whisperProgressStyle}
+            className="paper-whisper-progress mx-auto flex h-8 w-full max-w-[760px] items-center justify-between gap-2 px-4 text-[11.5px] text-paper-muted sm:px-6"
+          >
+            {/* Left: Borderless Translated / Bilingual Switch + Quiet Streaming Status */}
             <div className="flex min-w-0 items-center gap-2.5">
               <div
                 role="group"
                 aria-label={t('translate.modeReader')}
-                className="inline-flex shrink-0 items-center rounded-lg border border-paper-border bg-paper-bg p-0.5 text-[11.5px]"
+                className="inline-flex shrink-0 items-center gap-2.5"
               >
                 {(
                   [
                     ['translated', t('readerMode.translatedOnly')],
                     ['bilingual', t('readerMode.bilingual')],
                   ] as const
-                ).map(([modeValue, label]) => (
-                  <button
-                    key={modeValue}
-                    type="button"
-                    data-reader-source-btn={modeValue}
-                    aria-pressed={readerSourceMode === modeValue}
-                    onClick={() => setReaderSourceMode(modeValue)}
-                    className={clsx(
-                      'rounded-md px-2.5 py-0.5 font-medium transition',
-                      readerSourceMode === modeValue
-                        ? 'bg-paper-card text-paper-ink shadow-sm'
-                        : 'text-paper-muted hover:text-paper-ink',
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
+                ).map(([modeValue, label]) => {
+                  const active = readerSourceMode === modeValue;
+                  return (
+                    <button
+                      key={modeValue}
+                      type="button"
+                      data-reader-source-btn={modeValue}
+                      aria-pressed={active}
+                      onClick={() => setReaderSourceMode(modeValue)}
+                      className={clsx(
+                        'relative whitespace-nowrap py-0.5 text-[11.5px] transition-colors',
+                        active
+                          ? 'font-medium text-paper-ink'
+                          : 'text-paper-muted hover:text-paper-ink',
+                      )}
+                    >
+                      <span>{label}</span>
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -bottom-[3px] left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-paper-gold"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
               {isStreaming && (
                 <div className="hidden items-center gap-1.5 text-[11px] text-paper-muted sm:inline-flex">
+                  <span aria-hidden="true" className="text-[var(--paper-faint)]">
+                    ·
+                  </span>
                   {translation.running ? (
                     <>
                       <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
-                      <span className="truncate font-mono">
+                      <span className="truncate font-mono text-[10.5px]">
                         {t('translate.done', {
                           done: translation.donePages,
                           total: totalPages,
@@ -1106,14 +1125,14 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
                         onClick={translation.stop}
                         title={t('translate.pause')}
                         aria-label={t('translate.pause')}
-                        className="rounded p-0.5 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+                        className="rounded p-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
                       >
                         <Square className="h-2.5 w-2.5 fill-current" />
                       </button>
                     </>
                   ) : (
                     <>
-                      <span className="truncate font-mono">
+                      <span className="truncate font-mono text-[10.5px]">
                         {t('translate.done', {
                           done: translation.donePages,
                           total: totalPages,
@@ -1123,7 +1142,7 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
                         type="button"
                         onClick={translation.resume}
                         title={t('translate.resume')}
-                        className="inline-flex items-center gap-0.5 rounded bg-paper-goldbg px-1.5 py-0.5 text-[10.5px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+                        className="inline-flex items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] font-medium text-paper-gold transition-colors hover:bg-[var(--amber-soft)]"
                       >
                         <Play className="h-2.5 w-2.5 fill-current" />
                         <span>{t('translate.resume')}</span>
@@ -1134,14 +1153,17 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
               )}
             </div>
 
-            {/* Right: Live Page Badge + Locate Original PDF + Settings */}
-            <div className="flex shrink-0 items-center gap-1.5">
+            {/* Right: Quiet Page Indicator + Locate Original PDF + Settings */}
+            <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
               <span
                 data-reader-current-page={visiblePage}
-                className="inline-flex items-center gap-1 rounded-md border border-paper-border/80 bg-paper-bg/80 px-2 py-0.5 font-sans text-[11px] font-medium text-paper-ink"
+                className="font-mono text-[11px] text-paper-muted"
               >
-                <BookOpen className="h-3 w-3 text-paper-gold" />
-                <span>{t('readerMode.pageBadge', { page: visiblePage })}</span>
+                {t('readerMode.pageBadge', { page: visiblePage })}
+              </span>
+
+              <span aria-hidden="true" className="text-[var(--paper-faint)]">
+                ·
               </span>
 
               <button
@@ -1149,9 +1171,9 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
                 data-reader-locate-pdf="toolbar"
                 onClick={() => onLocateInPdf(visiblePage)}
                 title={t('readerMode.locatePdf', { page: visiblePage })}
-                className="inline-flex items-center gap-1 rounded-md border border-paper-goldborder/85 bg-paper-goldbg px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
               >
-                <Crosshair className="h-3 w-3" />
+                <Crosshair className="h-3 w-3 text-paper-gold/80" />
                 <span>{t('readerMode.locatePdf', { page: visiblePage })}</span>
               </button>
 
@@ -1160,39 +1182,26 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
                 onClick={onOpenSettings}
                 title={t('translate.overlaySettings')}
                 aria-label={t('translate.overlaySettings')}
-                className="rounded-md p-1 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+                className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
               >
                 <Settings className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
-
-          {/* Subtle Streaming Progress Bar */}
-          {totalPages > 0 && (translation.running || translation.donePages < totalPages) && (
-            <div className="pointer-events-none h-[2px] w-full bg-transparent">
-              <div
-                className={clsx(
-                  'h-full bg-paper-gold transition-all duration-300',
-                  translation.running ? 'opacity-90' : 'opacity-45',
-                )}
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
-          )}
         </header>
 
         {/* Centered Editorial Reading Sheet */}
-        <div className="mx-auto w-full max-w-[860px] flex-1 px-3 py-5 sm:px-6 sm:py-8">
+        <div className="mx-auto w-full max-w-[760px] flex-1 px-3 py-4 sm:px-6 sm:py-6">
           <article
             ref={sheetRef}
-            className="rounded-2xl border border-paper-border/75 bg-paper-surface shadow-paper"
+            className="rounded-[6px] border border-[var(--hairline)] bg-paper-surface shadow-[var(--paper-shadow)]"
           >
-            <div className="mx-auto max-w-[74ch] px-6 py-8 sm:px-10 sm:py-10">
+            <div className="mx-auto max-w-[72ch] px-6 py-8 sm:px-10 sm:py-10">
               {/* Unconfigured API Prompt (non-blocking: still shows extracted prose & figures below) */}
               {!configured && !hasAnyTranslatedBlocks && (
-                <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-paper-goldborder bg-paper-goldbg/60 px-4 py-3 text-xs text-paper-ink">
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--hairline-strong)] border-l-2 border-l-paper-gold bg-[var(--surface-ghost)] px-4 py-3 text-xs text-paper-ink">
                   <div className="flex min-w-0 items-center gap-2">
-                    <AlertCircle className="h-4 w-4 shrink-0 text-paper-goldtext" />
+                    <AlertCircle className="h-4 w-4 shrink-0 text-paper-gold" />
                     <span className="leading-relaxed">{t('translate.evalPreviewBanner')}</span>
                   </div>
                   <button
@@ -1210,16 +1219,16 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
               {translation.error && configured && (
                 <div
                   role="alert"
-                  className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-paper-goldborder bg-paper-goldbg/70 px-4 py-2.5 text-xs text-paper-ink"
+                  className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-[var(--hairline-strong)] border-l-2 border-l-paper-gold bg-[var(--surface-ghost)] px-4 py-2.5 text-xs text-paper-ink"
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <AlertCircle className="h-4 w-4 shrink-0 text-paper-goldtext" />
+                    <AlertCircle className="h-4 w-4 shrink-0 text-paper-gold" />
                     <span className="truncate">{translation.error}</span>
                   </div>
                   <button
                     type="button"
                     onClick={translation.resume}
-                    className="shrink-0 rounded-md border border-paper-border bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold"
+                    className="shrink-0 rounded-md border border-[var(--hairline-strong)] bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-ink transition hover:border-[var(--amber-line)]"
                   >
                     {t('translate.resume')}
                   </button>

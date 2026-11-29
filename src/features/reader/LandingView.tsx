@@ -1,22 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
-  Archive,
   ArrowRight,
   Database,
   FileText,
   FolderOpen,
   Globe,
-  Keyboard,
   Loader2,
   Pin,
   Search,
-  Settings,
   Trash2,
   X,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useI18n } from '../../i18n';
-import { LanguageToggle } from '../../i18n/LanguageToggle';
 import { SAMPLES } from '../../config/samples';
 import type { FullTextSearchHit, RecentPaperRecord, Theme } from '../../domain/desktop';
 import { desktopAdapter } from '../../platform/desktopAdapter';
@@ -69,7 +65,7 @@ export function LandingView({
   onOpenShortcuts,
   demoState = null,
 }: LandingViewProps) {
-  const { t } = useI18n();
+  const { locale, setLocale, t } = useI18n();
   const theme = usePreferencesStore((s) => s.theme);
   const setTheme = usePreferencesStore((s) => s.setTheme);
 
@@ -485,60 +481,91 @@ export function LandingView({
         <RefPinGhostPaper label={ghostLabel} />
       </div>
 
-      {/* Whisper-light top-right utility controls (frameless, zero clunky header card) */}
-      <header className="mx-auto flex w-full max-w-4xl items-center justify-end gap-1.5 px-6 pt-5">
+      {/* Whisper-light top-right utility row aligned with v3 quiet shell */}
+      <header className="mx-auto flex h-10 w-full max-w-4xl items-center justify-end gap-3 px-6 pt-3 text-[11.5px] text-paper-muted">
         <div
           role="group"
           aria-label={t('theme.choose')}
-          className="flex rounded-full border border-paper-border/70 bg-paper-card/65 p-0.5 text-[11px] backdrop-blur-sm"
+          className="inline-flex items-center gap-2.5"
         >
-          {THEME_IDS.map((id) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={theme === id}
-              onClick={() => setTheme(id)}
-              className={clsx(
-                'rounded-full px-2.5 py-1 font-medium transition-colors',
-                theme === id
-                  ? 'bg-paper-goldbg text-paper-goldtext'
-                  : 'text-paper-muted hover:text-paper-ink',
-              )}
-            >
-              {themeLabels[id]}
-            </button>
-          ))}
+          {THEME_IDS.map((id) => {
+            const active = theme === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setTheme(id)}
+                className={clsx(
+                  'relative whitespace-nowrap px-0.5 py-1 text-[11.5px] transition-colors',
+                  active
+                    ? 'font-medium text-paper-ink'
+                    : 'text-paper-muted hover:text-paper-ink',
+                )}
+              >
+                <span>{themeLabels[id]}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-[16%] bottom-0 h-[1.5px] rounded-full bg-paper-gold"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
-        <LanguageToggle />
+
+        <span aria-hidden="true" className="h-3 w-px bg-[var(--hairline-strong)]" />
+
         <button
           type="button"
-          onClick={onOpenBackup}
-          title={t('backup.title')}
-          className="flex items-center gap-1 rounded-full border border-paper-border/70 bg-paper-card/65 px-2.5 py-1.5 text-xs text-paper-muted backdrop-blur-sm transition-colors hover:border-paper-gold/60 hover:text-paper-ink"
+          aria-label={t('language.switch')}
+          title={t('language.switch')}
+          onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
         >
-          <Archive className="h-3.5 w-3.5 text-paper-gold" />
-          <span>{t('backup.openButton')}</span>
+          <span lang="en" className={locale === 'en' ? 'font-medium text-paper-ink' : ''}>
+            EN
+          </span>
+          <span aria-hidden="true" className="text-[var(--paper-faint)]">
+            /
+          </span>
+          <span lang="zh-CN" className={locale === 'zh-CN' ? 'font-medium text-paper-ink' : ''}>
+            中文
+          </span>
         </button>
-        {onOpenShortcuts && (
+
+        <span aria-hidden="true" className="h-3 w-px bg-[var(--hairline-strong)]" />
+
+        <div className="inline-flex items-center gap-1.5">
           <button
             type="button"
-            onClick={onOpenShortcuts}
-            title={`${t('shortcuts.title')} (?)`}
-            aria-label={t('shortcuts.title')}
-            className="flex items-center rounded-full border border-paper-border/70 bg-paper-card/65 p-1.5 text-paper-muted backdrop-blur-sm transition-colors hover:border-paper-gold/60 hover:text-paper-ink"
+            onClick={onOpenBackup}
+            title={t('backup.title')}
+            className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
           >
-            <Keyboard className="h-3.5 w-3.5" />
+            {t('backup.openButton')}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={onOpenTranslateSettings}
-          title={t('settings.dialogTitle')}
-          className="flex items-center gap-1 rounded-full border border-paper-border/70 bg-paper-card/65 px-2.5 py-1.5 text-xs text-paper-muted backdrop-blur-sm transition-colors hover:border-paper-gold/60 hover:text-paper-ink"
-        >
-          <Settings className="h-3.5 w-3.5 text-paper-gold" />
-          <span>{t('settings.menu')}</span>
-        </button>
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              title={`${t('shortcuts.title')} (?)`}
+              aria-label={t('shortcuts.title')}
+              className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+            >
+              {t('shortcuts.title')}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenTranslateSettings}
+            title={t('settings.dialogTitle')}
+            className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+          >
+            {t('settings.menu')}
+          </button>
+        </div>
       </header>
 
       {/* Main Centered Frameless Stage */}
@@ -575,7 +602,7 @@ export function LandingView({
         {/* Sleek Spotlight-style Single-Line Command Pill (FTS5 Library Search + arXiv/URL Open) */}
         <form
           onSubmit={(e) => void handleRemoteSubmit(e)}
-          className="mt-6 flex w-full max-w-xl items-center gap-1.5 rounded-full border border-paper-border/80 bg-paper-card/80 p-1.5 pl-4 shadow-sm backdrop-blur-md transition-colors focus-within:border-paper-gold/75"
+          className="mt-6 flex w-full max-w-xl items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] p-1.5 pl-4 shadow-[var(--card-shadow)] backdrop-blur-md transition-colors focus-within:border-[var(--amber-line)]"
         >
           {isUrlOrArxivInput ? (
             <Globe className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
@@ -623,7 +650,7 @@ export function LandingView({
             <button
               type="button"
               onClick={onPickLocal}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-paper-border/70 bg-paper-bg/80 px-3 py-1.5 text-[11px] font-medium text-paper-muted transition-colors hover:border-paper-gold/60 hover:text-paper-ink"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-paper-bg/75 px-3 py-1.5 text-[11px] font-medium text-paper-muted transition-colors hover:border-[var(--hairline-strong)] hover:text-paper-ink"
             >
               <FolderOpen className="h-3 w-3 text-paper-gold" />
               <span>{t('landing.openLocalShort')}</span>
@@ -637,7 +664,7 @@ export function LandingView({
           <section
             aria-label={t('palette.groupLibrary')}
             data-library-search-results="true"
-            className="mt-3 w-full max-w-xl rounded-2xl border border-paper-border/80 bg-paper-card/90 p-2.5 shadow-sm backdrop-blur-md"
+            className="mt-3 w-full max-w-xl rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] p-2.5 shadow-[var(--card-shadow)] backdrop-blur-md"
           >
             <div className="mb-1.5 flex items-center justify-between px-2 text-[11px] text-paper-muted">
               <span className="inline-flex items-center gap-1.5 font-medium">

@@ -1,107 +1,685 @@
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import clsx from 'clsx';
-import { FileText, FolderOpen, Loader2, Plus, X } from 'lucide-react';
+import { Loader2, Plus, X } from 'lucide-react';
+import type { CanvasScope, Theme, WorkspaceStage } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
-import { useTabsStore } from '../../state/tabsStore';
 import { abortTabJob } from '../../services/paperSession';
+import { useLayoutStore } from '../../state/layoutStore';
+import { useOverlayStore } from '../../state/overlayStore';
+import { usePreferencesStore } from '../../state/preferencesStore';
+import { useTabsStore } from '../../state/tabsStore';
 import { RefPinLogoMark } from '../reader/RefPinLogoMark';
 
-interface TabBarProps {
+export type WorkspaceActionName =
+  | 'export-zip'
+  | 'export-markdown'
+  | 'open-command-palette'
+  | 'open-backup'
+  | 'open-shortcuts'
+  | 'open-settings';
+
+export interface TabBarProps {
   onOpenLocalPicker: () => void;
+  onChangeStage?: (stage: WorkspaceStage) => void;
+  onOpenCommandPalette?: () => void;
+  onExportZip?: () => void;
+  onExportMarkdown?: () => void;
+  onOpenBackup?: () => void;
+  onOpenShortcuts?: () => void;
+  onOpenSettings?: () => void;
 }
 
-export function TabBar({ onOpenLocalPicker }: TabBarProps) {
-  const { t } = useI18n();
+const THEME_OPTIONS: Theme[] = ['light', 'sepia', 'dark'];
+const STAGE_OPTIONS: WorkspaceStage[] = ['pure', 'split', 'full'];
+const CANVAS_SCOPES: CanvasScope[] = ['paper', 'cross'];
+
+function supportsNativePopoverApi(): boolean {
+  return (
+    typeof HTMLElement !== 'undefined' &&
+    typeof (HTMLElement.prototype as HTMLElement & { showPopover?: unknown }).showPopover ===
+      'function'
+  );
+}
+
+function dispatchWorkspaceAction(action: WorkspaceActionName, tabId: string | null) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent('refpin:workspace-action', {
+      detail: { action, tabId },
+    }),
+  );
+}
+
+export function TabBar({
+  onOpenLocalPicker,
+  onChangeStage,
+  onOpenCommandPalette,
+  onExportZip,
+  onExportMarkdown,
+  onOpenBackup,
+  onOpenShortcuts,
+  onOpenSettings,
+}: TabBarProps) {
+  const { locale, setLocale, t } = useI18n();
+
   const tabs = useTabsStore((s) => s.tabs);
   const activeTabId = useTabsStore((s) => s.activeTabId);
   const activateTab = useTabsStore((s) => s.activateTab);
   const closeTab = useTabsStore((s) => s.closeTab);
+  const setTabCanvasStage = useTabsStore((s) => s.setTabCanvasStage);
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
+
+  const workspaceStage = useLayoutStore((s) => s.workspaceStage);
+  const setWorkspaceStage = useLayoutStore((s) => s.setWorkspaceStage);
+  const canvasScope = useLayoutStore((s) => s.canvasScope);
+  const setCanvasScope = useLayoutStore((s) => s.setCanvasScope);
+  const termSheetOpen = useLayoutStore((s) => s.termSheetOpen);
+  const toggleTermSheet = useLayoutStore((s) => s.toggleTermSheet);
+
+  const theme = usePreferencesStore((s) => s.theme);
+  const setTheme = usePreferencesStore((s) => s.setTheme);
+  const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
+  const setKeepFigureColor = usePreferencesStore((s) => s.setKeepFigureColor);
+  const readingRulerEnabled = usePreferencesStore((s) => s.readingRulerEnabled);
+  const setReadingRulerEnabled = usePreferencesStore((s) => s.setReadingRulerEnabled);
+
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuId = useId();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const nativePopover = supportsNativePopoverApi();
+
+  const closeMoreMenu = useCallback(() => {
+    const menu = moreMenuRef.current as
+      | (HTMLDivElement & { hidePopover?: () => void })
+      | null;
+    if (nativePopover && menu) {
+      try {
+        if (menu.matches(':popover-open')) {
+          menu.hidePopover?.();
+        }
+      } catch {
+        // Ignore popover state errors in non-standard environments
+      }
+    }
+    setMoreOpen(false);
+  }, [nativePopover]);
+
+  const positionMoreMenu = useCallback(() => {
+    const btn = moreBtnRef.current;
+    const menu = moreMenuRef.current;
+    if (!btn || !menu) return;
+    const rect = btn.getBoundingClientRect();
+    menu.style.position = 'fixed';
+    menu.style.inset = 'auto';
+    menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+    menu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
+    menu.style.left = 'auto';
+  }, []);
+
+  const handleFallbackToggleMoreMenu = useCallback(() => {
+    if (nativePopover) return;
+    setMoreOpen((prev) => {
+      const next = !prev;
+      if (next) positionMoreMenu();
+      return next;
+    });
+  }, [nativePopover, positionMoreMenu]);
+
+  // Position before opening & keep aria-expanded synced with native Popover API events
+  useEffect(() => {
+    const menu = moreMenuRef.current;
+    if (!menu || !nativePopover) return;
+    const onBeforeToggle = (event: Event) => {
+      const newState = (event as Event & { newState?: string }).newState;
+      if (newState === 'open') {
+        positionMoreMenu();
+      }
+    };
+    const onToggle = (event: Event) => {
+      const newState = (event as Event & { newState?: string }).newState;
+      const open = newState === 'open';
+      if (open) positionMoreMenu();
+      setMoreOpen(open);
+    };
+    menu.addEventListener('beforetoggle', onBeforeToggle);
+    menu.addEventListener('toggle', onToggle);
+    return () => {
+      menu.removeEventListener('beforetoggle', onBeforeToggle);
+      menu.removeEventListener('toggle', onToggle);
+    };
+  }, [nativePopover, positionMoreMenu, activeTabId]);
+
+  // Fallback outside-click & Escape dismiss when native Popover API is absent (e.g. jsdom)
+  useEffect(() => {
+    if (nativePopover || !moreOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        (moreMenuRef.current?.contains(target) || moreBtnRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setMoreOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [nativePopover, moreOpen]);
+
+  // Close overflow menu cleanly if switching back to LandingView
+  useEffect(() => {
+    if (activeTabId === null) {
+      closeMoreMenu();
+    }
+  }, [activeTabId, closeMoreMenu]);
+
+  const handleStageSelect = (stage: WorkspaceStage) => {
+    if (onChangeStage) {
+      onChangeStage(stage);
+      return;
+    }
+    setWorkspaceStage(stage);
+    if (activeTabId) {
+      setTabCanvasStage(activeTabId, stage, stage !== 'pure' ? true : undefined);
+    }
+  };
+
+  const handleOpenPalette = () => {
+    if (onOpenCommandPalette) {
+      onOpenCommandPalette();
+      return;
+    }
+    const evt = new KeyboardEvent('keydown', {
+      key: 'k',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(evt);
+    if (!evt.defaultPrevented) {
+      const overlay = useOverlayStore.getState();
+      overlay.setPaletteOpen(!overlay.paletteOpen);
+    }
+  };
+
+  const handleExportZip = () => {
+    closeMoreMenu();
+    if (onExportZip) {
+      onExportZip();
+    } else {
+      dispatchWorkspaceAction('export-zip', activeTabId);
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    closeMoreMenu();
+    if (onExportMarkdown) {
+      onExportMarkdown();
+    } else {
+      dispatchWorkspaceAction('export-markdown', activeTabId);
+    }
+  };
+
+  const handleOpenBackup = () => {
+    closeMoreMenu();
+    if (onOpenBackup) {
+      onOpenBackup();
+    } else {
+      useOverlayStore.getState().setBackupOpen(true);
+    }
+  };
+
+  const handleOpenShortcuts = () => {
+    closeMoreMenu();
+    if (onOpenShortcuts) {
+      onOpenShortcuts();
+    } else {
+      useOverlayStore.getState().setShortcutsOpen(true);
+    }
+  };
+
+  const handleOpenSettings = () => {
+    closeMoreMenu();
+    if (onOpenSettings) {
+      onOpenSettings();
+    } else {
+      useOverlayStore.getState().setTranslateSettingsOpen(true);
+    }
+  };
+
+  const hasActiveTermDot = Boolean(activeTab?.activeTermLookup) && !termSheetOpen;
+  const showCanvasScope = activeTabId !== null && workspaceStage === 'full';
+
+  const stageMeta: Record<WorkspaceStage, { label: string; hint: string }> = {
+    pure: { label: t('stage.pure'), hint: t('stage.pureHint') },
+    split: { label: t('stage.split'), hint: t('stage.splitHint') },
+    full: { label: t('stage.full'), hint: t('stage.fullHint') },
+  };
+
+  const themeLabels: Record<Theme, string> = {
+    light: t('theme.light'),
+    sepia: t('theme.sepia'),
+    dark: t('theme.dark'),
+  };
+
+  const scopeLabels: Record<CanvasScope, string> = {
+    paper: t('canvas.scopePaper'),
+    cross: t('canvas.scopeCross'),
+  };
+
+  const popoverAttrs = { popover: 'auto' } as Record<string, string>;
+  const popoverTriggerAttrs = nativePopover
+    ? ({ popovertarget: moreMenuId } as Record<string, string>)
+    : {};
 
   return (
-    <div
-      role="tablist"
-      aria-label={t('tabs.openPapers')}
-      className="flex h-9 shrink-0 select-none items-center gap-1 border-b border-paper-border bg-paper-bg px-2"
+    <header
+      data-shell-bar="true"
+      className="relative z-30 grid h-10 shrink-0 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5 border-b border-[var(--hairline)] bg-paper-bg px-3.5"
     >
-      <button
-        type="button"
-        onClick={() => activateTab(null)}
-        aria-selected={activeTabId === null}
-        role="tab"
-        title={t('reader.home')}
-        className={clsx(
-          'flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors',
-          activeTabId === null
-            ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-border/90'
-            : 'text-paper-muted hover:bg-paper-card/60 hover:text-paper-ink',
-        )}
-      >
-        <RefPinLogoMark variant="micro" className="h-4 w-4" />
-        <span className="tracking-wide">RefPin</span>
-      </button>
+      {/* Left: Brand Home + Quiet Horizontally Scrollable Tab Strip + Open Picker */}
+      <div className="flex min-w-0 items-center gap-3 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => activateTab(null)}
+          aria-current={activeTabId === null ? 'page' : undefined}
+          title={t('menu.home')}
+          className={clsx(
+            'inline-flex h-10 shrink-0 items-center gap-[7px] text-[12.5px] font-semibold tracking-[0.05em] transition-colors',
+            activeTabId === null
+              ? 'text-paper-ink'
+              : 'text-paper-ink/85 hover:text-paper-ink',
+          )}
+        >
+          <RefPinLogoMark variant="micro" className="h-4 w-4" />
+          <span>RefPin</span>
+        </button>
 
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-        {tabs.map((tab) => {
-          const active = tab.id === activeTabId;
-          return (
-            <div
-              key={tab.id}
-              role="tab"
-              aria-selected={active}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  abortTabJob(tab.id);
-                  closeTab(tab.id);
-                }
-              }}
-              className={clsx(
-                'group flex h-7 max-w-[230px] shrink-0 items-center gap-1.5 rounded-md pl-2.5 pr-1 text-xs transition',
-                active
-                  ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-border'
-                  : 'text-paper-muted hover:bg-paper-card/60 hover:text-paper-ink',
-              )}
-            >
-              <button
-                type="button"
-                onClick={() => activateTab(tab.id)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                title={tab.filePath || tab.fileName}
-              >
-                {tab.isOpening || tab.isParsing ? (
-                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-paper-gold" />
-                ) : (
-                  <FileText className="h-3 w-3 shrink-0 text-paper-muted" />
-                )}
-                <span className="truncate font-medium">{tab.fileName}</span>
-              </button>
-              <button
-                type="button"
-                aria-label={`${t('common.close')} ${tab.fileName}`}
-                title={t('common.close')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  abortTabJob(tab.id);
-                  closeTab(tab.id);
-                }}
-                className="rounded p-0.5 text-paper-muted opacity-60 transition hover:bg-paper-bg hover:text-paper-ink group-hover:opacity-100"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          );
-        })}
+        <div className="flex min-w-0 flex-1 items-center gap-1 border-l border-[var(--hairline)] pl-3">
+          <nav
+            role="tablist"
+            aria-label={t('tabs.openPapers')}
+            className={clsx(
+              'quiet-tab-mask flex min-w-0 items-center gap-3.5',
+              tabs.length > 0 && 'pr-4',
+            )}
+          >
+            {tabs.map((tab) => {
+              const active = tab.id === activeTabId;
+              return (
+                <div
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={active}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      abortTabJob(tab.id);
+                      closeTab(tab.id);
+                    }
+                  }}
+                  className={clsx(
+                    'group relative inline-flex h-10 max-w-[156px] shrink-0 items-center gap-1 text-[12px] transition-colors',
+                    active
+                      ? 'font-medium text-paper-ink'
+                      : 'text-paper-muted hover:text-[var(--paper-ink-2)]',
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => activateTab(tab.id)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    title={tab.filePath || tab.fileName}
+                  >
+                    {(tab.isOpening || tab.isParsing) && (
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-paper-gold" />
+                    )}
+                    <span className="truncate">{tab.fileName}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${t('common.close')} ${tab.fileName}`}
+                    title={t('common.close')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      abortTabJob(tab.id);
+                      closeTab(tab.id);
+                    }}
+                    className="shrink-0 rounded px-0.5 py-0.5 text-paper-muted opacity-0 transition-opacity hover:bg-[var(--hover-wash)] hover:text-paper-ink focus-visible:opacity-100 group-hover:opacity-80 group-hover:hover:opacity-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] bg-paper-gold"
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </nav>
+
+          <button
+            type="button"
+            onClick={onOpenLocalPicker}
+            title={t('tabs.openPdf')}
+            aria-label={t('tabs.openPdf')}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onOpenLocalPicker}
-        title={t('tabs.openPdf')}
-        aria-label={t('tabs.openPdf')}
-        className="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-paper-muted transition hover:bg-paper-card hover:text-paper-ink"
-      >
-        <Plus className="h-3.5 w-3.5" />
-        <FolderOpen className="h-3.5 w-3.5" />
-      </button>
-    </div>
+      {/* Center: Canvas Scope Toggle (visible ONLY in Full Canvas mode) */}
+      <div className="flex min-w-0 items-center justify-center">
+        {showCanvasScope && (
+          <div
+            role="group"
+            aria-label={t('canvas.scopeGroup')}
+            className="inline-flex items-center gap-4"
+          >
+            {CANVAS_SCOPES.map((scope) => {
+              const active = canvasScope === scope;
+              return (
+                <button
+                  key={scope}
+                  type="button"
+                  data-canvas-scope={scope}
+                  aria-pressed={active}
+                  onClick={() => setCanvasScope(scope)}
+                  className={clsx(
+                    'relative whitespace-nowrap px-0.5 py-1.5 text-[12px] transition-colors',
+                    active
+                      ? 'font-medium text-paper-ink'
+                      : 'text-paper-muted hover:text-paper-ink',
+                  )}
+                >
+                  <span>{scopeLabels[scope]}</span>
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-[16%] bottom-0 h-[1.5px] rounded-full bg-paper-gold"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Right: Quiet 3-State Stage Switch + Terms + CmdK + Native Overflow Menu */}
+      <div className="flex min-w-0 items-center justify-end gap-2">
+        {activeTabId !== null && (
+          <div
+            role="toolbar"
+            aria-label={t('stage.groupLabel')}
+            className="flex min-w-0 items-center gap-2"
+          >
+            <div
+              role="group"
+              aria-label={t('stage.groupLabel')}
+              className="inline-flex items-center gap-2.5 border-r border-[var(--hairline)] pr-2.5"
+            >
+              {STAGE_OPTIONS.map((stage) => {
+                const active = workspaceStage === stage;
+                return (
+                  <button
+                    key={stage}
+                    type="button"
+                    data-workspace-stage={stage}
+                    aria-pressed={active}
+                    title={stageMeta[stage].hint}
+                    onClick={() => handleStageSelect(stage)}
+                    className={clsx(
+                      'relative whitespace-nowrap px-0.5 py-1.5 text-[12px] transition-colors',
+                      active
+                        ? 'font-medium text-paper-ink'
+                        : 'text-paper-muted hover:text-paper-ink',
+                    )}
+                  >
+                    <span>{stageMeta[stage].label}</span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-[16%] bottom-0 h-[1.5px] rounded-full bg-paper-gold"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              data-term-sheet-toggle="true"
+              aria-pressed={termSheetOpen}
+              title={t('stage.termsHint')}
+              onClick={toggleTermSheet}
+              className={clsx(
+                'relative inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-[12px] transition-colors hover:bg-[var(--hover-wash)]',
+                termSheetOpen
+                  ? 'font-medium text-paper-ink'
+                  : 'text-paper-muted hover:text-paper-ink',
+              )}
+            >
+              {hasActiveTermDot && (
+                <span
+                  aria-hidden="true"
+                  data-term-active-dot="true"
+                  className="h-[5px] w-[5px] shrink-0 rounded-full bg-paper-gold"
+                />
+              )}
+              <span>{t('stage.terms')}</span>
+              {termSheetOpen && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-[7px] bottom-[1px] h-[1.5px] rounded-full bg-paper-gold"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-command-palette-btn="true"
+              title={t('stage.cmdKHint')}
+              onClick={handleOpenPalette}
+              className="inline-flex h-7 items-center whitespace-nowrap rounded-[7px] px-2 text-[12px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+            >
+              {t('stage.cmdK')}
+            </button>
+
+            <button
+              ref={moreBtnRef}
+              type="button"
+              {...popoverTriggerAttrs}
+              data-shell-more-btn="true"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              aria-controls={moreMenuId}
+              aria-label={t('stage.more')}
+              title={t('stage.more')}
+              onClick={handleFallbackToggleMoreMenu}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-[13px] leading-none text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+            >
+              ⋯
+            </button>
+
+            <div
+              ref={moreMenuRef}
+              id={moreMenuId}
+              {...popoverAttrs}
+              role="menu"
+              aria-label={t('stage.more')}
+              className={clsx(
+                'quiet-popover fixed inset-auto z-50',
+                !nativePopover && !moreOpen && 'hidden',
+              )}
+            >
+              {/* Inline 3-Theme Switch */}
+              <div className="flex items-center justify-between gap-3 px-2.5 py-1.5 text-[12px] text-[var(--paper-ink-2)]">
+                <span>{t('menu.themeLabel')}</span>
+                <div
+                  role="group"
+                  aria-label={t('theme.choose')}
+                  className="inline-flex items-center gap-1"
+                >
+                  {THEME_OPTIONS.map((id) => {
+                    const active = theme === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        data-theme-set={id}
+                        aria-pressed={active}
+                        onClick={() => setTheme(id)}
+                        className={clsx(
+                          'rounded-[5px] px-1.5 py-0.5 text-[11px] transition-colors',
+                          active
+                            ? 'bg-[var(--hover-wash)] font-medium text-paper-ink'
+                            : 'text-paper-muted hover:text-paper-ink',
+                        )}
+                      >
+                        {themeLabels[id]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Language Toggle */}
+              <button
+                type="button"
+                role="menuitem"
+                aria-label={t('language.switch')}
+                onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-[7px] text-left text-[12px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{t('menu.language')}</span>
+                <span className="font-mono text-[11px] text-paper-muted">
+                  <span lang="en" className={locale === 'en' ? 'font-semibold text-paper-ink' : ''}>
+                    EN
+                  </span>
+                  <span aria-hidden="true"> / </span>
+                  <span
+                    lang="zh-CN"
+                    className={locale === 'zh-CN' ? 'font-semibold text-paper-ink' : ''}
+                  >
+                    中文
+                  </span>
+                </span>
+              </button>
+
+              <hr className="mx-1.5 my-1.5 h-px border-0 bg-[var(--hairline-strong)]" />
+
+              <button
+                type="button"
+                role="menuitem"
+                data-shell-menu-action="export-zip"
+                onClick={handleExportZip}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-[7px] text-left text-[12px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{t('menu.exportZip')}</span>
+                <span className="font-mono text-[11px] text-paper-muted">ZIP</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-shell-menu-action="export-markdown"
+                onClick={handleExportMarkdown}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-[7px] text-left text-[12px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{t('menu.copyMarkdown')}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={keepFigureColor}
+                data-shell-menu-action="keep-figure-color"
+                onClick={() => setKeepFigureColor(!keepFigureColor)}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-[7px] text-left text-[12px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{t('menu.keepFigureColor')}</span>
+                <span
+                  className={clsx(
+                    'font-mono text-[11px]',
+                    keepFigureColor ? 'font-medium text-paper-goldtext' : 'text-paper-muted',
+                  )}
+                >
+                  {keepFigureColor ? t('menu.on') : t('menu.off')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={readingRulerEnabled}
+                data-shell-menu-action="reading-ruler"
+                onClick={() => setReadingRulerEnabled(!readingRulerEnabled)}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-[7px] text-left text-[12px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{t('menu.readingRuler')}</span>
+                <span
+                  className={clsx(
+                    'font-mono text-[11px]',
+                    readingRulerEnabled ? 'font-medium text-paper-goldtext' : 'text-paper-muted',
+                  )}
+                >
+                  {readingRulerEnabled ? t('menu.on') : 'R'}
+                </span>
+              </button>
+
+              <hr className="mx-1.5 my-1.5 h-px border-0 bg-[var(--hairline-strong)]" />
+
+              <button
+                type="button"
+                role="menuitem"
+                data-shell-menu-action="backup"
+                onClick={handleOpenBackup}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-[7px] text-left text-[12px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{t('menu.backup')}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-shell-menu-action="shortcuts"
+                onClick={handleOpenShortcuts}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-[7px] text-left text-[12px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{t('menu.shortcuts')}</span>
+                <span className="font-mono text-[11px] text-paper-muted">?</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-shell-menu-action="settings"
+                onClick={handleOpenSettings}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-[7px] text-left text-[12px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{t('menu.settings')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </header>
   );
 }
