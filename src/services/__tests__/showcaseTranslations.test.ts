@@ -389,6 +389,23 @@ describe('R1D-resilient skeleton normalization and attention p4 resolution', () 
     expect(tokOut).toContain('定位面积约 600 deg²（90% 置信区间）[[C0]]。');
     expect(tokOut).not.toContain('[39,46]');
   });
+
+  it('preserves v/c and f/c³ in LIGO p.3 Fig. 2 caption instead of corrupting them into v=c / f=c³', () => {
+    const ligoFig2Raw =
+      'FIG. 2. Top: Estimated gravitational-wave strain amplitude from GW150914 projected onto H1. This shows the full bandwidth of the waveforms, without the filtering used for Fig. 1. The inset images show numerical relativity models of the black hole horizons as the black holes coalesce. Bottom: The Keplerian effective black hole separation in units of Schwarzschild radii (RS 1⁄4 2GM=c2) and the effective relative velocity given by the post-Newtonian parameter v=c 1⁄4 ðGMπf=c3Þ1=3, where f is the gravitational-wave frequency calculated with numerical relativity and M is the total mass (value from Table I).';
+    const ligoFig2Tok =
+      'FIG. 2. Top: Estimated gravitational-wave strain amplitude from GW150914 projected onto H1. This shows the full bandwidth of the waveforms, without the filtering used for [[C0]]. The inset images show numerical relativity models of the black hole horizons as the black holes coalesce. Bottom: The Keplerian effective black hole separation in units of Schwarzschild radii (RS 1⁄4 2GM=c2) and the effective relative velocity given by the post-Newtonian parameter [[M0]] 1⁄4 ðGMπ[[M1]]3Þ1=3, where f is the gravitational-wave frequency calculated with numerical relativity and M is the total mass (value from [[C1]]).';
+
+    const out = lookupShowcaseTranslation(ligoFig2Raw, 'zh-CN', ligoFig2Tok)!;
+    expect(out).toBeTruthy();
+    expect(out).toContain('[[C0]]');
+    expect(out).toContain('[[C1]]');
+    expect(out).toContain('v/c = (GMπ f/c³)^(1/3)');
+    expect(out).not.toContain('[[M0]]');
+    expect(out).not.toContain('[[M1]]');
+    expect(out).not.toContain('v=c');
+    expect(out).not.toContain('f=c');
+  });
 });
 
 describe('anchor preservation across all 5 domains and edge cases', () => {

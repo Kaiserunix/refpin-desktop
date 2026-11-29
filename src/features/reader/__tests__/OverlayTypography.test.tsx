@@ -800,16 +800,95 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     expect(titleLeft).toBeCloseTo(168, 0);
     expect(titleWidth).toBeCloseTo(408, 0);
     expect(titleLeft + titleWidth / 2).toBeCloseTo(pageWidth / 2, 1);
-    // Vertical height still preserves safeSlotRect height (34 + 2 = 36px)
-    expect(parseFloat(titleEl.style.height)).toBeCloseTo(36, 0);
+    // Vertical height still preserves safeSlotRect height (34 + 1 + 2.5 = 37.5px)
+    expect(parseFloat(titleEl.style.height)).toBeCloseTo(37.5, 1);
 
     // Dual-column ruby + citation block activates compact ruby/citation clearance guard; plain ruby block does not
     const rcEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p2-col-1"]')!;
     const plainEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p2-col-2"]')!;
     expect(rcEl.getAttribute('data-ruby-citation-guard')).toBe('true');
-    expect(rcEl.className).toContain('[&_.overlay-citation-chip]:leading-[1.02]');
-    expect(rcEl.className).toContain('[&_.overlay-ruby-rt]:top-[0.14em]');
+    expect(rcEl.className).toContain('[&_.overlay-citation-chip]:leading-none');
+    expect(rcEl.className).toContain('[&_.overlay-citation-chip]:align-[0.12em]');
+    expect(rcEl.className).toContain('[&_.overlay-ruby-rt]:top-[0.22em]');
     expect(plainEl.getAttribute('data-ruby-citation-guard')).toBeNull();
+  });
+
+  it('(j) keeps EN [Orig] controls whitespace-nowrap with 38px right-margin threshold and covers p5-all-3 bottom descenders with maxBottom clamping', () => {
+    const pageWidth = 820;
+    const pageHeight = 1000;
+
+    // Right margin = 32px (< 38px) -> must fall back to bottom-full instead of squeezing EN "Orig" into narrow margin
+    const tightRightMarginBlock: TranslatedBlock = {
+      id: 'p5-tight-32',
+      pageNumber: 5,
+      text: 'Block leaving 32px right margin.',
+      translated: '右侧留白仅 32px 的正文段落。',
+      rect: { x: 0.1, y: 0.2, width: (pageWidth - 0.1 * pageWidth - 32 - 3) / pageWidth, height: 0.04 },
+      lineCount: 2,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    // Mirrors Attention p.5 p5-all-3 with deep W_i^Q subscript descenders
+    const p5All3: TranslatedBlock = {
+      id: 'p5-all-3',
+      pageNumber: 5,
+      text: 'Where the projections are parameter matrices W_i^Q, W_i^K, W_i^V',
+      translated: '其中投影为参数矩阵 W_i^Q、W_i^K、W_i^V',
+      rect: { x: 0.1757, y: 0.2545, width: 0.6459, height: 0.0184 },
+      safeSlotRect: { x: 0.1757, y: 0.2545, width: 0.6459, height: 0.0159 },
+      lineCount: 1,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const view = renderIntoDom(
+      <div>
+        <OverlayBlockView
+          block={tightRightMarginBlock}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+        />
+        <OverlayBlockView
+          block={p5All3}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+        />
+        <OverlayBlockView
+          block={{ ...p5All3, id: 'p5-all-3-clamped' }}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          maxBottom={271}
+          citations={[]}
+        />
+      </div>,
+    );
+
+    const tightEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p5-tight-32"]')!;
+    act(() => {
+      tightEl.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    });
+    const controls = tightEl.querySelector<HTMLElement>('[data-overlay-controls]')!;
+    expect(controls).not.toBeNull();
+    expect(controls.className).toContain('whitespace-nowrap');
+    expect(controls.className).toContain('bottom-full');
+    const peekBtn = controls.querySelector<HTMLButtonElement>('button')!;
+    expect(peekBtn.className).toContain('whitespace-nowrap');
+
+    // Unclamped p5-all-3 uses padTop=1 + padBottom=2.5 -> 15.9 + 3.5 = 19.4px, covering full 18.4px rect bottom
+    const p5El = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p5-all-3"]')!;
+    const p5Top = parseFloat(p5El.style.top);
+    const p5Height = parseFloat(p5El.style.height);
+    expect(p5Height).toBeCloseTo(19.4, 1);
+    expect(p5Top + p5Height).toBeGreaterThanOrEqual((0.2545 + 0.0184) * pageHeight - 1e-6);
+
+    // Clamped block strictly respects maxBottom = 271 without overlapping next block's slotTop
+    const clampedEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p5-all-3-clamped"]',
+    )!;
+    expect(parseFloat(clampedEl.style.top) + parseFloat(clampedEl.style.height)).toBeLessThanOrEqual(271);
   });
 
   it('(i) PdfPageSheet passes { willReadFrequently: true } on the initial main canvas getContext("2d") call', async () => {

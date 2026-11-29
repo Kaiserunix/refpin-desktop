@@ -502,6 +502,21 @@ function coalesceInlineStackedMath(boxes: TextBox[]): TextBox[] {
   return boxes.filter((b) => !consumed.has(b)).concat(additions);
 }
 
+const NARROW_GLYPH_RE = /^[ilI1tfjr.,:;!|'`]$/;
+const WIDE_GLYPH_RE = /^[MWmw@%]$/;
+const CJK_FULLWIDTH_GLYPH_RE =
+  /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF01-\uFF60\uFFE0-\uFFE6]$/u;
+
+export function estimateGlyphWidthWeight(ch: string): number {
+  if (!ch) return 0.92;
+  if (ch === ' ' || ch === '\u00A0' || ch === '\t') return 0.42;
+  if (NARROW_GLYPH_RE.test(ch)) return 0.44;
+  if (WIDE_GLYPH_RE.test(ch)) return 1.35;
+  if (CJK_FULLWIDTH_GLYPH_RE.test(ch)) return 1.55;
+  if (/^[A-Z]$/.test(ch)) return 1.12;
+  return 0.92;
+}
+
 function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | null {
   const chars: TextChar[] = [];
   let text = '';
@@ -567,14 +582,18 @@ function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | nul
 
     const emitText = isLoweredSub ? box.text.trim().replace(/\s+/g, '') : box.text;
     const glyphs = Array.from(emitText);
-    const charWidth = box.width / Math.max(1, glyphs.length);
+    const weights = glyphs.map(estimateGlyphWidthWeight);
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0) || Math.max(1, glyphs.length);
+    let cursorX = box.x;
     glyphs.forEach((ch, index) => {
+      const charWidth = box.width * (weights[index] / totalWeight);
       const rect: NormalizedRect = {
-        x: box.x + index * charWidth,
+        x: cursorX,
         y: box.y,
         width: charWidth,
         height: box.height,
       };
+      cursorX += charWidth;
       text += ch;
       // RegExp indices use UTF-16 offsets, even when a glyph is a surrogate pair.
       for (let i = 0; i < ch.length; i += 1) {

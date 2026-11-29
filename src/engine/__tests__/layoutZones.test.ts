@@ -467,4 +467,112 @@ describe('detectPageLayoutZones', () => {
     expect(eqZones[0].rect.width).toBeGreaterThan(0.31);
     expect(eqZones[0].rect.height).toBeGreaterThan(0.04);
   });
+
+  it('rejects inline prose-math fragments (LIGO p.1 abstract uncertainties & p.6 inline radical ", where E_c is the dimensionless") while keeping real display equations', async () => {
+    // 1) LIGO p.1 abstract inline uncertainty subscripts overlapping full-width prose + inline ", with 3.0..."
+    const p1Page = mockOpPage(1, [], []);
+    const p1Lines: TextLine[] = [
+      textLine(
+        'In the source frame, the initial black hole masses are 36+5 M⊙ and 29+4 M⊙, and the final black hole mass is',
+        { pageNumber: 1, x: 0.173, y: 0.267, width: 0.654 },
+      ),
+      {
+        ...textLine('62+4 M⊙, with 3.0+0.5 M⊙ c2 radiated in gravitational waves. All uncertainties define 90% intervals.', {
+          pageNumber: 1,
+          x: 0.173,
+          y: 0.284,
+          width: 0.654,
+        }),
+        hasMathFontOrPua: true,
+      },
+      { ...textLine('−4', { pageNumber: 1, x: 0.189, y: 0.292, width: 0.013 }), hasMathFontOrPua: true },
+      { ...textLine('−0.5', { pageNumber: 1, x: 0.285, y: 0.292, width: 0.021 }), hasMathFontOrPua: true },
+      // Standalone indented inline prose clause fragment with ", with 3.0..."
+      {
+        ...textLine('2^{+4}_{-4} M_\\odot, with 3.0^{+0.5}_{-0.5}', {
+          pageNumber: 1,
+          x: 0.22,
+          y: 0.42,
+          width: 0.24,
+        }),
+        hasMathFontOrPua: true,
+      },
+      textLine('These observations demonstrate the existence of binary stellar-mass black hole systems.', {
+        pageNumber: 1,
+        x: 0.173,
+        y: 0.301,
+        width: 0.654,
+      }),
+    ];
+    const p1Result = await detectPageLayoutZones(p1Page, p1Lines, { docIsTwoCol: true });
+    expect(p1Result.zones.filter((z) => z.kind === 'equation')).toHaveLength(0);
+
+    // 2) LIGO p.6 inline radical ", where E_c is the dimensionless" in left column
+    const p6Page = mockOpPage(6, [], []);
+    const p6Lines: TextLine[] = [
+      textLine('event is ranked according to the detection statistic', {
+        pageNumber: 6,
+        x: 0.085,
+        y: 0.248,
+        width: 0.4,
+      }),
+      textLine('η_c 1⁄4', { pageNumber: 6, x: 0.085, y: 0.266, width: 0.033 }),
+      {
+        ...textLine('2Ec=ð1 þ E_n=E_cÞ, where E_c is the dimensionless', {
+          pageNumber: 6,
+          x: 0.14,
+          y: 0.266,
+          width: 0.346,
+        }),
+        hasMathFontOrPua: true,
+      },
+      textLine('coherent signal energy obtained by cross-correlating the', {
+        pageNumber: 6,
+        x: 0.085,
+        y: 0.282,
+        width: 0.4,
+      }),
+      ...[0.248, 0.266, 0.282, 0.298].map((y) =>
+        textLine('Right column body prose establishing two-column geometry cleanly.', {
+          pageNumber: 6,
+          x: 0.515,
+          y,
+          width: 0.4,
+        }),
+      ),
+    ];
+    const p6Result = await detectPageLayoutZones(p6Page, p6Lines, { docIsTwoCol: true });
+    expect(p6Result.zones.filter((z) => z.kind === 'equation')).toHaveLength(0);
+
+    // 3) Genuine unnumbered multi-line display equation with "where head_i = Attention(...)" stays detected!
+    const multiHeadPage = mockOpPage(5, [], []);
+    const multiHeadLines: TextLine[] = [
+      textLine('Multi-head attention allows the model to jointly attend to information from different subspaces.', {
+        pageNumber: 5,
+        x: 0.176,
+        y: 0.125,
+        width: 0.648,
+      }),
+      {
+        ...textLine('MultiHead(Q, K, V ) = Concat(head1, ..., headh)W^O', {
+          pageNumber: 5,
+          x: 0.31,
+          y: 0.18,
+          width: 0.38,
+        }),
+        hasMathFontOrPua: true,
+      },
+      {
+        ...textLine('where head_i = Attention(QW_i^Q, KW_i^K, VW_i^V)', {
+          pageNumber: 5,
+          x: 0.30,
+          y: 0.20,
+          width: 0.4,
+        }),
+        hasMathFontOrPua: true,
+      },
+    ];
+    const mhResult = await detectPageLayoutZones(multiHeadPage, multiHeadLines, { docIsTwoCol: false });
+    expect(mhResult.zones.filter((z) => z.kind === 'equation')).toHaveLength(1);
+  });
 });

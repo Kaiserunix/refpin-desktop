@@ -192,6 +192,20 @@ describe('deterministic_eval provider & Ollama probe', () => {
     );
   });
 
+  it('passes predominantly Chinese source text through verbatim when targetLang is zh-CN without mutating punctuation, citations, or math', () => {
+    const zhSamples = [
+      '近年来，神经机器翻译在通用领域取得了显著进展。然而 ，中文长句中的指代与语序问题仍然突出。其总体结构如[[C0]]所示。',
+      '相关的前期工作可以参考文献 [[C0]] 与 [[C1]]。',
+      '自注意力的核心计算如[[C0]]所示，其中 Q、K、V 分别为查询、键和值矩阵，[[M0]] 为每个头的维度。',
+      '基于自注意力机制的中文神经机器翻译方法',
+      '摘要',
+    ];
+    for (const sample of zhSamples) {
+      expect(translateDeterministicEval(sample, 'zh-CN', 1.08, sample)).toBe(sample);
+      expect(translateDeterministicEval(sample, 'zh-CN', 1.25, sample)).toBe(sample);
+    }
+  });
+
   it('produces zero English residue (two/our/While/it/has/gradients4), zero gibberish loops, and zero mid-character truncation on Attention p4 prose', () => {
     const p4Block6 =
       'The two most commonly used attention functions are additive attention [[C0]], and dot-product (multiplicative) attention. Dot-product attention is identical to our algorithm, except for the scaling factor of [[M0]]. Additive attention computes the compatibility function using a feed-forward network with a single hidden layer. While the two are similar in theoretical complexity, dot-product attention is much faster and more space-efficient in practice, since it can be implemented using highly optimized matrix multiplication code.';

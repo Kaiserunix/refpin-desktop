@@ -18,6 +18,7 @@ export interface OverlayBlockViewProps {
   block: TranslatedBlock;
   pageWidth: number;
   pageHeight: number;
+  maxBottom?: number;
   citations: InlineCitation[];
   glossaryMentions?: GlossaryMention[];
   peekOriginal?: boolean;
@@ -325,6 +326,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   block,
   pageWidth,
   pageHeight,
+  maxBottom,
   citations,
   peekOriginal = false,
   pageSurfaceColor,
@@ -359,17 +361,17 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   const padLeft = 2;
   const padRight = isCenteredHeading ? 2 : 3;
   const padTop = block.isCaption ? 0 : 1;
-  const padBottom = 1;
+  const padBottom = block.isCaption ? 1 : 2.5;
   const slotLeft = Math.max(0, horizRect.x * pageWidth - padLeft);
   const slotTop = Math.max(0, slot.y * pageHeight - padTop);
   const slotW = Math.max(
     12,
     Math.min(pageWidth - slotLeft, horizRect.width * pageWidth + padLeft + padRight),
   );
-  const slotH = Math.max(
-    10,
-    Math.min(pageHeight - slotTop, slot.height * pageHeight + padTop + padBottom),
-  );
+  const maxAllowedBottom =
+    maxBottom !== undefined ? Math.min(pageHeight, maxBottom) : pageHeight;
+  const rawBottom = slotTop + slot.height * pageHeight + padTop + padBottom;
+  const slotH = Math.max(10, Math.min(maxAllowedBottom, rawBottom) - slotTop);
 
   const hasTranslated = Boolean(block.translated);
   const hasErrorOnly = Boolean(block.error && !hasTranslated);
@@ -809,7 +811,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
 
   const showControls = !peekOriginal && (hovered || localPeek || Boolean(block.error));
   const controlsPositionClass =
-    pageWidth - (slotLeft + slotW) >= 28
+    pageWidth - (slotLeft + slotW) >= 38
       ? 'left-full top-0 pl-0.5'
       : slotTop >= 20
         ? 'bottom-full right-0 pb-0.5'
@@ -848,7 +850,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         overlayKind === 'caption' && 'text-paper-ink/90',
         overlayKind === 'footnote' && 'text-paper-ink/85',
         hasRubyWithCitations &&
-          '[&_.overlay-citation-chip]:text-[0.78em] [&_.overlay-citation-chip]:leading-[1.02] [&_.overlay-citation-chip]:align-[0.08em] [&_.overlay-citation-chip]:py-0 [&_.overlay-ruby-rt]:text-[max(6px,0.44em)] [&_.overlay-ruby-rt]:relative [&_.overlay-ruby-rt]:top-[0.14em]',
+          '[&_.overlay-citation-chip]:text-[0.78em] [&_.overlay-citation-chip]:leading-none [&_.overlay-citation-chip]:align-[0.12em] [&_.overlay-citation-chip]:py-0 [&_.overlay-ruby-rt]:text-[max(6px,0.44em)] [&_.overlay-ruby-rt]:relative [&_.overlay-ruby-rt]:top-[0.22em]',
       )}
     >
       <span
@@ -894,7 +896,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         <div
           data-overlay-controls
           className={clsx(
-            'pointer-events-auto absolute z-30 flex items-center gap-0.5',
+            'pointer-events-auto absolute z-30 flex items-center gap-0.5 whitespace-nowrap',
             controlsPositionClass,
           )}
         >
@@ -907,7 +909,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
               }}
               title={t('translate.retryBlock')}
               aria-label={t('translate.retryBlock')}
-              className="inline-flex h-4 items-center justify-center rounded border border-rose-400/75 bg-paper-card/95 px-1 font-sans text-[9px] leading-none text-rose-500 shadow-sm transition hover:bg-paper-bg"
+              className="inline-flex h-4 shrink-0 items-center justify-center whitespace-nowrap rounded border border-rose-400/75 bg-paper-card/95 px-1 font-sans text-[9px] leading-none text-rose-500 shadow-sm transition hover:bg-paper-bg"
             >
               <RefreshCw className="h-2.5 w-2.5" />
             </button>
@@ -922,7 +924,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
               setLocalPeek((prev) => !prev);
             }}
             className={clsx(
-              'inline-flex h-4 items-center justify-center rounded border px-1 font-sans text-[9px] font-medium leading-none shadow-sm transition',
+              'inline-flex h-4 shrink-0 items-center justify-center whitespace-nowrap rounded border px-1 font-sans text-[9px] font-medium leading-none shadow-sm transition',
               localPeek
                 ? 'border-[var(--amber-line)] bg-paper-goldbg text-paper-goldtext'
                 : 'border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-paper-muted backdrop-blur-sm hover:border-[var(--amber-line)] hover:bg-paper-goldbg hover:text-paper-goldtext',

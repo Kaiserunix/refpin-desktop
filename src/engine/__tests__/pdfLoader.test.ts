@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { getDocument, type PDFPageProxy } from 'pdfjs-dist';
 import {
   computePdfFingerprint,
+  estimateGlyphWidthWeight,
   extractPageLines,
   loadPdfDocument,
   loadReaderPdf,
@@ -206,6 +207,42 @@ describe('extractPageLines geometry and normalization hardening', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0].text).toBe('Then their dot product, q · k = ∑_{i=1}^{d_k} q_i k_i, has mean 0 and variance d_k.');
     expect(lines[0].chars.length).toBe(lines[0].text.length);
+  });
+
+  it('distributes multi-character TextItem box.width proportionally across narrow/wide/uppercase/CJK glyphs', () => {
+    expect(estimateGlyphWidthWeight('i')).toBe(0.44);
+    expect(estimateGlyphWidthWeight(' ')).toBe(0.42);
+    expect(estimateGlyphWidthWeight('W')).toBe(1.35);
+    expect(estimateGlyphWidthWeight('注')).toBe(1.55);
+    expect(estimateGlyphWidthWeight('B')).toBe(1.12);
+    expect(estimateGlyphWidthWeight('a')).toBe(0.92);
+
+    const sample = 'less time to train. Our model achieves 28.4 BLEU on the WMT 2014 English-';
+    const boxX = 0.235;
+    const boxW = 0.532;
+    const [line] = textLinesFromRow(
+      [{ text: sample, x: boxX, y: 0.615, width: boxW, height: 0.013, baseline: 0.628 }],
+      1,
+      false,
+    );
+
+    expect(line.chars.length).toBe(sample.length);
+    const totalCharWidth = line.chars.reduce((s, c) => s + c.rect.width, 0);
+    expect(totalCharWidth).toBeCloseTo(boxW, 6);
+    expect(line.chars[0].rect.x).toBeCloseTo(boxX, 6);
+    const last = line.chars[line.chars.length - 1];
+    expect(last.rect.x + last.rect.width).toBeCloseTo(boxX + boxW, 6);
+
+    // Narrow prefix shifts "BLEU" left vs uniform division and widens uppercase "BLEU"
+    const idx = sample.indexOf('BLEU');
+    const bleuStart = line.chars[idx].rect.x;
+    const bleuEnd = line.chars[idx + 3].rect.x + line.chars[idx + 3].rect.width;
+    const bleuWidth = bleuEnd - bleuStart;
+    const uniformStart = boxX + (idx / sample.length) * boxW;
+    const uniformWidth = (4 / sample.length) * boxW;
+
+    expect(bleuStart).toBeLessThan(uniformStart - 0.01);
+    expect(bleuWidth).toBeGreaterThan(uniformWidth * 1.25);
   });
 });
 

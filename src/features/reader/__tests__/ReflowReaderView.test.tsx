@@ -930,15 +930,24 @@ describe('ReflowReaderView component', () => {
     }
   });
 
-  it('applies soft-matte figure attenuation in Dark & Sepia themes while keeping display equations theme-blended', () => {
+  it('applies soft-matte figure attenuation strictly to figures/charts in Dark & Sepia while inverting tables/algorithms/equations with .pdf-image on bg-paper-bg', () => {
     usePreferencesStore.getState().setTheme('dark');
     usePreferencesStore.getState().setKeepFigureColor(true);
 
     const figAsset = makeAsset({
       key: 'fig-dark',
+      kind: 'figure',
       label: 'Figure 2',
       pageNumber: 1,
       imageUrl: 'data:image/png;base64,DARK_FIG',
+    });
+    const tabAsset = makeAsset({
+      key: 'tab-dark',
+      kind: 'table',
+      label: 'Table 1',
+      pageNumber: 1,
+      cropRect: { x: 0.1, y: 0.42, width: 0.8, height: 0.16 },
+      imageUrl: 'data:image/png;base64,DARK_TAB',
     });
     const eqAsset = makeAsset({
       key: 'eq-1',
@@ -952,19 +961,39 @@ describe('ReflowReaderView component', () => {
     const props = makeProps({
       tab: makeTab({
         numPages: 1,
-        assetsMap: { 'fig-dark': figAsset, 'eq-1': eqAsset },
+        assetsMap: { 'fig-dark': figAsset, 'tab-dark': tabAsset, 'eq-1': eqAsset },
       }),
       translation: makeTranslation({ 1: [] }),
     });
 
     const { container } = renderIntoDom(<ReflowReaderView {...props} />);
+    const figBtn = container.querySelector<HTMLButtonElement>(
+      '[data-reader-asset-key="fig-dark"] button[data-figure-matte]',
+    );
     const figImg = container.querySelector<HTMLImageElement>(
       '[data-reader-asset-key="fig-dark"] img',
     );
+    const tabBtn = container.querySelector<HTMLButtonElement>(
+      '[data-reader-asset-key="tab-dark"] button[data-figure-matte]',
+    );
+    const tabImg = container.querySelector<HTMLImageElement>(
+      '[data-reader-asset-key="tab-dark"] img',
+    );
     const eqImg = container.querySelector<HTMLImageElement>('[data-reader-asset-key="eq-1"] img');
 
+    // Figures keep warm dark matte (#e8e3da) and attenuation filter without .pdf-image
+    expect(figBtn?.getAttribute('data-figure-matte')).toBe('true');
+    expect(figBtn?.className).toContain('bg-[#e8e3da]');
     expect(figImg?.style.filter).toContain('brightness(0.92)');
     expect(figImg?.className).not.toContain('pdf-image');
+
+    // Tables invert cleanly via .pdf-image on bg-paper-bg (never glaring #f6f5f2 light matte)
+    expect(tabBtn?.getAttribute('data-figure-matte')).toBe('false');
+    expect(tabBtn?.className).toContain('bg-paper-bg');
+    expect(tabBtn?.className).not.toContain('bg-[#f6f5f2]');
+    expect(tabImg?.className).toContain('pdf-image');
+    expect(tabImg?.style.filter).toBe('');
+
     expect(eqImg?.className).toContain('pdf-image');
   });
 

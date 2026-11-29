@@ -202,6 +202,13 @@
     border-color 140ms ease;
 }
 
+.overlay-block [data-overlay-controls],
+.overlay-block [data-overlay-controls] button {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
 .overlay-block[data-overlay-kind='body'],
 .overlay-block[data-overlay-kind='caption'],
 .overlay-block[data-overlay-kind='footnote'] {
@@ -380,13 +387,13 @@
   line-height: 1;
   letter-spacing: 0.005em;
   white-space: nowrap;
-  color: rgb(var(--paper-muted-rgb) / 90%);
+  color: rgb(var(--paper-muted-rgb));
   user-select: none;
   -webkit-user-select: none;
 }
 
 :root[data-theme='sepia'] .overlay-ruby-rt {
-  color: rgb(var(--paper-goldtext-rgb) / 86%);
+  color: rgb(var(--paper-goldtext-rgb));
 }
 
 :root[data-theme='dark'] .overlay-ruby-rt {
@@ -880,7 +887,7 @@ select:focus-visible,
   );
 }
 
-@container (max-width: 560px) {
+@container (max-width: 640px) {
   .paper-whisper-scroll {
     padding-inline: 12px;
     gap: 6px;

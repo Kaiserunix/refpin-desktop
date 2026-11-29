@@ -48,6 +48,7 @@ import type {
   ReaderMention,
   RichSegment,
 } from '../../types/paper';
+import { differsFromSourceText } from '../../utils/textCleanup';
 import { OverlayRichText } from './OverlayRichText';
 import {
   ReaderAssetCard,
@@ -130,19 +131,7 @@ function isSubsectionHeading(text: string): boolean {
   return /^(?:\d+\.\d+|[A-Z]\.\d+)/.test(trimmed);
 }
 
-/**
- * Compares translated text against source text using NFKC + collapsed whitespace
- * so PDF CJK Compatibility Ideographs (e.g. `力`/`句`/`了`/`年`/`更`) never duplicate
- * Chinese source paragraphs in Bilingual mode.
- */
-export function differsFromSourceText(source: string, translated?: string | null): boolean {
-  const tr = translated?.trim() ?? '';
-  if (!tr) return false;
-  return (
-    tr.normalize('NFKC').replace(/\s+/g, ' ') !==
-    source.trim().normalize('NFKC').replace(/\s+/g, ' ')
-  );
-}
+export { differsFromSourceText };
 
 function findNearestFlowItemId(items: ReaderFlowItem[], targetRect: NormalizedRect): string | null {
   if (items.length === 0) return null;

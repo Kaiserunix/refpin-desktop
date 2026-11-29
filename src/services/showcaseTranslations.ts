@@ -724,10 +724,8 @@ function buildAnchorMatchRegexes(anchor: ParsedAnchor): RegExp[] {
     patterns.push(/ε_?\{?noise\}?\s*=\s*0\.015/i);
   } else if (/^η_?c\s*≥\s*32\.1$/i.test(mathRaw)) {
     patterns.push(/η_?c\s*≥\s*32\.1/);
-  } else if (/^v=c$/i.test(mathRaw)) {
-    patterns.push(/v\s*\/\s*c/);
-  } else if (/^f=c$/i.test(mathRaw)) {
-    patterns.push(/f\s*\/\s*c/);
+  // Note: Do NOT map PRL font-corrupted `v=c` / `f=c` over curated `v/c` and `f/c³`
+  // so LIGO Fig. 2 preserves clean `v/c = (GMπ f/c³)^(1/3)` instead of `v=c` / `f=c³`.
   } else if (/^χ2r$/i.test(mathRaw)) {
     patterns.push(/χ²_?r|χ_?r²|χ2r/);
   } else if (/^χ2$/i.test(mathRaw)) {

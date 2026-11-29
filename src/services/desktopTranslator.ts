@@ -1896,6 +1896,23 @@ export function translateDeterministicEval(
 
   const factor = normalizeStressFactor(stressFactor);
   const nonAnchorSource = clean.replace(ANCHOR_TOKEN_RE, ' ').trim();
+
+  // Pass-through when translating into Chinese and the source block is already predominantly Han/Chinese
+  // (avoids mutating spacing/punctuation/math in Chinese papers and defeating bilingual deduplication).
+  const isTargetZh = String(targetLang).toLowerCase().startsWith('zh');
+  if (isTargetZh) {
+    const probe = (sourceText ?? nonAnchorSource).replace(ANCHOR_TOKEN_RE, '').normalize('NFKC');
+    const nonSpace = probe.replace(/\s+/g, '');
+    const hanCount = (nonSpace.match(/\p{Script=Han}/gu) ?? []).length;
+    const latinWordCount = (probe.match(/[A-Za-z]{2,}/g) ?? []).length;
+    if (
+      nonSpace.length > 0 &&
+      ((hanCount >= 4 && hanCount / nonSpace.length >= 0.3) ||
+        (hanCount >= 2 && latinWordCount === 0 && hanCount / nonSpace.length >= 0.5))
+    ) {
+      return clean;
+    }
+  }
   const isShortHeading =
     nonAnchorSource.length < 24 ||
     (nonAnchorSource.length < 56 &&

@@ -34,6 +34,7 @@ import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTabsStore } from '../../state/tabsStore';
 import { useTranslationStore } from '../../state/translationStore';
 import type { NormalizedRect, ReaderMention } from '../../types/paper';
+import { differsFromSourceText } from '../../utils/textCleanup';
 import { OverlayRichText } from '../reader/OverlayRichText';
 
 export interface BilingualSidePaneProps {
@@ -139,6 +140,7 @@ export function BilingualSidePane({
   const asideRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const lastUserScrollRef = useRef<number>(0);
 
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(activeBlockId ?? null);
   const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
@@ -172,6 +174,36 @@ export function BilingualSidePane({
       listRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
     }
   }, [currentPage, activeBlockId]);
+
+  // Intra-page scroll sync driven by PdfViewport via PaperWorkspace without React re-renders.
+  useEffect(() => {
+    const onPdfPageScroll = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ tabId?: string; page: number; ratio: number }>
+      ).detail;
+      if (!detail) return;
+      if (detail.tabId && tabId && detail.tabId !== tabId) return;
+      if (detail.page !== currentPage) return;
+      if (typeof detail.ratio !== 'number' || !Number.isFinite(detail.ratio)) return;
+      if (Date.now() - lastUserScrollRef.current < 800) return;
+
+      const list = listRef.current;
+      if (!list) return;
+      const maxScroll = list.scrollHeight - list.clientHeight;
+      if (maxScroll <= 0) return;
+
+      const clampedRatio = Math.max(0, Math.min(1, detail.ratio));
+      const nextTop = Math.round(clampedRatio * maxScroll);
+      if (Math.abs(list.scrollTop - nextTop) >= 1) {
+        list.scrollTop = nextTop;
+      }
+    };
+
+    window.addEventListener('refpin:pdf-page-scroll', onPdfPageScroll);
+    return () => {
+      window.removeEventListener('refpin:pdf-page-scroll', onPdfPageScroll);
+    };
+  }, [currentPage, tabId]);
 
   const probeLocalOllama = useCallback(async (timeoutMs = 1200) => {
     setOllamaProbing(true);
@@ -525,7 +557,20 @@ export function BilingualSidePane({
       )}
 
       {/* Main paragraph list / cold-start surface */}
-      <div ref={listRef} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5">
+      <div
+        ref={listRef}
+        data-bilingual-scroll-list="true"
+        onWheel={() => {
+          lastUserScrollRef.current = Date.now();
+        }}
+        onPointerDown={() => {
+          lastUserScrollRef.current = Date.now();
+        }}
+        onTouchStart={() => {
+          lastUserScrollRef.current = Date.now();
+        }}
+        className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5"
+      >
         {!configured && pageBlocks.length === 0 ? (
           <div className="rounded-xl border border-[var(--hairline-strong)] border-l-2 border-l-paper-gold bg-paper-card p-4 text-xs text-paper-ink shadow-[var(--card-shadow)]">
             <div className="flex items-center gap-2 font-medium text-paper-ink">
@@ -621,18 +666,21 @@ export function BilingualSidePane({
             const isRetrying = Boolean(retryingIds[block.id]);
             const isFlipped = Boolean(cardSourceOverrides[block.id]);
             const hasRuby = blockHasRubySegments(block, rubyTermMode);
+            const differsFromSource = differsFromSourceText(block.text, block.translated);
 
             // Resolve per-card display behavior from global sourceMode + per-card toggle:
-            // - 'bilingual': default shows translated + full original; toggled flips to original-only
+            // - 'bilingual': default shows translated + full original (only when translation differs from source);
+            //                toggled flips to original-only
             // - 'only': default shows translated only; toggled expands bilingual (translated + original)
             // - 'original': default shows original only; toggled flips to bilingual (translated + original)
             const showOriginalOnly =
               (sourceMode === 'original' && !isFlipped) ||
-              (sourceMode === 'bilingual' && isFlipped);
+              (differsFromSource && sourceMode === 'bilingual' && isFlipped);
             const showOriginalBelow =
-              (sourceMode === 'bilingual' && !isFlipped) ||
-              (sourceMode === 'only' && isFlipped) ||
-              (sourceMode === 'original' && isFlipped);
+              differsFromSource &&
+              ((sourceMode === 'bilingual' && !isFlipped) ||
+                (sourceMode === 'only' && isFlipped) ||
+                (sourceMode === 'original' && isFlipped));
 
             return (
               <article
@@ -739,7 +787,10 @@ export function BilingualSidePane({
 
                 {/* Original source passage when showing bilingual comparison */}
                 {showOriginalBelow && (
-                  <p className="mt-2.5 border-l-2 border-[var(--hairline-strong)] pl-3 text-[11.5px] leading-[1.62] text-paper-muted">
+                  <p
+                    data-bilingual-original-text={block.id}
+                    className="mt-2.5 border-l-2 border-[var(--hairline-strong)] pl-3 text-[11.5px] leading-[1.62] text-paper-muted"
+                  >
                     {block.text}
                   </p>
                 )}
@@ -747,7 +798,7 @@ export function BilingualSidePane({
                 {/* Card footer actions */}
                 <div className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-[var(--hairline)] pt-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="font-mono text-[10px] text-[var(--paper-faint)]">
+                    <span className="font-mono text-[10px] text-paper-muted">
                       #{index + 1}
                     </span>
                     <button
@@ -762,22 +813,25 @@ export function BilingualSidePane({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      aria-pressed={isFlipped}
-                      onClick={() => toggleCardSource(block.id)}
-                      className={clsx(
-                        'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
-                        isFlipped
-                          ? 'bg-[var(--amber-soft)] text-paper-goldtext'
-                          : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
-                      )}
-                    >
-                      <Eye className="h-3 w-3" />
-                      <span>
-                        {showOriginalOnly ? t('translate.bilingual') : t('translate.original')}
-                      </span>
-                    </button>
+                    {differsFromSource && (
+                      <button
+                        type="button"
+                        data-bilingual-flip-btn={block.id}
+                        aria-pressed={isFlipped}
+                        onClick={() => toggleCardSource(block.id)}
+                        className={clsx(
+                          'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
+                          isFlipped
+                            ? 'bg-[var(--amber-soft)] text-paper-goldtext'
+                            : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
+                        )}
+                      >
+                        <Eye className="h-3 w-3" />
+                        <span>
+                          {showOriginalOnly ? t('translate.bilingual') : t('translate.original')}
+                        </span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

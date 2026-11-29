@@ -217,6 +217,124 @@ function clampRangeToElement(range: Range, el: HTMLElement): Range | null {
   }
 }
 
+const CLOSING_PUNCT_START_RE = /^[.,;:!?)\]}'”’、。，；：！？）】》]/;
+const OPENING_PUNCT_END_RE = /[(\[{‘“（【《]$/;
+
+function boundingRectFromClientRects(rects: DOMRect[]): DOMRect | null {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const r of rects) {
+    if (r.width < 0.5 || r.height < 0.5) continue;
+    if (r.left < left) left = r.left;
+    if (r.top < top) top = r.top;
+    if (r.right > right) right = r.right;
+    if (r.bottom > bottom) bottom = r.bottom;
+  }
+  if (!Number.isFinite(left) || right <= left || bottom <= top) return null;
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+/**
+ * Extracts text for a page sub-range while inserting spaces/newlines across separate
+ * PDF.js `.textLayer` spans (where `Range.prototype.toString()` otherwise glues words).
+ */
+export function extractRangeTextWithSpanSpacing(subRange: Range, pageEl: HTMLElement): string {
+  const doc = pageEl.ownerDocument ?? document;
+  const walker = doc.createTreeWalker(pageEl, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  let acc = '';
+  let prevParent: HTMLElement | null = null;
+  let prevRect: DOMRect | null = null;
+
+  while (node) {
+    if (node.nodeValue && !isIgnoredSelectionNode(node)) {
+      try {
+        if (subRange.intersectsNode(node)) {
+          const nodeRange = doc.createRange();
+          nodeRange.selectNodeContents(node);
+          if (subRange.compareBoundaryPoints(Range.START_TO_START, nodeRange) > 0) {
+            nodeRange.setStart(subRange.startContainer, subRange.startOffset);
+          }
+          if (subRange.compareBoundaryPoints(Range.END_TO_END, nodeRange) < 0) {
+            nodeRange.setEnd(subRange.endContainer, subRange.endOffset);
+          }
+          if (!nodeRange.collapsed) {
+            const piece = nodeRange.toString();
+            if (piece) {
+              const currParent = node.parentElement;
+              const currRect = boundingRectFromClientRects(Array.from(nodeRange.getClientRects()));
+
+              if (
+                acc.length > 0 &&
+                !/\s$/.test(acc) &&
+                !/^\s/.test(piece) &&
+                prevParent !== currParent
+              ) {
+                const isHyphenWrap = /[A-Za-z]-$/.test(acc) && /^[a-z]/.test(piece);
+                if (prevRect && currRect) {
+                  const prevMidY = prevRect.top + prevRect.height / 2;
+                  const currMidY = currRect.top + currRect.height / 2;
+                  const maxH = Math.max(prevRect.height, currRect.height);
+                  const minH = Math.min(prevRect.height, currRect.height);
+                  const sameLine = Math.abs(currMidY - prevMidY) <= maxH * 0.55;
+                  const horizGap = currRect.left - prevRect.right;
+
+                  if (!sameLine) {
+                    acc += '\n';
+                  } else if (isHyphenWrap) {
+                    acc += '\n';
+                  } else if (
+                    horizGap >= Math.max(1, minH * 0.12) ||
+                    horizGap < -2 ||
+                    currRect.left < prevRect.left - 1
+                  ) {
+                    if (
+                      !CLOSING_PUNCT_START_RE.test(piece) &&
+                      !OPENING_PUNCT_END_RE.test(acc)
+                    ) {
+                      acc += ' ';
+                    }
+                  }
+                } else if (isHyphenWrap) {
+                  acc += '\n';
+                } else if (
+                  !CLOSING_PUNCT_START_RE.test(piece) &&
+                  !OPENING_PUNCT_END_RE.test(acc)
+                ) {
+                  acc += ' ';
+                }
+              }
+
+              acc += piece;
+              if (/\S/.test(piece)) {
+                prevParent = currParent;
+                prevRect = currRect;
+              }
+            }
+          }
+        }
+      } catch {
+        // Skip nodes that cannot form a valid sub-range
+      }
+    }
+    node = walker.nextNode();
+  }
+
+  return acc || subRange.toString();
+}
+
 function collectTextNodeRects(subRange: Range, pageEl: HTMLElement): DOMRect[] {
   const rects: DOMRect[] = [];
   const doc = pageEl.ownerDocument ?? document;
@@ -290,7 +408,7 @@ export function extractSelectionFromContainer(
     const subRange = clampRangeToElement(range, pageEl);
     if (!subRange) continue;
 
-    const pageText = cleanPdfSelectedText(subRange.toString());
+    const pageText = cleanPdfSelectedText(extractRangeTextWithSpanSpacing(subRange, pageEl));
     if (!pageText) continue;
 
     const pageRect = pageEl.getBoundingClientRect();

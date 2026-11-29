@@ -26,6 +26,7 @@ import type {
   ReaderMention,
   RichSegment,
 } from '../../types/paper';
+import { differsFromSourceText } from '../../utils/textCleanup';
 import { normalizeMathSymbol } from './InlineMath';
 import { OverlayRichText } from './OverlayRichText';
 
@@ -982,9 +983,11 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
     }
   }, [zoneKind, t]);
 
-  // Matte surface attenuation for figures/tables in Dark & Sepia so zero harsh white glare
+  const useFigureMatte = keepFigureColor && (zoneKind === 'figure' || zoneKind === 'chart');
+
+  // Matte surface attenuation strictly for figures/charts in Dark & Sepia so zero harsh white glare
   const figureImageStyle = useMemo(() => {
-    if (!keepFigureColor) return undefined;
+    if (!useFigureMatte) return undefined;
     if (theme === 'dark') {
       return { filter: 'brightness(0.92) contrast(0.97)' };
     }
@@ -992,7 +995,7 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
       return { filter: 'brightness(0.97) sepia(0.05)' };
     }
     return undefined;
-  }, [theme, keepFigureColor]);
+  }, [theme, useFigureMatte]);
 
   // Display equations: compact centered journal-style mathematical plaque with zero heavy chrome
   if (zoneKind === 'equation') {
@@ -1014,7 +1017,7 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
               onClick={openLightbox}
               title={t('peek.enlarge')}
               aria-label={t('asset.enlarge', { name: asset.label })}
-              className="mx-auto block max-w-full cursor-zoom-in overflow-hidden rounded-md bg-paper-surface p-1 transition hover:opacity-95 focus-visible:outline-none"
+              className="mx-auto block max-w-full cursor-zoom-in overflow-hidden rounded-md bg-paper-bg p-1 transition hover:opacity-95 focus-visible:outline-none"
             >
               <img
                 src={resolvedImageUrl}
@@ -1077,9 +1080,7 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
   }
 
   const hasTranslatedCaption = Boolean(
-    captionBlock?.translated &&
-      captionBlock.translated.trim().normalize('NFKC').replace(/\s+/g, ' ') !==
-        captionBlock.text.trim().normalize('NFKC').replace(/\s+/g, ' '),
+    captionBlock?.translated && differsFromSourceText(captionBlock.text, captionBlock.translated),
   );
   const showOriginalCaption =
     hasTranslatedCaption && (readerSourceMode === 'bilingual' || captionOriginalOpen);
@@ -1162,6 +1163,7 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
         {resolvedImageUrl ? (
           <button
             type="button"
+            data-figure-matte={useFigureMatte ? 'true' : 'false'}
             onClick={openLightbox}
             title={t('peek.enlarge')}
             aria-label={t('asset.enlarge', { name: asset.label })}
@@ -1170,7 +1172,11 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
               theme === 'dark'
                 ? 'ring-1 ring-white/10'
                 : 'ring-1 ring-paper-border/80',
-              keepFigureColor ? 'bg-[#f6f5f2]' : 'bg-paper-surface',
+              useFigureMatte
+                ? theme === 'dark'
+                  ? 'bg-[#e8e3da]'
+                  : 'bg-[#f6f5f2]'
+                : 'bg-paper-bg',
             )}
           >
             <img
@@ -1179,7 +1185,7 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
               style={figureImageStyle}
               className={clsx(
                 'mx-auto max-h-[540px] max-w-full object-contain transition-transform duration-150 group-hover/img:scale-[1.005]',
-                !keepFigureColor && 'pdf-image',
+                !useFigureMatte && 'pdf-image',
               )}
             />
           </button>

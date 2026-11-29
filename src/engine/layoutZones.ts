@@ -1341,6 +1341,44 @@ function carveOutCaptions(rect: NormalizedRect, captions: PageCaptionSpan[]): No
 const MATH_KEYWORDS_RE =
   /^(?:softmax|max|min|arg|argmax|argmin|log|ln|exp|sin|cos|tan|tanh|ReLU|GELU|Concat|Attention|MultiHead|FFN|head|where|for|with|and|or|if|else|otherwise|such|that|lrate|step|warmup|num|steps|cash|total|energy|retail|ann|sys|OpEx|TCOS|ATCOS|AREP|REP|const|var|std|mean|lim|sup|inf|det|tr|diag|sign|mod)$/i;
 
+const TRAILING_PROSE_CLAUSE_RE =
+  /(?:,\s*(?:where|with|which|while|when|and|or|for|in|as|since|because|corresponding|radiated|obtained|given|defined)\s+\S|\b(?:is|are|was|were)\s+(?:the|a|an)\b)/i;
+
+const BARE_SIGNED_NUMBER_RE = /^[−\-+]?\d+(?:\.\d+)?%?$/;
+
+function lineHasTrailingProseClause(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (TRAILING_PROSE_CLAUSE_RE.test(t)) return true;
+
+  const commaIdx = t.indexOf(',');
+  if (commaIdx >= 0) {
+    const tail = t.slice(commaIdx + 1);
+    const tailWords = tail.match(/[A-Za-z][A-Za-z'-]*/g) ?? [];
+    let proseCount = 0;
+    for (const w of tailWords) {
+      if (w.length >= 2 && (!MATH_KEYWORDS_RE.test(w) || /^(?:where|with|and|or|for|if|that)$/i.test(w))) {
+        proseCount += 1;
+      }
+    }
+    if (proseCount >= 4) return true;
+  }
+
+  // Trailing run of >= 4 plain English prose words at the end of an inline math-in-prose line
+  const runMatches = t.match(/\b[a-z]{2,}(?:\s+[a-z]{2,}){3,}\b/g);
+  if (runMatches) {
+    for (const run of runMatches) {
+      const nonMathWords = run
+        .trim()
+        .split(/\s+/)
+        .filter((w) => !MATH_KEYWORDS_RE.test(w));
+      if (nonMathWords.length >= 4) return true;
+    }
+  }
+
+  return false;
+}
+
 function lineLooksLikeMathExpression(line: TextLine): boolean {
   const t = line.text.trim();
   if (!t || t.length > 220) return false;
@@ -1455,12 +1493,23 @@ function detectEquationZones(
   }
 
   // 2) 未编号的居中/缩进独立展示公式（如 Attention p5 MultiHead、p7 lrate）
+  const overlapsBodyProse = (candidate: TextLine): boolean => {
+    for (const p of proseSet) {
+      if (p === candidate) continue;
+      if (p.rect.width < 0.25) continue;
+      if (rectsOverlap(candidate.rect, p.rect, 0.002, 0.002)) return true;
+    }
+    return false;
+  };
+
   const ordered = [...lines].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
   for (let i = 0; i < ordered.length; i += 1) {
     const line = ordered[i];
     if (used.has(line) || captionSet.has(line) || proseSet.has(line) || insideSkip(line)) continue;
     if (line.rect.y < 0.06 || line.rect.y > 0.94) continue;
     if (!lineLooksLikeMathExpression(line)) continue;
+    if (lineHasTrailingProseClause(line.text)) continue;
+    if (overlapsBodyProse(line)) continue;
 
     const [bandL, bandR] = colBandForLine(line);
     const colLeft = colLeftForLine(line);
@@ -1485,6 +1534,7 @@ function detectEquationZones(
       !/\b[a-z]{4,}\s+to\b.*[.]$/.test(line.text.trim());
     const hasMathBar = !hasSameRowLeftSibling && mathBars.some((mb) => rectsOverlap(mb, line.rect, 0.015, 0.018));
 
+    if (BARE_SIGNED_NUMBER_RE.test(line.text.trim()) && !hasMathBar) continue;
     if (!isIndented && !isCentered && !hasMathBar) continue;
 
     const group: TextLine[] = [line];
@@ -1496,7 +1546,16 @@ function detectEquationZones(
       const next = ordered[j];
       if (next.rect.y - bottom > 0.018) break;
       if (next.rect.x + next.rect.width < bandL || next.rect.x > bandR) continue;
-      if (used.has(next) || captionSet.has(next) || proseSet.has(next) || insideSkip(next)) break;
+      if (
+        used.has(next) ||
+        captionSet.has(next) ||
+        proseSet.has(next) ||
+        insideSkip(next) ||
+        lineHasTrailingProseClause(next.text) ||
+        overlapsBodyProse(next)
+      ) {
+        break;
+      }
       const nextIndented = next.rect.x - colLeft >= 0.025;
       const nextNearBar = mathBars.some((mb) => rectsOverlap(mb, next.rect, 0.015, 0.018));
       if ((nextIndented || nextNearBar) && (lineLooksLikeMathExpression(next) || next.rect.width < 0.12)) {
