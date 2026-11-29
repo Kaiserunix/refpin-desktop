@@ -737,11 +737,12 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
           <div
             role="group"
             aria-label={t('translate.rubyModeLabel')}
-            className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg border border-paper-border bg-paper-bg p-0.5"
+            className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg border border-paper-border bg-paper-bg p-0.5"
           >
             {(
               [
                 ['smart', t('translate.rubyModeSmart')],
+                ['underline', t('translate.rubyModeUnderline')],
                 ['all', t('translate.rubyModeAll')],
                 ['off', t('translate.rubyModeOff')],
               ] as const

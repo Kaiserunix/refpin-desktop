@@ -130,6 +130,7 @@ function segmentsStructurallyEqual(
         sa.text !== sb.text ||
         sa.ruby !== sb.ruby ||
         sa.termId !== sb.termId ||
+        sa.displayStyle !== sb.displayStyle ||
         sa.entry !== sb.entry
       ) {
         return false;
@@ -141,6 +142,8 @@ function segmentsStructurallyEqual(
         sa.term !== sb.term ||
         sa.label !== sb.label ||
         sa.ruby !== sb.ruby ||
+        sa.termId !== sb.termId ||
+        sa.displayStyle !== sb.displayStyle ||
         sa.entry !== sb.entry
       ) {
         return false;

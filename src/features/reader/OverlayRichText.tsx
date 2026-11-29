@@ -1,14 +1,25 @@
 import { Fragment } from 'react';
 import clsx from 'clsx';
+import type { RubyTermMode, TermLookupPayload } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
 import type { GlossaryMention, NormalizedRect, ReaderMention, RichSegment } from '../../types/paper';
 
 export interface OverlayRichTextProps {
   text: string;
   segments?: RichSegment[];
+  rubyTermMode?: RubyTermMode;
+  isHeading?: boolean;
+  blockContext?: {
+    pageNumber: number;
+    blockId?: string;
+    rect?: NormalizedRect;
+    sourceText?: string;
+    translatedText?: string;
+  };
   onMentionHover?: (mention: ReaderMention, anchor: HTMLElement) => void;
   onMentionLeave?: () => void;
   onMentionClick?: (mention: ReaderMention, anchor: HTMLElement) => void;
+  onTermClick?: (payload: TermLookupPayload, anchor: HTMLElement) => void;
   className?: string;
 }
 

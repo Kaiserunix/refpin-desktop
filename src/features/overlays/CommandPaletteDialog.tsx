@@ -121,7 +121,8 @@ const NEXT_THEME: Record<Theme, Theme> = {
 
 const NEXT_TRANSLATE_MODE: Record<TranslateViewMode, TranslateViewMode> = {
   off: 'overlay',
-  overlay: 'split',
+  overlay: 'reader',
+  reader: 'split',
   split: 'off',
 };
 

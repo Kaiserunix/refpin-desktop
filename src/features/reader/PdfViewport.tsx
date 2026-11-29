@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { RubyTermMode, TermLookupPayload } from '../../domain/desktop';
 import type { SearchMatch } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
@@ -59,12 +60,14 @@ export interface PdfViewportProps {
   peekOriginal?: boolean;
   snipMode?: boolean;
   readingRulerEnabled?: boolean;
+  rubyTermMode?: RubyTermMode;
   onPageChange: (page: number) => void;
   onScaleChange: (scale: number) => void;
   onScrollTopChange: (top: number) => void;
   onMentionHover: (mention: ReaderMention, anchor: HTMLElement) => void;
   onMentionLeave: () => void;
   onMentionClick: (mention: ReaderMention, anchor: HTMLElement) => void;
+  onTermClick?: (payload: TermLookupPayload, anchor: HTMLElement) => void;
   onHighlightClick?: (highlight: Highlight, anchor: HTMLElement) => void;
   onRetryBlock?: (pageNumber: number, blockId: string) => void;
   onSnip?: (pageNumber: number, rect: NormalizedRect) => void;

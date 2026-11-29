@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { DrawerSection } from '../domain/desktop';
+import type { DrawerSection, ReaderSourceMode, RightSidebarTab } from '../domain/desktop';
 
 interface LayoutState {
   drawerOpen: boolean;
@@ -8,6 +8,8 @@ interface LayoutState {
   dockWidth: number;
   bilingualWidth: number;
   snipMode: boolean;
+  rightSidebarTab: RightSidebarTab;
+  readerSourceMode: ReaderSourceMode;
 
   setDrawerOpen: (open: boolean) => void;
   toggleDrawer: () => void;
@@ -19,17 +21,34 @@ interface LayoutState {
   commitBilingualWidth: (width: number) => void;
   setSnipMode: (on: boolean) => void;
   toggleSnipMode: () => void;
+  setRightSidebarTab: (tab: RightSidebarTab) => void;
+  openTermSidebar: () => void;
+  setReaderSourceMode: (mode: ReaderSourceMode) => void;
+}
+
+interface PersistedLayout {
+  dockWidth: number;
+  bilingualWidth: number;
+  dockCollapsed: boolean;
+  rightSidebarTab: RightSidebarTab;
+  readerSourceMode: ReaderSourceMode;
 }
 
 const LAYOUT_KEY = 'refpin.desktop.layout.v1';
 
-function loadLayout() {
-  const defaults = { dockWidth: 340, bilingualWidth: 440, dockCollapsed: false };
+function loadLayout(): PersistedLayout {
+  const defaults: PersistedLayout = {
+    dockWidth: 340,
+    bilingualWidth: 440,
+    dockCollapsed: false,
+    rightSidebarTab: 'pins',
+    readerSourceMode: 'translated',
+  };
   if (typeof window === 'undefined') return defaults;
   try {
     const raw = window.localStorage.getItem(LAYOUT_KEY);
     if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<typeof defaults>;
+    const parsed = JSON.parse(raw) as Partial<PersistedLayout>;
     return {
       dockWidth: Math.min(620, Math.max(240, Math.round(parsed.dockWidth ?? defaults.dockWidth))),
       bilingualWidth: Math.min(
@@ -37,22 +56,31 @@ function loadLayout() {
         Math.max(300, Math.round(parsed.bilingualWidth ?? defaults.bilingualWidth)),
       ),
       dockCollapsed: parsed.dockCollapsed === true,
+      rightSidebarTab: parsed.rightSidebarTab === 'terms' ? 'terms' : 'pins',
+      readerSourceMode: parsed.readerSourceMode === 'bilingual' ? 'bilingual' : 'translated',
     };
   } catch {
     return defaults;
   }
 }
 
-function saveLayout(dockWidth: number, bilingualWidth: number, dockCollapsed: boolean) {
+function saveLayout(layout: PersistedLayout) {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(
-      LAYOUT_KEY,
-      JSON.stringify({ dockWidth, bilingualWidth, dockCollapsed }),
-    );
+    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
   } catch {
     // Ignore storage errors
   }
+}
+
+function persistState(state: LayoutState) {
+  saveLayout({
+    dockWidth: state.dockWidth,
+    bilingualWidth: state.bilingualWidth,
+    dockCollapsed: state.dockCollapsed,
+    rightSidebarTab: state.rightSidebarTab,
+    readerSourceMode: state.readerSourceMode,
+  });
 }
 
 const initial = loadLayout();
@@ -64,6 +92,8 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   dockWidth: initial.dockWidth,
   bilingualWidth: initial.bilingualWidth,
   snipMode: false,
+  rightSidebarTab: initial.rightSidebarTab,
+  readerSourceMode: initial.readerSourceMode,
 
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   toggleDrawer: () => set((state) => ({ drawerOpen: !state.drawerOpen })),
@@ -76,23 +106,35 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     ),
   setDockCollapsed: (dockCollapsed) => {
     set({ dockCollapsed });
-    saveLayout(get().dockWidth, get().bilingualWidth, dockCollapsed);
+    persistState(get());
   },
   toggleDockCollapsed: () => {
     const next = !get().dockCollapsed;
     set({ dockCollapsed: next });
-    saveLayout(get().dockWidth, get().bilingualWidth, next);
+    persistState(get());
   },
   commitDockWidth: (width) => {
     const clamped = Math.min(620, Math.max(240, Math.round(width)));
     set({ dockWidth: clamped });
-    saveLayout(clamped, get().bilingualWidth, get().dockCollapsed);
+    persistState(get());
   },
   commitBilingualWidth: (width) => {
     const clamped = Math.min(760, Math.max(300, Math.round(width)));
     set({ bilingualWidth: clamped });
-    saveLayout(get().dockWidth, clamped, get().dockCollapsed);
+    persistState(get());
   },
   setSnipMode: (snipMode) => set({ snipMode }),
   toggleSnipMode: () => set((state) => ({ snipMode: !state.snipMode })),
+  setRightSidebarTab: (rightSidebarTab) => {
+    set({ rightSidebarTab });
+    persistState(get());
+  },
+  openTermSidebar: () => {
+    set({ dockCollapsed: false, rightSidebarTab: 'terms' });
+    persistState(get());
+  },
+  setReaderSourceMode: (readerSourceMode) => {
+    set({ readerSourceMode });
+    persistState(get());
+  },
 }));

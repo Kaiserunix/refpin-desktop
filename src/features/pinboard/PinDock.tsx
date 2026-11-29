@@ -29,7 +29,14 @@ import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTabsStore } from '../../state/tabsStore';
-import type { InlineCitation, NormalizedRect, PaperAsset, PinnedItem } from '../../types/paper';
+import type {
+  GlossaryEntry,
+  GlossaryMention,
+  InlineCitation,
+  NormalizedRect,
+  PaperAsset,
+  PinnedItem,
+} from '../../types/paper';
 
 export interface PinDockProps {
   currentPage: number;
@@ -45,6 +52,14 @@ export interface PinDockProps {
   onResetCrop: (id: string) => void;
   onClear: () => void;
   onRename?: (id: string, title: string) => void;
+  onOpenSettings?: () => void;
+  glossaryMap?: Record<string, GlossaryEntry>;
+  backlinksMap?: Record<
+    string,
+    Array<{ pageNumber: number; rect: NormalizedRect; rawText?: string; citationId?: string }>
+  >;
+  glossaryMentionsByPage?: Record<number, GlossaryMention[]>;
+  onPinGlossary?: (entry: GlossaryEntry) => void;
   tabId?: string;
   paperHash?: string | null;
   paperTitle?: string;

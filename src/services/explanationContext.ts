@@ -261,6 +261,9 @@ export function buildExplainMessages(
     selection: isZh
       ? '精读解释所选段落：1) 用清晰学术中文概括核心意思；2) 拆解其中的专业术语、符号或隐含前提；3) 说明它与前后文及整篇论文主题的联系。'
       : 'Explain the selected passage: (1) summarize the core claim clearly; (2) unpack technical terminology, symbols, or assumptions; (3) connect it to the surrounding context and paper contribution.',
+    term: isZh
+      ? '结合当前论文语境深度解释该学术术语或符号：1) 说明它在本段和本篇论文中的具体含义与作用；2) 给出清晰的直觉理解与关键细节；3) 联系前后文方法或结论。'
+      : 'Explain this academic term or symbol in the context of the paper: (1) clarify its specific meaning and role in this passage; (2) provide crisp intuition and key nuances; (3) connect it to the surrounding method or results.',
   };
 
   const system = [

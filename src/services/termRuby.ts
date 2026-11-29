@@ -1493,6 +1493,7 @@ export function annotateRubySegments(
   const sourceLower = (opts?.sourceText ?? '').trim().toLowerCase();
   const hasSource = sourceLower.length > 0;
   const isHeading = Boolean(opts?.isHeading);
+  const dedupPerBlock = mode === 'smart' || mode === 'underline';
   const maxPerBlock =
     mode === 'all'
       ? Number.POSITIVE_INFINITY
@@ -1535,9 +1536,9 @@ export function annotateRubySegments(
           continue;
         }
 
-        // In smart mode, if this compound term was already annotated in this block,
+        // In smart/underline mode, if this compound term was already annotated in this block,
         // advance past the full compound so sub-terms (e.g. "注意力" inside 2nd "多头注意力") do not match!
-        if (mode === 'smart' && seenTermIds.has(cand.entry.id)) {
+        if (dedupPerBlock && seenTermIds.has(cand.entry.id)) {
           alreadySeenSpanLen = Math.max(alreadySeenSpanLen, len);
           break;
         }
@@ -1561,7 +1562,7 @@ export function annotateRubySegments(
         ? sourceContainsConcept(sourceLower, matchedCand.entry)
         : false;
 
-      if (mode === 'smart') {
+      if (dedupPerBlock) {
         seenTermIds.add(matchedCand.entry.id);
       }
 

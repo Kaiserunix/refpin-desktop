@@ -87,7 +87,9 @@ function parseDevEvalQuery(): ParsedEvalQuery | null {
 
   const rawMode = params.get('mode');
   const mode: TranslateViewMode =
-    rawMode === 'off' || rawMode === 'overlay' || rawMode === 'split' ? rawMode : 'overlay';
+    rawMode === 'off' || rawMode === 'overlay' || rawMode === 'reader' || rawMode === 'split'
+      ? rawMode
+      : 'overlay';
 
   const rawTheme = params.get('theme');
   const theme: Theme | undefined =
@@ -120,7 +122,9 @@ function parseDevEvalQuery(): ParsedEvalQuery | null {
 
   const rawRuby = params.get('ruby') ?? params.get('rubyTermMode');
   const rubyTermMode: RubyTermMode =
-    rawRuby === 'smart' || rawRuby === 'all' || rawRuby === 'off' ? rawRuby : 'smart';
+    rawRuby === 'smart' || rawRuby === 'underline' || rawRuby === 'all' || rawRuby === 'off'
+      ? rawRuby
+      : 'smart';
 
   const dockOpen = params.get('dock') === 'open';
 

@@ -210,6 +210,19 @@ export interface PageLayoutZones {
   figureRects: NormalizedRect[];
 }
 
+/** Page-level uniform typographic scale computed once per page in PdfPageSheet.tsx */
+export interface PageTypographyScale {
+  bodyFs: number;
+  bodyLh: number;
+  headingFs: number;
+  headingLh: number;
+  captionFs: number;
+  captionLh: number;
+  footnoteFs: number;
+  footnoteLh: number;
+  medianBodyLinePx: number;
+}
+
 export type RichSegment =
   | { kind: 'text'; text: string }
   | {
@@ -217,6 +230,7 @@ export type RichSegment =
       text: string;
       ruby: string;
       termId?: string;
+      displayStyle?: 'ruby' | 'underline' | 'none';
       entry?: GlossaryEntry;
       mention?: GlossaryMention;
     }
@@ -226,6 +240,8 @@ export type RichSegment =
       term: string;
       label: string;
       ruby?: string;
+      termId?: string;
+      displayStyle?: 'ruby' | 'underline' | 'none';
       entry?: GlossaryEntry;
       mention?: GlossaryMention;
     }

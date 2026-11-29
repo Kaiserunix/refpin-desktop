@@ -37,7 +37,7 @@ function isValidProviderKind(value: unknown): value is TranslateProviderKind {
 }
 
 function isValidRubyTermMode(value: unknown): value is RubyTermMode {
-  return value === 'smart' || value === 'all' || value === 'off';
+  return value === 'smart' || value === 'underline' || value === 'all' || value === 'off';
 }
 
 function normalizeTranslateProfile(partial?: Partial<TranslateProfile>): TranslateProfile {

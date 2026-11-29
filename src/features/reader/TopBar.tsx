@@ -116,13 +116,16 @@ export function TopBar({
   const rubyModeLabel =
     rubyTermMode === 'all'
       ? t('translate.rubyModeAll')
-      : rubyTermMode === 'smart'
-        ? t('translate.rubyModeSmart')
-        : t('translate.rubyModeOff');
+      : rubyTermMode === 'underline'
+        ? t('translate.rubyModeUnderline')
+        : rubyTermMode === 'smart'
+          ? t('translate.rubyModeSmart')
+          : t('translate.rubyModeOff');
 
   const translateModes: Array<[TranslateViewMode, string]> = [
     ['off', t('translate.modeOff')],
     ['overlay', t('translate.modeOverlay')],
+    ['reader', t('translate.modeReader')],
     ['split', t('translate.modeSplit')],
   ];
 

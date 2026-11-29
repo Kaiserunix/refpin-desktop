@@ -3,7 +3,11 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { buildBacklinksMap, glossaryPinId } from '../engine/backlinks';
 import type { ParsePaperResult } from '../engine/parsePaper';
 import { t } from '../i18n/core';
-import type { PaperTabSession, PersistedTabDescriptor } from '../domain/desktop';
+import type {
+  PaperTabSession,
+  PersistedTabDescriptor,
+  TermLookupPayload,
+} from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
 import type {
   GlossaryEntry,
@@ -69,6 +73,8 @@ function createEmptyTab(init: {
     jumpHistory: [],
     historyCursor: 0,
     historyVisible: false,
+    activeTermLookup: null,
+    termHistory: [],
   };
 }
 
@@ -159,6 +165,9 @@ interface TabsState {
   recordJump: (tabId: string, origin: JumpPosition, target: JumpPosition) => void;
   navigateHistory: (tabId: string, direction: 'back' | 'forward') => JumpPosition | undefined;
   dismissHistory: (tabId: string) => void;
+
+  inspectTerm: (tabId: string, payload: TermLookupPayload) => void;
+  clearActiveTerm: (tabId: string) => void;
 }
 
 function updateTabInList(
@@ -662,6 +671,31 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         ...current,
         historyVisible: false,
       })),
+    })),
+
+  inspectTerm: (tabId, payload) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const deduped = current.termHistory.filter((item) => item.key !== payload.key);
+        const termHistory = [payload, ...deduped].slice(0, 24);
+        return {
+          ...current,
+          activeTermLookup: payload,
+          termHistory,
+        };
+      }),
+    })),
+
+  clearActiveTerm: (tabId) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) =>
+        current.activeTermLookup === null
+          ? current
+          : {
+              ...current,
+              activeTermLookup: null,
+            },
+      ),
     })),
 }));
 

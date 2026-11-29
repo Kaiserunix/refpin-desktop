@@ -18,10 +18,28 @@ import type {
 
 export type Theme = 'light' | 'sepia' | 'dark';
 export type DrawerSection = 'assets' | 'outline' | 'glossary' | 'highlights';
-export type TranslateViewMode = 'off' | 'overlay' | 'split';
+export type TranslateViewMode = 'off' | 'overlay' | 'reader' | 'split';
 export type TranslateTargetLang = 'zh-CN' | 'en';
 export type TranslateProviderKind = 'openai_compat' | 'ollama' | 'deterministic_eval';
-export type RubyTermMode = 'smart' | 'all' | 'off';
+export type RubyTermMode = 'smart' | 'underline' | 'all' | 'off';
+export type RightSidebarTab = 'terms' | 'pins';
+export type ReaderSourceMode = 'translated' | 'bilingual';
+
+export interface TermLookupPayload {
+  /** Stable dedup key for history trail (e.g. `id:scaled-dot-product-attention`, `gloss:MHA`, `sym:d_k`) */
+  key: string;
+  sourceKind: 'lexicon' | 'glossary' | 'math';
+  termId?: string;
+  zh: string;
+  en: string;
+  symbol?: string;
+  glossaryEntry?: GlossaryEntry;
+  sourcePage: number;
+  sourceRect?: NormalizedRect;
+  sourceBlockId?: string;
+  sourceBlockText?: string;
+  translatedBlockText?: string;
+}
 
 export interface TranslateProfile {
   providerKind: TranslateProviderKind;
@@ -139,10 +157,12 @@ export interface PaperTabSession {
   jumpHistory: Array<{ origin: JumpPosition; target: JumpPosition }>;
   historyCursor: number;
   historyVisible: boolean;
+  activeTermLookup: TermLookupPayload | null;
+  termHistory: TermLookupPayload[];
 }
 
 export interface ExplainTargetRequest {
-  kind: 'asset' | 'selection' | 'equation';
+  kind: 'asset' | 'selection' | 'equation' | 'term';
   title: string;
   text: string;
   pageNumber: number;
@@ -152,6 +172,10 @@ export interface ExplainTargetRequest {
   paperTitle: string;
   contextLines?: string[];
   glossaryTerms?: GlossaryEntry[];
+  termEn?: string;
+  termZh?: string;
+  sourceBlockText?: string;
+  translatedBlockText?: string;
 }
 
 export interface LightboxPayload {
