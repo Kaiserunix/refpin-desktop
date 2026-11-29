@@ -1,0 +1,2471 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import clsx from 'clsx';
+import type { ExplainTargetRequest } from '../../domain/desktop';
+import { getCachedPageLines } from '../../engine/pageLinesCache';
+import { useI18n } from '../../i18n';
+import { pinTitle } from '../../i18n/pinTitle';
+import { buildExplanationContext } from '../../services/explanationContext';
+import {
+  DEFAULT_CROSS_VIEWPORT,
+  useCrossCanvasStore,
+  type CrossCanvasCard,
+} from '../../state/crossCanvasStore';
+import { useLayoutStore } from '../../state/layoutStore';
+import { useOverlayStore } from '../../state/overlayStore';
+import { usePreferencesStore } from '../../state/preferencesStore';
+import {
+  DEFAULT_CANVAS_CARD_WIDTH,
+  DEFAULT_CANVAS_NOTE_WIDTH,
+  DEFAULT_CANVAS_VIEWPORT,
+  useTabsStore,
+} from '../../state/tabsStore';
+import type {
+  CanvasEdge,
+  CanvasGroup,
+  CanvasPortSide,
+  CanvasScope,
+  CanvasViewportState,
+  InlineCitation,
+  NormalizedRect,
+  PaperAsset,
+  PinnedItem,
+} from '../../types/paper';
+import { CanvasCard, type CanvasCardItem } from './CanvasCard';
+import {
+  CanvasEdgesLayer,
+  FALLBACK_CARD_HEIGHT,
+  computePortPoint,
+  oppositePort,
+  type CanvasEdgesLayerHandle,
+  type CardBox,
+} from './CanvasEdgesLayer';
+import { GhostFollowCard } from './GhostFollowCard';
+import { StickyCornerDock } from './StickyCornerDock';
+
+const MIN_INTERACTIVE_SCALE = 0.42;
+const MAX_INTERACTIVE_SCALE = 1.9;
+const LOW_ZOOM_GRID_THRESHOLD = 0.58;
+const WHEEL_COMMIT_DEBOUNCE_MS = 160;
+const EMPTY_EDGES: CanvasEdge[] = [];
+const EMPTY_GROUPS: CanvasGroup[] = [];
+
+const CANVAS_SCOPED_CSS = `
+.refpin-canvas-pane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--canvas-bg);
+  overflow: hidden;
+  container-type: inline-size;
+}
+.refpin-canvas-viewport {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.refpin-canvas-viewport[data-panning='true'] { cursor: grabbing; }
+.refpin-canvas-viewport[data-linking='true'] { cursor: crosshair; }
+.refpin-canvas-viewport[data-marquee='true'] { cursor: crosshair; }
+.refpin-canvas-viewport[data-space-pan='true'] { cursor: grab; }
+.refpin-canvas-viewport[data-space-pan='true'] .refpin-pin-card { cursor: grab; }
+.refpin-canvas-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.refpin-canvas-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.refpin-canvas-world[data-camera-glide='true'] {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.refpin-ghost-follow {
+  position: absolute;
+  top: 18px;
+  left: 20px;
+  z-index: 16;
+  width: 214px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--surface-ghost);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--hairline-strong);
+  border-left: 2px solid rgb(var(--paper-gold-rgb));
+  box-shadow: var(--card-shadow);
+  color: var(--paper-ink-2);
+  transition: opacity 200ms ease, transform 200ms ease;
+  cursor: grab;
+}
+.refpin-canvas-pane[data-dragging-card='true'] .refpin-ghost-follow {
+  opacity: 0.22;
+  pointer-events: none;
+}
+.refpin-drag-follow-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 95;
+  pointer-events: none;
+  width: 210px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgb(var(--paper-card-rgb));
+  border: 1px solid var(--amber-line);
+  box-shadow: var(--card-shadow-hover);
+  font-size: 11.5px;
+  color: var(--paper-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  will-change: transform;
+}
+.refpin-sticky-corner {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  z-index: 17;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 218px;
+  max-height: calc(100% - 84px);
+  overflow-y: auto;
+  pointer-events: none;
+  scrollbar-width: none;
+}
+.refpin-sticky-chip-card {
+  pointer-events: auto;
+  padding: 10px 11px;
+  border-radius: 11px;
+  background: var(--surface-elevated);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--card-shadow);
+  font-size: 11.5px;
+}
+.refpin-edge-path {
+  fill: none;
+  stroke: var(--canvas-edge);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  transition: stroke 140ms ease;
+}
+.refpin-edge-path.cross {
+  stroke: var(--teal);
+  stroke-opacity: 0.52;
+  stroke-dasharray: 4 4;
+}
+.refpin-edge-path.draft {
+  stroke: rgb(var(--paper-gold-rgb));
+  stroke-dasharray: 4 4;
+}
+.refpin-edge-path.selected {
+  stroke: rgb(var(--paper-gold-rgb));
+  stroke-width: 2;
+}
+.refpin-edge-caption {
+  position: absolute;
+  transform: translate(-50%, -50%) scale(var(--inv-scale, 1));
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: rgb(var(--paper-muted-rgb));
+  background: var(--canvas-bg);
+  white-space: nowrap;
+  cursor: pointer;
+  z-index: 6;
+}
+.refpin-edge-caption:hover,
+.refpin-edge-caption.selected {
+  color: var(--paper-ink);
+}
+.refpin-edge-inline-input {
+  position: absolute;
+  transform: translate(-50%, -50%) scale(var(--inv-scale, 1));
+  z-index: 25;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--amber-line);
+  background: var(--surface-elevated);
+  color: var(--paper-ink);
+  font-size: 11px;
+  width: 132px;
+  text-align: center;
+  outline: none;
+  box-shadow: var(--card-shadow);
+}
+.refpin-canvas-group {
+  position: absolute;
+  border-radius: 16px;
+  background: var(--canvas-group-fill);
+  border: 1px solid var(--hairline);
+  z-index: 1;
+}
+.refpin-group-ungroup {
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.refpin-canvas-group:hover .refpin-group-ungroup,
+.refpin-canvas-group:focus-within .refpin-group-ungroup {
+  opacity: 1;
+}
+.refpin-pin-card {
+  padding: 12px 13px 11px;
+  cursor: move;
+}
+.refpin-note-card {
+  background: var(--surface-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.refpin-note-area {
+  width: 100%;
+  min-height: 58px;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--paper-ink-2);
+  margin-top: 5px;
+}
+.refpin-note-area::placeholder {
+  color: rgb(var(--paper-muted-rgb));
+  opacity: 0.72;
+}
+.refpin-card-hover-tools {
+  position: absolute;
+  top: -12px;
+  right: 8px;
+  transform-origin: right center;
+  transform: translateY(2px) scale(var(--inv-scale, 1));
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  background: var(--surface-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--card-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 130ms ease, transform 130ms ease;
+  font-size: 10.5px;
+  color: rgb(var(--paper-muted-rgb));
+  white-space: nowrap;
+  z-index: 15;
+}
+.refpin-pin-card:hover .refpin-card-hover-tools,
+.refpin-pin-card.selected .refpin-card-hover-tools,
+.refpin-pin-card:focus-within .refpin-card-hover-tools {
+  opacity: 1;
+  transform: translateY(0) scale(var(--inv-scale, 1));
+  pointer-events: auto;
+}
+.refpin-card-hover-tools button {
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--paper-ink-2);
+}
+.refpin-card-hover-tools button:hover {
+  background: var(--hover-wash);
+  color: var(--paper-ink);
+}
+.refpin-card-resize-handle {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 11;
+  border-radius: 99px;
+  transition: background 140ms ease;
+}
+.refpin-card-resize-handle.left { left: -3px; }
+.refpin-card-resize-handle.right { right: -3px; }
+.refpin-card-resize-handle:hover { background: var(--amber-line); }
+.refpin-port {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  background: rgb(var(--paper-gold-rgb));
+  border: 1.5px solid var(--canvas-bg);
+  opacity: 0;
+  transform: scale(calc(0.8 * var(--inv-scale, 1)));
+  transition: opacity 140ms ease, transform 140ms ease;
+  cursor: crosshair;
+  z-index: 12;
+}
+.refpin-port::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+.refpin-pin-card.selected .refpin-port {
+  opacity: 0.48;
+  transform: scale(var(--inv-scale, 1));
+}
+.refpin-pin-card:hover .refpin-port,
+.refpin-canvas-viewport[data-linking='true'] .refpin-port {
+  opacity: 0.92;
+  transform: scale(var(--inv-scale, 1));
+}
+.refpin-port.r { right: -4px; top: 50%; margin-top: -4px; }
+.refpin-port.l { left: -4px; top: 50%; margin-top: -4px; }
+.refpin-port.t { top: -4px; left: 50%; margin-left: -4px; }
+.refpin-port.b { bottom: -4px; left: 50%; margin-left: -4px; }
+.refpin-marquee-rect {
+  position: absolute;
+  display: none;
+  pointer-events: none;
+  z-index: 18;
+  border-radius: 6px;
+  border: 1px solid var(--amber-line);
+  background: var(--amber-soft);
+}
+.refpin-onboard-whisper {
+  position: absolute;
+  left: 20px;
+  bottom: 20px;
+  z-index: 16;
+  font-size: 11px;
+  color: rgb(var(--paper-muted-rgb));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  transition: opacity 220ms ease;
+}
+@container (max-width: 640px) {
+  .refpin-onboard-whisper { display: none; }
+}
+.refpin-return-compare-pill {
+  position: absolute;
+  left: 20px;
+  bottom: 16px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  background: var(--surface-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--amber-line);
+  color: rgb(var(--paper-gold-rgb));
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.refpin-canvas-corner-hud {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: rgb(var(--paper-muted-rgb));
+  padding: 4px 10px;
+  border-radius: 9px;
+  background: var(--surface-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--hairline);
+}
+.refpin-canvas-corner-hud button {
+  color: rgb(var(--paper-muted-rgb));
+  padding: 2px 4px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.refpin-canvas-corner-hud button:hover {
+  color: var(--paper-ink);
+  background: var(--hover-wash);
+}
+.refpin-canvas-corner-hud button[aria-pressed='true'] {
+  color: rgb(var(--paper-gold-rgb));
+  font-weight: 500;
+}
+.refpin-card-popover-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--paper-ink-2);
+  text-align: left;
+}
+.refpin-card-popover-row:hover {
+  background: var(--hover-wash);
+  color: var(--paper-ink);
+}
+`;
+
+function clampInteractiveScale(scale: number): number {
+  return Math.min(MAX_INTERACTIVE_SCALE, Math.max(MIN_INTERACTIVE_SCALE, Number(scale.toFixed(3))));
+}
+
+function escapeAttr(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/"/g, '\\"');
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+const HAS_NATIVE_POPOVER =
+  typeof HTMLElement !== 'undefined' &&
+  typeof (HTMLElement.prototype as HTMLElement & { showPopover?: unknown }).showPopover === 'function';
+
+function supportsNativePopover(el: HTMLElement | null): boolean {
+  return Boolean(HAS_NATIVE_POPOVER && el);
+}
+
+export interface InfinitePinCanvasProps {
+  tabId?: string;
+  paperHash?: string | null;
+  paperTitle?: string;
+  currentPage: number;
+  citations: InlineCitation[];
+  assetsMap: Record<string, PaperAsset>;
+  items: PinnedItem[];
+  onPinAsset: (asset: PaperAsset) => void;
+  onUnpin: (id: string) => void;
+  onToggleCollapse: (id: string) => void;
+  onJump: (pageNumber: number, rect?: NormalizedRect) => void;
+  onJumpCrossPaper?: (paperHash: string, pageNumber: number, rect?: NormalizedRect) => void;
+  onExpandCrop: (id: string, direction: 'up' | 'down') => void;
+  onResetCrop: (id: string) => void;
+  onRename?: (id: string, title: string) => void;
+  className?: string;
+}
+
+interface CardMenuState {
+  card: CanvasCardItem;
+  top: number;
+  left: number;
+}
+
+export function InfinitePinCanvas({
+  tabId,
+  paperHash,
+  paperTitle,
+  currentPage,
+  citations,
+  assetsMap,
+  items,
+  onPinAsset,
+  onUnpin,
+  onToggleCollapse,
+  onJump,
+  onJumpCrossPaper,
+  onExpandCrop,
+  onResetCrop,
+  onRename,
+  className,
+}: InfinitePinCanvasProps) {
+  const { t } = useI18n();
+
+  const canvasScope = useLayoutStore((s) => s.canvasScope);
+  const termSheetOpen = useLayoutStore((s) => s.termSheetOpen);
+  const followCamera = useLayoutStore((s) => s.followCamera);
+  const returnToCompare = useLayoutStore((s) => s.returnToCompare);
+  const canvasHintsLearned = useLayoutStore((s) => s.canvasHintsLearned);
+  const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
+
+  const activeTabId = useTabsStore((s) => s.activeTabId);
+  const resolvedTabId = tabId ?? activeTabId ?? null;
+
+  const tabCanvasEdges = useTabsStore(
+    (s) => s.tabs.find((tab) => tab.id === resolvedTabId)?.canvasEdges ?? EMPTY_EDGES,
+  );
+  const tabCanvasGroups = useTabsStore(
+    (s) => s.tabs.find((tab) => tab.id === resolvedTabId)?.canvasGroups ?? EMPTY_GROUPS,
+  );
+  const tabCanvasViewport = useTabsStore(
+    (s) => s.tabs.find((tab) => tab.id === resolvedTabId)?.canvasViewport ?? DEFAULT_CANVAS_VIEWPORT,
+  );
+
+  const crossCards = useCrossCanvasStore((s) => s.cards);
+  const crossEdges = useCrossCanvasStore((s) => s.edges);
+  const crossGroups = useCrossCanvasStore((s) => s.groups);
+  const crossViewport = useCrossCanvasStore((s) => s.viewport);
+
+  const scope: CanvasScope = canvasScope;
+
+  const activeCards: CanvasCardItem[] = useMemo(
+    () => (scope === 'cross' ? crossCards : items),
+    [scope, crossCards, items],
+  );
+  const activeEdges: CanvasEdge[] = scope === 'cross' ? crossEdges : tabCanvasEdges;
+  const activeGroups: CanvasGroup[] = scope === 'cross' ? crossGroups : tabCanvasGroups;
+  const storeViewport: CanvasViewportState =
+    scope === 'cross' ? crossViewport ?? DEFAULT_CROSS_VIEWPORT : tabCanvasViewport;
+
+  const stickyCards = useMemo(() => activeCards.filter((c) => Boolean(c.sticky)), [activeCards]);
+  const worldCards = useMemo(() => activeCards.filter((c) => !c.sticky), [activeCards]);
+
+  const paneRef = useRef<HTMLElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const cardsLayerRef = useRef<HTMLDivElement | null>(null);
+  const edgesLayerRef = useRef<CanvasEdgesLayerHandle | null>(null);
+  const marqueeRef = useRef<HTMLDivElement | null>(null);
+  const zoomTxtRef = useRef<HTMLSpanElement | null>(null);
+  const cardPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const vpRef = useRef<CanvasViewportState>({ ...storeViewport });
+  const wheelCommitTimerRef = useRef<number>();
+  const cameraGlideTimerRef = useRef<number>();
+  const ghostVisibleRef = useRef(false);
+  const spaceHeldRef = useRef(false);
+  const pendingFitRef = useRef<{ needed: boolean; card: CanvasCardItem | null }>({
+    needed: false,
+    card: null,
+  });
+  const zTopRef = useRef<number>(12);
+  const groupRenameCancelledRef = useRef(false);
+  const prevPageRef = useRef<number>(currentPage);
+  const cancelActiveLinkRef = useRef<(() => void) | null>(null);
+
+  const [selectedCardIds, setSelectedCardIds] = useState<string[]>([]);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [freshNoteId, setFreshNoteId] = useState<string | null>(null);
+  const [cardMenu, setCardMenu] = useState<CardMenuState | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [draftGroupTitle, setDraftGroupTitle] = useState('');
+
+  // Keep zTop monotonic above existing cards
+  const maxExistingZ = activeCards.reduce((m, c) => Math.max(m, c.canvasZ ?? 0), 10);
+  if (maxExistingZ > zTopRef.current) {
+    zTopRef.current = maxExistingZ;
+  }
+
+  const selectedCardSet = useMemo(() => new Set(selectedCardIds), [selectedCardIds]);
+
+  const getCardFallbackRect = useCallback((card: PinnedItem, index: number): CardBox => {
+    const defaultWidth =
+      card.kind === 'note' ? DEFAULT_CANVAS_NOTE_WIDTH : DEFAULT_CANVAS_CARD_WIDTH;
+    const width = card.canvasWidth ?? defaultWidth;
+    const x =
+      typeof card.canvasX === 'number' ? card.canvasX : 36 + (index % 2) * (defaultWidth + 44);
+    const y =
+      typeof card.canvasY === 'number' ? card.canvasY : 48 + Math.floor(index / 2) * 210;
+    return { x, y, width, height: FALLBACK_CARD_HEIGHT };
+  }, []);
+
+  /** Directly applies transform, --inv-scale, phase-locked dot grid, and zoom readout (0 React renders). */
+  const applyViewportDom = useCallback((vp: CanvasViewportState) => {
+    const { x, y, scale } = vp;
+    if (worldRef.current) {
+      worldRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+      const inv = Math.max(1, Math.min(1.85, 1 / scale));
+      worldRef.current.style.setProperty('--inv-scale', inv.toFixed(3));
+    }
+    if (gridRef.current) {
+      const base = scale < LOW_ZOOM_GRID_THRESHOLD ? 52 : 26;
+      const step = base * scale;
+      gridRef.current.style.backgroundSize = `${step}px ${step}px`;
+      gridRef.current.style.backgroundPosition = `${x}px ${y}px`;
+    }
+    if (zoomTxtRef.current) {
+      zoomTxtRef.current.textContent = `${Math.round(scale * 100)}%`;
+    }
+  }, []);
+
+  const commitViewportToStore = useCallback(
+    (vp: CanvasViewportState) => {
+      const clean: CanvasViewportState = {
+        x: Math.round(vp.x * 10) / 10,
+        y: Math.round(vp.y * 10) / 10,
+        scale: clampInteractiveScale(vp.scale),
+      };
+      if (scope === 'cross') {
+        useCrossCanvasStore.getState().setCrossViewport(clean);
+      } else if (resolvedTabId) {
+        useTabsStore.getState().setCanvasViewport(resolvedTabId, clean);
+      }
+    },
+    [scope, resolvedTabId],
+  );
+
+  const scheduleViewportCommit = useCallback(() => {
+    window.clearTimeout(wheelCommitTimerRef.current);
+    wheelCommitTimerRef.current = window.setTimeout(() => {
+      commitViewportToStore(vpRef.current);
+    }, WHEEL_COMMIT_DEBOUNCE_MS);
+  }, [commitViewportToStore]);
+
+  const triggerCameraGlide = useCallback(() => {
+    const world = worldRef.current;
+    if (!world) return;
+    world.dataset.cameraGlide = 'true';
+    window.clearTimeout(cameraGlideTimerRef.current);
+    cameraGlideTimerRef.current = window.setTimeout(() => {
+      if (worldRef.current) delete worldRef.current.dataset.cameraGlide;
+    }, 260);
+  }, []);
+
+  // Sync DOM viewport whenever store viewport or scope/tab changes
+  useEffect(() => {
+    vpRef.current = { ...storeViewport };
+    applyViewportDom(vpRef.current);
+  }, [storeViewport.x, storeViewport.y, storeViewport.scale, scope, resolvedTabId, applyViewportDom]);
+
+  // Clear stale selection & menu when switching scope or tab
+  useEffect(() => {
+    setSelectedCardIds([]);
+    setSelectedEdgeId(null);
+    setCardMenu(null);
+    setEditingGroupId(null);
+  }, [scope, resolvedTabId]);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(wheelCommitTimerRef.current);
+      window.clearTimeout(cameraGlideTimerRef.current);
+      cancelActiveLinkRef.current?.();
+    },
+    [],
+  );
+
+  const toWorld = useCallback((clientX: number, clientY: number) => {
+    const r = viewportRef.current?.getBoundingClientRect();
+    const left = r?.left ?? 0;
+    const top = r?.top ?? 0;
+    const { x, y, scale } = vpRef.current;
+    return {
+      x: (clientX - left - x) / scale,
+      y: (clientY - top - y) / scale,
+    };
+  }, []);
+
+  const getViewportScale = useCallback(() => vpRef.current.scale, []);
+
+  const fitView = useCallback(
+    (focusCard: CanvasCardItem | null = null, animate = false) => {
+      const vpEl = viewportRef.current;
+      if (!vpEl) return;
+      const r = vpEl.getBoundingClientRect();
+      if (r.width < 40 || r.height < 40) return;
+
+      if (focusCard && !focusCard.sticky) {
+        const idx = worldCards.findIndex((c) => c.id === focusCard.id);
+        const box = getCardFallbackRect(focusCard, Math.max(0, idx));
+        const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
+          `[data-card-id="${escapeAttr(focusCard.id)}"]`,
+        );
+        const h = domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : 170;
+        const scale = Math.max(0.76, Math.min(1.0, vpRef.current.scale));
+        const nextVp: CanvasViewportState = {
+          scale,
+          x: Math.round(r.width * 0.5 - (box.x + box.width / 2) * scale),
+          y: Math.round(r.height * 0.48 - (box.y + h / 2) * scale),
+        };
+        if (animate) triggerCameraGlide();
+        vpRef.current = nextVp;
+        applyViewportDom(nextVp);
+        commitViewportToStore(nextVp);
+        return;
+      }
+
+      if (worldCards.length === 0 && activeGroups.length === 0) return;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+
+      worldCards.forEach((c, idx) => {
+        const box = getCardFallbackRect(c, idx);
+        const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
+          `[data-card-id="${escapeAttr(c.id)}"]`,
+        );
+        const h = domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : 185;
+        minX = Math.min(minX, box.x);
+        minY = Math.min(minY, box.y);
+        maxX = Math.max(maxX, box.x + box.width);
+        maxY = Math.max(maxY, box.y + h);
+      });
+
+      activeGroups.forEach((g) => {
+        minX = Math.min(minX, g.x);
+        minY = Math.min(minY, g.y);
+        maxX = Math.max(maxX, g.x + g.width);
+        maxY = Math.max(maxY, g.y + g.height);
+      });
+
+      if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return;
+
+      const padX = 48;
+      const padTop = ghostVisibleRef.current ? 132 : 48;
+      const padBot = 62;
+      const availW = Math.max(160, r.width - padX * 2);
+      const availH = Math.max(160, r.height - padTop - padBot);
+      const spanW = Math.max(1, maxX - minX);
+      const spanH = Math.max(1, maxY - minY);
+      const scale = Math.max(0.45, Math.min(1.0, Math.min(availW / spanW, availH / spanH)));
+      const nextVp: CanvasViewportState = {
+        scale: Number(scale.toFixed(3)),
+        x: Math.round(padX + (availW - spanW * scale) / 2 - minX * scale),
+        y: Math.round(padTop + (availH - spanH * scale) / 2 - minY * scale),
+      };
+
+      if (animate) triggerCameraGlide();
+      vpRef.current = nextVp;
+      applyViewportDom(nextVp);
+      commitViewportToStore(nextVp);
+    },
+    [
+      worldCards,
+      activeGroups,
+      getCardFallbackRect,
+      applyViewportDom,
+      commitViewportToStore,
+      triggerCameraGlide,
+    ],
+  );
+
+  // ResizeObserver viewport sync (replaces fragile setTimeout(60)!)
+  useEffect(() => {
+    const vpEl = viewportRef.current;
+    if (!vpEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      const rect = vpEl.getBoundingClientRect();
+      if (rect.width < 120 || rect.height < 80) return;
+      applyViewportDom(vpRef.current);
+      if (pendingFitRef.current.needed) {
+        const focusCard = pendingFitRef.current.card;
+        pendingFitRef.current = { needed: false, card: null };
+        fitView(focusCard);
+      }
+    });
+    ro.observe(vpEl);
+    return () => ro.disconnect();
+  }, [applyViewportDom, fitView]);
+
+  // Follow-page camera cruise (随读巡航)
+  useEffect(() => {
+    if (prevPageRef.current === currentPage) return;
+    prevPageRef.current = currentPage;
+    if (!followCamera || scope !== 'paper') return;
+    const target = worldCards.find((c) => c.pageNumber === currentPage);
+    if (target) {
+      fitView(target, true);
+    }
+  }, [currentPage, followCamera, scope, worldCards, fitView]);
+
+  // Non-passive pointer-centered wheel zoom (0.42–1.9)
+  useEffect(() => {
+    const vpEl = viewportRef.current;
+    if (!vpEl) return;
+
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      const r = vpEl.getBoundingClientRect();
+      const mx = ev.clientX - r.left;
+      const my = ev.clientY - r.top;
+      const prev = vpRef.current;
+      const factor = ev.deltaY < 0 ? 1.08 : 0.92;
+      const nextScale = clampInteractiveScale(prev.scale * factor);
+      if (nextScale === prev.scale) return;
+
+      const nextX = mx - ((mx - prev.x) / prev.scale) * nextScale;
+      const nextY = my - ((my - prev.y) / prev.scale) * nextScale;
+      vpRef.current = { x: nextX, y: nextY, scale: nextScale };
+      applyViewportDom(vpRef.current);
+      scheduleViewportCommit();
+    };
+
+    vpEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => vpEl.removeEventListener('wheel', onWheel);
+  }, [applyViewportDom, scheduleViewportCommit]);
+
+  const markLearned = useCallback(() => {
+    useLayoutStore.getState().markCanvasHintsLearned();
+  }, []);
+
+  const performUndo = useCallback(() => {
+    const label =
+      scope === 'cross'
+        ? useCrossCanvasStore.getState().undoCrossAction()
+        : resolvedTabId
+          ? useTabsStore.getState().undoCanvasAction(resolvedTabId)
+          : null;
+    if (label) {
+      useOverlayStore.getState().showToast({
+        key: 'canvas.undone',
+        params: { label },
+      });
+    }
+  }, [scope, resolvedTabId]);
+
+  const closeCardMenu = useCallback(() => {
+    const pop = cardPopoverRef.current;
+    if (supportsNativePopover(pop)) {
+      try {
+        if (pop?.matches(':popover-open')) {
+          (pop as HTMLElement & { hidePopover: () => void }).hidePopover();
+        }
+      } catch {
+        // Ignore popover close errors
+      }
+    }
+    setCardMenu(null);
+  }, []);
+
+  // Native popover lifecycle & jsdom outside-click fallback
+  useEffect(() => {
+    const pop = cardPopoverRef.current;
+    if (!pop) return;
+
+    if (supportsNativePopover(pop)) {
+      const onToggle = (ev: Event) => {
+        const toggleEv = ev as Event & { newState?: string };
+        if (toggleEv.newState === 'closed') {
+          setCardMenu(null);
+        }
+      };
+      pop.addEventListener('toggle', onToggle);
+      return () => pop.removeEventListener('toggle', onToggle);
+    }
+
+    if (!cardMenu) return;
+    const onOutsidePointerDown = (ev: PointerEvent) => {
+      if (pop.contains(ev.target as Node)) return;
+      setCardMenu(null);
+    };
+    window.addEventListener('pointerdown', onOutsidePointerDown);
+    return () => window.removeEventListener('pointerdown', onOutsidePointerDown);
+  }, [cardMenu]);
+
+  useEffect(() => {
+    const pop = cardPopoverRef.current;
+    if (!cardMenu || !pop) return;
+    if (supportsNativePopover(pop)) {
+      try {
+        if (!pop.matches(':popover-open')) {
+          (pop as HTMLElement & { showPopover: () => void }).showPopover();
+        }
+      } catch {
+        // Ignore popover open errors
+      }
+    }
+  }, [cardMenu]);
+
+  const removeCardsById = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const firstCard = activeCards.find((c) => c.id === ids[0]);
+      const firstTitle = firstCard ? pinTitle(firstCard) : '';
+
+      if (scope === 'cross') {
+        const cross = useCrossCanvasStore.getState();
+        if (ids.length > 1) {
+          cross.pushCrossUndo(t('canvas.undoRemove', { title: `${firstTitle} (+${ids.length - 1})` }));
+          const idSet = new Set(ids);
+          useCrossCanvasStore.setState((state) => ({
+            cards: state.cards.filter((c) => !idSet.has(c.id)),
+            edges: state.edges.filter((e) => !idSet.has(e.fromId) && !idSet.has(e.toId)),
+          }));
+          // Flush localStorage persistence through the store's own persistence path
+          useCrossCanvasStore
+            .getState()
+            .setCrossViewport(useCrossCanvasStore.getState().viewport);
+        } else {
+          cross.removeCrossCard(ids[0]);
+        }
+      } else {
+        if (resolvedTabId) {
+          useTabsStore
+            .getState()
+            .pushCanvasUndo(resolvedTabId, t('canvas.undoRemove', { title: firstTitle }));
+        }
+        for (const id of ids) {
+          onUnpin(id);
+        }
+      }
+
+      setSelectedCardIds((prev) => prev.filter((id) => !ids.includes(id)));
+      useOverlayStore.getState().showToast(
+        { key: 'canvas.cardRemoved', params: { title: firstTitle } },
+        {
+          label: { key: 'common.undo' },
+          run: () => {
+            performUndo();
+            useOverlayStore.getState().clearToast();
+          },
+        },
+      );
+    },
+    [activeCards, scope, resolvedTabId, onUnpin, performUndo, t],
+  );
+
+  const handleDeleteEdge = useCallback(
+    (edgeId: string) => {
+      if (scope === 'cross') {
+        useCrossCanvasStore.getState().deleteCrossEdge(edgeId);
+      } else if (resolvedTabId) {
+        const tabs = useTabsStore.getState();
+        tabs.pushCanvasUndo(resolvedTabId, t('canvas.undoUnlink'));
+        tabs.deleteCanvasEdge(resolvedTabId, edgeId);
+      }
+      setSelectedEdgeId((prev) => (prev === edgeId ? null : prev));
+      useOverlayStore.getState().showToast(
+        { key: 'canvas.edgeDeleted' },
+        {
+          label: { key: 'common.undo' },
+          run: () => {
+            performUndo();
+            useOverlayStore.getState().clearToast();
+          },
+        },
+      );
+    },
+    [scope, resolvedTabId, performUndo, t],
+  );
+
+  const handleUpdateEdgeLabel = useCallback(
+    (edgeId: string, label: string) => {
+      if (scope === 'cross') {
+        useCrossCanvasStore.getState().updateCrossEdge(edgeId, label);
+      } else if (resolvedTabId) {
+        useTabsStore.getState().updateCanvasEdge(resolvedTabId, edgeId, label);
+      }
+    },
+    [scope, resolvedTabId],
+  );
+
+  // Global keyboard shortcuts: Space pan, Ctrl+Z undo, Delete/Backspace, single-layer Esc
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const inField = isEditableTarget(e.target);
+
+      if (e.code === 'Space' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        spaceHeldRef.current = true;
+        if (viewportRef.current) {
+          viewportRef.current.dataset.spacePan = 'true';
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !inField) {
+        e.preventDefault();
+        performUndo();
+        return;
+      }
+
+      if (!inField && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (selectedEdgeId) {
+            e.preventDefault();
+            handleDeleteEdge(selectedEdgeId);
+            return;
+          }
+          if (selectedCardIds.length > 0) {
+            e.preventDefault();
+            removeCardsById(selectedCardIds);
+            return;
+          }
+        }
+      }
+
+      if (e.key === 'Escape') {
+        if (cardMenu) {
+          e.stopPropagation();
+          closeCardMenu();
+          return;
+        }
+        if (cancelActiveLinkRef.current) {
+          e.stopPropagation();
+          cancelActiveLinkRef.current();
+          return;
+        }
+        if (viewportRef.current?.dataset.linking === 'true') {
+          e.stopPropagation();
+          delete viewportRef.current.dataset.linking;
+          edgesLayerRef.current?.setDraftEdge(null, null);
+          return;
+        }
+        if (selectedEdgeId || selectedCardIds.length > 0) {
+          setSelectedEdgeId(null);
+          setSelectedCardIds([]);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        spaceHeldRef.current = false;
+        if (viewportRef.current) {
+          delete viewportRef.current.dataset.spacePan;
+        }
+      }
+    };
+
+    const onBlur = () => {
+      spaceHeldRef.current = false;
+      if (viewportRef.current) {
+        delete viewportRef.current.dataset.spacePan;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [
+    performUndo,
+    selectedEdgeId,
+    selectedCardIds,
+    cardMenu,
+    closeCardMenu,
+    handleDeleteEdge,
+    removeCardsById,
+  ]);
+
+  /** Starts 60fps direct-DOM pan of the canvas viewport; commits once on pointerup. */
+  const startViewportPan = useCallback(
+    (startEvent: React.PointerEvent<HTMLElement>) => {
+      const vpEl = viewportRef.current;
+      if (!vpEl) return;
+      vpEl.dataset.panning = 'true';
+      const sx = startEvent.clientX;
+      const sy = startEvent.clientY;
+      const ox = vpRef.current.x;
+      const oy = vpRef.current.y;
+      let moved = false;
+
+      const onMove = (m: PointerEvent) => {
+        const dx = m.clientX - sx;
+        const dy = m.clientY - sy;
+        if (dx !== 0 || dy !== 0) moved = true;
+        vpRef.current = { ...vpRef.current, x: ox + dx, y: oy + dy };
+        applyViewportDom(vpRef.current);
+      };
+
+      const onUp = () => {
+        delete vpEl.dataset.panning;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        if (moved) {
+          commitViewportToStore(vpRef.current);
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [applyViewportDom, commitViewportToStore],
+  );
+
+  /** Starts 60fps direct-DOM Shift+Drag marquee selection; commits matched card IDs on pointerup. */
+  const startMarqueeSelection = useCallback(
+    (startEvent: React.PointerEvent<HTMLDivElement>) => {
+      const vpEl = viewportRef.current;
+      const mqEl = marqueeRef.current;
+      if (!vpEl || !mqEl) return;
+
+      const vr = vpEl.getBoundingClientRect();
+      const startLocalX = startEvent.clientX - vr.left;
+      const startLocalY = startEvent.clientY - vr.top;
+      const startWorld = toWorld(startEvent.clientX, startEvent.clientY);
+
+      vpEl.dataset.marquee = 'true';
+      mqEl.style.display = 'block';
+      mqEl.style.left = `${startLocalX}px`;
+      mqEl.style.top = `${startLocalY}px`;
+      mqEl.style.width = '0px';
+      mqEl.style.height = '0px';
+
+      let latestWorld = { ...startWorld };
+
+      const onMove = (m: PointerEvent) => {
+        const curLocalX = m.clientX - vr.left;
+        const curLocalY = m.clientY - vr.top;
+        const left = Math.min(startLocalX, curLocalX);
+        const top = Math.min(startLocalY, curLocalY);
+        const width = Math.abs(curLocalX - startLocalX);
+        const height = Math.abs(curLocalY - startLocalY);
+        mqEl.style.left = `${left}px`;
+        mqEl.style.top = `${top}px`;
+        mqEl.style.width = `${width}px`;
+        mqEl.style.height = `${height}px`;
+        latestWorld = toWorld(m.clientX, m.clientY);
+      };
+
+      const onUp = () => {
+        delete vpEl.dataset.marquee;
+        mqEl.style.display = 'none';
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+
+        const minX = Math.min(startWorld.x, latestWorld.x);
+        const maxX = Math.max(startWorld.x, latestWorld.x);
+        const minY = Math.min(startWorld.y, latestWorld.y);
+        const maxY = Math.max(startWorld.y, latestWorld.y);
+
+        if (maxX - minX < 6 && maxY - minY < 6) {
+          setSelectedCardIds([]);
+          return;
+        }
+
+        const matched: string[] = [];
+        worldCards.forEach((card, idx) => {
+          const box = getCardFallbackRect(card, idx);
+          const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
+            `[data-card-id="${escapeAttr(card.id)}"]`,
+          );
+          const h = domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : box.height;
+          const w = domEl && domEl.offsetWidth > 0 ? domEl.offsetWidth : box.width;
+          const intersects =
+            box.x <= maxX && box.x + w >= minX && box.y <= maxY && box.y + h >= minY;
+          if (intersects) {
+            matched.push(card.id);
+          }
+        });
+        setSelectedEdgeId(null);
+        setSelectedCardIds(matched);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [toWorld, worldCards, getCardFallbackRect],
+  );
+
+  const handleViewportPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    if (spaceHeldRef.current) {
+      event.preventDefault();
+      startViewportPan(event);
+      return;
+    }
+
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        '[data-card-id], [data-group-head], [data-edge-caption], [data-edge-input], [data-marquee-bar]',
+      )
+    ) {
+      return;
+    }
+
+    closeCardMenu();
+    setSelectedEdgeId(null);
+
+    if (event.shiftKey) {
+      event.preventDefault();
+      startMarqueeSelection(event);
+      return;
+    }
+
+    setSelectedCardIds([]);
+    startViewportPan(event);
+  };
+
+  /** Double-click blank canvas -> creates a free-form optical note card (auto-reclaimed if empty on blur). */
+  const handleViewportDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        '[data-card-id], [data-group-head], [data-edge-caption], [data-edge-input], [data-marquee-bar]',
+      )
+    ) {
+      return;
+    }
+
+    const pt = toWorld(event.clientX, event.clientY);
+    const noteX = Math.round(pt.x - DEFAULT_CANVAS_NOTE_WIDTH / 2);
+    const noteY = Math.round(pt.y - 42);
+    let newId = '';
+
+    if (scope === 'cross') {
+      newId = useCrossCanvasStore.getState().addCrossNote({
+        x: noteX,
+        y: noteY,
+        pageNumber: currentPage,
+      });
+    } else if (resolvedTabId) {
+      const tabs = useTabsStore.getState();
+      tabs.pushCanvasUndo(resolvedTabId, t('canvas.undoNote'));
+      newId = tabs.addCanvasNote(resolvedTabId, {
+        x: noteX,
+        y: noteY,
+        pageNumber: currentPage,
+      });
+    }
+
+    if (newId) {
+      setFreshNoteId(newId);
+      setSelectedEdgeId(null);
+      setSelectedCardIds([newId]);
+      markLearned();
+    }
+  };
+
+  /** 60fps direct-DOM card drag (supports single card & multi-selected group drag); commits once on pointerup. */
+  const handleCardPointerDown = useCallback(
+    (event: React.PointerEvent<HTMLElement>, item: CanvasCardItem, cardEl: HTMLElement) => {
+      if (event.button !== 0) return;
+
+      if (spaceHeldRef.current) {
+        event.preventDefault();
+        startViewportPan(event);
+        return;
+      }
+
+      event.stopPropagation();
+      closeCardMenu();
+      setSelectedEdgeId(null);
+
+      if (event.shiftKey) {
+        setSelectedCardIds((prev) =>
+          prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
+        );
+        return;
+      }
+
+      const movingIds =
+        selectedCardSet.has(item.id) && selectedCardIds.length > 1
+          ? selectedCardIds
+          : [item.id];
+      if (!selectedCardSet.has(item.id) || selectedCardIds.length !== movingIds.length) {
+        setSelectedCardIds(movingIds);
+      }
+
+      const nextZ = ++zTopRef.current;
+      cardEl.style.zIndex = String(nextZ);
+
+      const snapshots = movingIds
+        .map((id) => {
+          const idx = worldCards.findIndex((c) => c.id === id);
+          if (idx < 0) return null;
+          const card = worldCards[idx];
+          const rect = getCardFallbackRect(card, idx);
+          const el =
+            id === item.id
+              ? cardEl
+              : cardsLayerRef.current?.querySelector<HTMLElement>(
+                  `[data-card-id="${escapeAttr(id)}"]`,
+                ) ?? null;
+          return { id, card, origX: rect.x, origY: rect.y, el };
+        })
+        .filter((s): s is NonNullable<typeof s> => s !== null);
+
+      const sx = event.clientX;
+      const sy = event.clientY;
+      let dx = 0;
+      let dy = 0;
+      let draggingMarked = false;
+
+      const onMove = (m: PointerEvent) => {
+        const s = Math.max(0.1, vpRef.current.scale);
+        dx = Math.round((m.clientX - sx) / s);
+        dy = Math.round((m.clientY - sy) / s);
+
+        if (!draggingMarked && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+          draggingMarked = true;
+          if (paneRef.current) paneRef.current.dataset.draggingCard = 'true';
+        }
+
+        const overrides = new Map<string, Partial<CardBox>>();
+        for (const snap of snapshots) {
+          const nx = snap.origX + dx;
+          const ny = snap.origY + dy;
+          if (snap.el) {
+            snap.el.style.left = `${nx}px`;
+            snap.el.style.top = `${ny}px`;
+          }
+          overrides.set(snap.id, { x: nx, y: ny });
+        }
+        edgesLayerRef.current?.syncEdges(overrides);
+      };
+
+      const onUp = () => {
+        if (paneRef.current) delete paneRef.current.dataset.draggingCard;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+
+        if (dx !== 0 || dy !== 0) {
+          const moveLabel = t('canvas.undoMove', { title: pinTitle(item) });
+          if (scope === 'cross') {
+            const cross = useCrossCanvasStore.getState();
+            cross.pushCrossUndo(moveLabel);
+            for (const snap of snapshots) {
+              cross.updateCrossCard(snap.id, {
+                canvasX: snap.origX + dx,
+                canvasY: snap.origY + dy,
+                ...(snap.id === item.id ? { canvasZ: nextZ } : {}),
+              });
+            }
+          } else if (resolvedTabId) {
+            const tabs = useTabsStore.getState();
+            tabs.pushCanvasUndo(resolvedTabId, moveLabel);
+            for (const snap of snapshots) {
+              tabs.updatePinCanvas(resolvedTabId, snap.id, {
+                canvasX: snap.origX + dx,
+                canvasY: snap.origY + dy,
+                ...(snap.id === item.id ? { canvasZ: nextZ } : {}),
+              });
+            }
+          }
+          markLearned();
+        } else if (nextZ !== item.canvasZ) {
+          if (scope === 'cross') {
+            useCrossCanvasStore.getState().updateCrossCard(item.id, { canvasZ: nextZ });
+          } else if (resolvedTabId) {
+            useTabsStore.getState().updatePinCanvas(resolvedTabId, item.id, { canvasZ: nextZ });
+          }
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [
+      scope,
+      resolvedTabId,
+      worldCards,
+      selectedCardSet,
+      selectedCardIds,
+      getCardFallbackRect,
+      startViewportPan,
+      closeCardMenu,
+      markLearned,
+      t,
+    ],
+  );
+
+  /** 60fps direct-DOM live Bézier edge preview when dragging out of any 4-side port. */
+  const handlePortPointerDown = useCallback(
+    (
+      event: React.PointerEvent<HTMLSpanElement>,
+      fromId: string,
+      fromPort: CanvasPortSide,
+    ) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+
+      const vpEl = viewportRef.current;
+      const fromIdx = worldCards.findIndex((c) => c.id === fromId);
+      if (!vpEl || fromIdx < 0) return;
+
+      const fromCard = worldCards[fromIdx];
+      const baseRect = getCardFallbackRect(fromCard, fromIdx);
+      const fromEl = cardsLayerRef.current?.querySelector<HTMLElement>(
+        `[data-card-id="${escapeAttr(fromId)}"]`,
+      );
+      const fromBox: CardBox = {
+        x: baseRect.x,
+        y: baseRect.y,
+        width: fromEl && fromEl.offsetWidth > 0 ? fromEl.offsetWidth : baseRect.width,
+        height: fromEl && fromEl.offsetHeight > 0 ? fromEl.offsetHeight : baseRect.height,
+      };
+      const startPortPt = computePortPoint(fromBox, fromPort);
+
+      vpEl.dataset.linking = 'true';
+      edgesLayerRef.current?.setDraftEdge(startPortPt, toWorld(event.clientX, event.clientY));
+
+      const onMove = (m: PointerEvent) => {
+        edgesLayerRef.current?.setDraftEdge(startPortPt, toWorld(m.clientX, m.clientY));
+      };
+
+      const finish = (u?: PointerEvent) => {
+        cancelActiveLinkRef.current = null;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        delete vpEl.dataset.linking;
+        edgesLayerRef.current?.setDraftEdge(null, null);
+
+        if (!u) return;
+        const hitEl =
+          typeof document.elementFromPoint === 'function'
+            ? document.elementFromPoint(u.clientX, u.clientY)
+            : (u.target as Element | null);
+        const targetPortEl = hitEl?.closest<HTMLElement>('[data-port]');
+        const targetCardEl = hitEl?.closest<HTMLElement>('[data-card-id]');
+        const toId = targetPortEl?.dataset.portCard || targetCardEl?.dataset.cardId;
+        const rawToPort = targetPortEl?.dataset.port as CanvasPortSide | undefined;
+        const toPort: CanvasPortSide =
+          rawToPort === 't' || rawToPort === 'r' || rawToPort === 'b' || rawToPort === 'l'
+            ? rawToPort
+            : oppositePort(fromPort);
+
+        if (toId && toId !== fromId) {
+          const defaultLabel = t('canvas.edgeDefaultLabel');
+          if (scope === 'cross') {
+            useCrossCanvasStore.getState().addCrossEdge({
+              fromId,
+              fromPort,
+              toId,
+              toPort,
+              label: defaultLabel,
+            });
+          } else if (resolvedTabId) {
+            const tabs = useTabsStore.getState();
+            tabs.pushCanvasUndo(resolvedTabId, t('canvas.undoLink'));
+            tabs.addCanvasEdge(resolvedTabId, {
+              fromId,
+              fromPort,
+              toId,
+              toPort,
+              label: defaultLabel,
+            });
+          }
+          markLearned();
+          useOverlayStore.getState().showToast(
+            { key: 'canvas.edgeCreated' },
+            {
+              label: { key: 'common.undo' },
+              run: () => {
+                performUndo();
+                useOverlayStore.getState().clearToast();
+              },
+            },
+          );
+        }
+      };
+
+      const onUp = (u: PointerEvent) => finish(u);
+      const onCancel = () => finish();
+      cancelActiveLinkRef.current = () => finish();
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+    },
+    [worldCards, getCardFallbackRect, toWorld, scope, resolvedTabId, markLearned, performUndo, t],
+  );
+
+  /** Center-Point Group Drag — direct DOM style.left/top mutation with zero DOM rebuilds! */
+  const handleGroupPointerDown = (
+    event: React.PointerEvent<HTMLElement>,
+    group: CanvasGroup,
+  ) => {
+    if (event.button !== 0 || editingGroupId === group.id) return;
+    if (spaceHeldRef.current) {
+      event.preventDefault();
+      startViewportPan(event);
+      return;
+    }
+
+    event.stopPropagation();
+    const groupEl = (event.currentTarget as HTMLElement).closest<HTMLElement>(
+      `[data-group-id="${escapeAttr(group.id)}"]`,
+    );
+    if (!groupEl) return;
+
+    const members: Array<{ id: string; origX: number; origY: number; el: HTMLElement | null }> = [];
+    worldCards.forEach((card, idx) => {
+      const box = getCardFallbackRect(card, idx);
+      const el =
+        cardsLayerRef.current?.querySelector<HTMLElement>(
+          `[data-card-id="${escapeAttr(card.id)}"]`,
+        ) ?? null;
+      const w = el && el.offsetWidth > 0 ? el.offsetWidth : box.width;
+      const h = el && el.offsetHeight > 0 ? el.offsetHeight : box.height;
+      const cx = box.x + w / 2;
+      const cy = box.y + h / 2;
+      if (
+        cx >= group.x &&
+        cx <= group.x + group.width &&
+        cy >= group.y &&
+        cy <= group.y + group.height
+      ) {
+        members.push({ id: card.id, origX: box.x, origY: box.y, el });
+      }
+    });
+
+    const sx = event.clientX;
+    const sy = event.clientY;
+    const ox = group.x;
+    const oy = group.y;
+    let dx = 0;
+    let dy = 0;
+
+    const onMove = (m: PointerEvent) => {
+      const s = Math.max(0.1, vpRef.current.scale);
+      dx = Math.round((m.clientX - sx) / s);
+      dy = Math.round((m.clientY - sy) / s);
+      groupEl.style.left = `${ox + dx}px`;
+      groupEl.style.top = `${oy + dy}px`;
+
+      const overrides = new Map<string, Partial<CardBox>>();
+      for (const member of members) {
+        const nx = member.origX + dx;
+        const ny = member.origY + dy;
+        if (member.el) {
+          member.el.style.left = `${nx}px`;
+          member.el.style.top = `${ny}px`;
+        }
+        overrides.set(member.id, { x: nx, y: ny });
+      }
+      edgesLayerRef.current?.syncEdges(overrides);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+
+      if (dx !== 0 || dy !== 0) {
+        const memberIds = members.map((m) => m.id);
+        const label = t('canvas.undoMove', { title: group.title });
+        if (scope === 'cross') {
+          const cross = useCrossCanvasStore.getState();
+          cross.pushCrossUndo(label);
+          cross.moveCrossGroupWithCards(group.id, dx, dy, memberIds);
+        } else if (resolvedTabId) {
+          const tabs = useTabsStore.getState();
+          tabs.pushCanvasUndo(resolvedTabId, label);
+          tabs.moveGroupWithCards(resolvedTabId, group.id, dx, dy, memberIds);
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleUngroup = (group: CanvasGroup) => {
+    if (scope === 'cross') {
+      useCrossCanvasStore.getState().ungroupCrossGroup(group.id);
+    } else if (resolvedTabId) {
+      const tabs = useTabsStore.getState();
+      tabs.pushCanvasUndo(resolvedTabId, t('canvas.undoUngroup', { title: group.title }));
+      tabs.ungroupCanvasGroup(resolvedTabId, group.id);
+    }
+    useOverlayStore.getState().showToast(
+      { key: 'canvas.groupUngrouped' },
+      {
+        label: { key: 'common.undo' },
+        run: () => {
+          performUndo();
+          useOverlayStore.getState().clearToast();
+        },
+      },
+    );
+  };
+
+  const commitGroupRename = (group: CanvasGroup, rawValue: string) => {
+    if (groupRenameCancelledRef.current) return;
+    const trimmed = rawValue.trim();
+    setEditingGroupId(null);
+    if (!trimmed || trimmed === group.title) return;
+    if (scope === 'cross') {
+      useCrossCanvasStore.getState().updateCrossGroup(group.id, { title: trimmed });
+    } else if (resolvedTabId) {
+      useTabsStore.getState().updateCanvasGroup(resolvedTabId, group.id, { title: trimmed });
+    }
+  };
+
+  /** Creates a CanvasGroup frame enclosing the current multi-selection (>= 2 cards). */
+  const handleGroupSelection = () => {
+    if (selectedCardIds.length < 2) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    selectedCardIds.forEach((id) => {
+      const idx = worldCards.findIndex((c) => c.id === id);
+      if (idx < 0) return;
+      const box = getCardFallbackRect(worldCards[idx], idx);
+      const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
+        `[data-card-id="${escapeAttr(id)}"]`,
+      );
+      const w = domEl && domEl.offsetWidth > 0 ? domEl.offsetWidth : box.width;
+      const h = domEl && domEl.offsetHeight > 0 ? domEl.offsetHeight : box.height;
+      minX = Math.min(minX, box.x);
+      minY = Math.min(minY, box.y);
+      maxX = Math.max(maxX, box.x + w);
+      maxY = Math.max(maxY, box.y + h);
+    });
+
+    if (!Number.isFinite(minX)) return;
+    const groupPayload: Omit<CanvasGroup, 'id'> = {
+      title: t('canvas.groupDefaultTitle'),
+      x: Math.round(minX - 24),
+      y: Math.round(minY - 42),
+      width: Math.round(maxX - minX + 48),
+      height: Math.round(maxY - minY + 66),
+    };
+
+    if (scope === 'cross') {
+      const gid = useCrossCanvasStore.getState().addCrossGroup(groupPayload);
+      for (const id of selectedCardIds) {
+        useCrossCanvasStore.getState().updateCrossCard(id, { groupId: gid });
+      }
+    } else if (resolvedTabId) {
+      const tabs = useTabsStore.getState();
+      tabs.pushCanvasUndo(resolvedTabId, groupPayload.title);
+      const gid = tabs.addCanvasGroup(resolvedTabId, groupPayload);
+      for (const id of selectedCardIds) {
+        tabs.updatePinCanvas(resolvedTabId, id, { groupId: gid });
+      }
+    }
+
+    setSelectedCardIds([]);
+  };
+
+  const sendCardsToCrossBoard = useCallback(
+    (cardsToSend: CanvasCardItem[]) => {
+      if (cardsToSend.length === 0) return;
+      const cross = useCrossCanvasStore.getState();
+      const activeTab = resolvedTabId
+        ? useTabsStore.getState().tabs.find((tab) => tab.id === resolvedTabId)
+        : undefined;
+      const srcHash = paperHash ?? activeTab?.paperHash ?? null;
+      const srcFile = paperTitle || activeTab?.fileName || '';
+
+      cardsToSend.forEach((card, idx) => {
+        cross.sendCardToCross({
+          card,
+          sourcePaperHash: srcHash,
+          sourceTabId: resolvedTabId,
+          sourceFileName: srcFile || card.paperTitle || '',
+          ...(cardsToSend.length > 1
+            ? {
+                canvasX: 60 + (idx % 2) * 290,
+                canvasY: 60 + Math.floor(idx / 2) * 210,
+              }
+            : {}),
+        });
+      });
+
+      const firstTitle = pinTitle(cardsToSend[0]);
+      useOverlayStore.getState().showToast({
+        key: 'canvas.sentToCross',
+        params: {
+          title:
+            cardsToSend.length > 1 ? `${firstTitle} (+${cardsToSend.length - 1})` : firstTitle,
+        },
+      });
+    },
+    [paperHash, paperTitle, resolvedTabId],
+  );
+
+  const handleCardLiveGeometry = useCallback(
+    (cardId: string, x: number, y: number, width: number) => {
+      const overrides = new Map<string, Partial<CardBox>>([[cardId, { x, y, width }]]);
+      edgesLayerRef.current?.syncEdges(overrides);
+    },
+    [],
+  );
+
+  const handleCardResizeCommit = useCallback(
+    (cardId: string, width: number, x: number) => {
+      const card = activeCards.find((c) => c.id === cardId);
+      const label = t('canvas.undoMove', { title: card ? pinTitle(card) : cardId });
+      if (scope === 'cross') {
+        const cross = useCrossCanvasStore.getState();
+        cross.pushCrossUndo(label);
+        cross.updateCrossCard(cardId, { canvasWidth: width, canvasX: x });
+      } else if (resolvedTabId) {
+        const tabs = useTabsStore.getState();
+        tabs.pushCanvasUndo(resolvedTabId, label);
+        tabs.updatePinCanvas(resolvedTabId, cardId, { canvasWidth: width, canvasX: x });
+      }
+    },
+    [activeCards, scope, resolvedTabId, t],
+  );
+
+  const handleCardRename = useCallback(
+    (cardId: string, nextTitle: string) => {
+      if (scope === 'cross') {
+        useCrossCanvasStore.getState().updateCrossCard(cardId, { title: nextTitle });
+      } else if (onRename) {
+        onRename(cardId, nextTitle);
+      } else if (resolvedTabId) {
+        useTabsStore.getState().renamePinnedItem(resolvedTabId, cardId, nextTitle);
+      }
+    },
+    [scope, onRename, resolvedTabId],
+  );
+
+  const handleUpdateNote = useCallback(
+    (cardId: string, nextText: string) => {
+      if (scope === 'cross') {
+        useCrossCanvasStore.getState().updateCrossCard(cardId, { noteText: nextText });
+      } else if (resolvedTabId) {
+        useTabsStore.getState().updatePinCanvas(resolvedTabId, cardId, { noteText: nextText });
+      }
+      if (nextText.trim()) {
+        markLearned();
+      }
+    },
+    [scope, resolvedTabId, markLearned],
+  );
+
+  const handleAutoReclaimEmptyNote = useCallback(
+    (cardId: string) => {
+      setFreshNoteId((cur) => (cur === cardId ? null : cur));
+      setSelectedCardIds((prev) => prev.filter((id) => id !== cardId));
+      if (scope === 'cross') {
+        useCrossCanvasStore.getState().removeCrossCard(cardId);
+      } else if (resolvedTabId) {
+        useTabsStore.getState().unpinItem(resolvedTabId, cardId);
+      }
+    },
+    [scope, resolvedTabId],
+  );
+
+  const handleNoteBlur = useCallback((cardId: string) => {
+    setFreshNoteId((cur) => (cur === cardId ? null : cur));
+  }, []);
+
+  const handleJumpCard = useCallback(
+    (card: CanvasCardItem) => {
+      if (scope === 'cross') {
+        const crossCard = card as CrossCanvasCard;
+        const targetHash = crossCard.sourcePaperHash ?? card.paperHash ?? null;
+        const targetTabId = crossCard.sourceTabId ?? null;
+        const layout = useLayoutStore.getState();
+        layout.setReturnToCompare(true);
+        layout.setCanvasScope('paper');
+        layout.setWorkspaceStage('split');
+        pendingFitRef.current = { needed: true, card: null };
+
+        if (onJumpCrossPaper && targetHash) {
+          onJumpCrossPaper(targetHash, card.pageNumber, card.cropRect);
+        } else {
+          const tabs = useTabsStore.getState();
+          const matchedTab =
+            (targetTabId ? tabs.tabs.find((tab) => tab.id === targetTabId) : undefined) ??
+            (targetHash ? tabs.tabs.find((tab) => tab.paperHash === targetHash) : undefined);
+          if (matchedTab) {
+            if (matchedTab.id !== tabs.activeTabId) {
+              tabs.activateTab(matchedTab.id);
+              tabs.setTabViewport(matchedTab.id, { currentPage: card.pageNumber });
+            } else {
+              onJump(card.pageNumber, card.cropRect);
+            }
+          } else {
+            onJump(card.pageNumber, card.cropRect);
+          }
+        }
+
+        const displayPaper =
+          (crossCard.sourceFileName || card.paperTitle || '').replace(/\.pdf$/i, '') ||
+          t('site.currentPaper');
+        useOverlayStore.getState().showToast({
+          key: 'canvas.jumpedPaper',
+          params: { title: displayPaper, page: card.pageNumber },
+        });
+        return;
+      }
+
+      onJump(card.pageNumber, card.cropRect);
+    },
+    [scope, onJump, onJumpCrossPaper, t],
+  );
+
+  const handleExplainCard = useCallback(
+    (item: CanvasCardItem) => {
+      const tabsState = useTabsStore.getState();
+      const targetTab =
+        (resolvedTabId ? tabsState.tabs.find((tab) => tab.id === resolvedTabId) : undefined) ??
+        tabsState.tabs.find((tab) => tab.id === tabsState.activeTabId);
+
+      const displayTitle = pinTitle(item);
+      const asset = assetsMap[item.id] ?? targetTab?.assetsMap[item.id];
+      const captionText = asset?.caption || item.subtitle || item.textPreview || displayTitle;
+
+      let contextLines: string[] | undefined;
+      const cachedLines = targetTab?.pdfDoc ? getCachedPageLines(targetTab.pdfDoc) : undefined;
+      if (cachedLines && targetTab) {
+        const ctx = buildExplanationContext(
+          {
+            asset: {
+              key: item.id,
+              label: displayTitle,
+              caption: captionText,
+              pageNumber: item.pageNumber,
+            },
+            rect: item.cropRect,
+          },
+          cachedLines,
+          targetTab.backlinksMap,
+          targetTab.glossaryMap,
+        );
+        if (ctx.text) {
+          contextLines = [ctx.text];
+        }
+      }
+
+      const searchHaystack = `${displayTitle} ${captionText}`;
+      const glossaryTerms = targetTab
+        ? Object.values(targetTab.glossaryMap)
+            .filter((entry) => entry.term && searchHaystack.includes(entry.term))
+            .slice(0, 12)
+        : undefined;
+
+      const request: ExplainTargetRequest = {
+        kind: item.kind === 'equation' ? 'equation' : 'asset',
+        title: displayTitle,
+        text: captionText,
+        pageNumber: item.pageNumber,
+        anchorRect: item.cropRect,
+        assetKey: item.assetKey ?? item.id,
+        paperHash: item.sourcePaperHash ?? item.paperHash ?? paperHash ?? targetTab?.paperHash ?? 'local',
+        paperTitle:
+          item.sourceFileName ||
+          item.paperTitle ||
+          paperTitle ||
+          targetTab?.fileName.replace(/\.pdf$/i, '') ||
+          '',
+        contextLines,
+        glossaryTerms: glossaryTerms?.length ? glossaryTerms : undefined,
+      };
+      useOverlayStore.getState().setExplainRequest(request);
+    },
+    [resolvedTabId, assetsMap, paperHash, paperTitle],
+  );
+
+  const handleOpenCardMenu = useCallback(
+    (anchorEl: HTMLButtonElement, card: CanvasCardItem) => {
+      const r = anchorEl.getBoundingClientRect();
+      const top = Math.max(8, Math.min(window.innerHeight - 236, r.bottom + 6));
+      const left = Math.max(8, Math.min(window.innerWidth - 224, r.right - 214));
+      setCardMenu({ card, top, left });
+    },
+    [],
+  );
+
+  const handleStickCard = (card: CanvasCardItem) => {
+    closeCardMenu();
+    if (scope === 'cross') {
+      useCrossCanvasStore.getState().updateCrossCard(card.id, { sticky: true });
+    } else if (resolvedTabId) {
+      useTabsStore.getState().updatePinCanvas(resolvedTabId, card.id, { sticky: true });
+    }
+    setSelectedCardIds((prev) => prev.filter((id) => id !== card.id));
+    useOverlayStore.getState().showToast({ key: 'canvas.stickyEnabled' });
+  };
+
+  const handleUnstickCard = useCallback(
+    (card: PinnedItem) => {
+      if (scope === 'cross') {
+        useCrossCanvasStore.getState().updateCrossCard(card.id, { sticky: false });
+      } else if (resolvedTabId) {
+        useTabsStore.getState().updatePinCanvas(resolvedTabId, card.id, { sticky: false });
+      }
+      pendingFitRef.current = { needed: true, card: { ...card, sticky: false } };
+      requestAnimationFrame(() => {
+        if (pendingFitRef.current.needed) {
+          const focus = pendingFitRef.current.card;
+          pendingFitRef.current = { needed: false, card: null };
+          fitView(focus, true);
+        }
+      });
+    },
+    [scope, resolvedTabId, fitView],
+  );
+
+  const handleToggleCardCollapse = (card: CanvasCardItem) => {
+    closeCardMenu();
+    if (scope === 'cross') {
+      useCrossCanvasStore.getState().updateCrossCard(card.id, { collapsed: !card.collapsed });
+    } else {
+      onToggleCollapse(card.id);
+    }
+  };
+
+  const handleGhostPinAsset = useCallback(
+    (asset: PaperAsset, dropPos?: { x: number; y: number }) => {
+      if (resolvedTabId) {
+        useTabsStore
+          .getState()
+          .pushCanvasUndo(resolvedTabId, t('canvas.undoPin', { title: asset.label }));
+      }
+      onPinAsset(asset);
+      if (dropPos && resolvedTabId) {
+        useTabsStore.getState().updatePinCanvas(resolvedTabId, asset.key, {
+          canvasX: Math.round(dropPos.x),
+          canvasY: Math.round(dropPos.y),
+        });
+      }
+      markLearned();
+    },
+    [resolvedTabId, onPinAsset, markLearned, t],
+  );
+
+  const handleGhostVisibilityChange = useCallback((shown: boolean) => {
+    ghostVisibleRef.current = shown;
+  }, []);
+
+  const handleZoomStep = (factor: number) => {
+    const vpEl = viewportRef.current;
+    const prev = vpRef.current;
+    const nextScale = clampInteractiveScale(prev.scale * factor);
+    if (nextScale === prev.scale) return;
+
+    let nextX = prev.x;
+    let nextY = prev.y;
+    if (vpEl) {
+      const r = vpEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        const cx = r.width / 2;
+        const cy = r.height / 2;
+        nextX = cx - ((cx - prev.x) / prev.scale) * nextScale;
+        nextY = cy - ((cy - prev.y) / prev.scale) * nextScale;
+      }
+    }
+    vpRef.current = { x: nextX, y: nextY, scale: nextScale };
+    applyViewportDom(vpRef.current);
+    commitViewportToStore(vpRef.current);
+  };
+
+  const handleToggleScope = () => {
+    const nextScope: CanvasScope = scope === 'cross' ? 'paper' : 'cross';
+    const layout = useLayoutStore.getState();
+    layout.setReturnToCompare(false);
+    layout.setCanvasScope(nextScope);
+    pendingFitRef.current = { needed: true, card: null };
+  };
+
+  const handleReturnToCompare = () => {
+    const layout = useLayoutStore.getState();
+    layout.setReturnToCompare(false);
+    layout.setCanvasScope('cross');
+    layout.setWorkspaceStage('full');
+    pendingFitRef.current = { needed: true, card: null };
+  };
+
+  const handleToggleFollowCamera = () => {
+    const next = !followCamera;
+    useLayoutStore.getState().setFollowCamera(next);
+    useOverlayStore.getState().showToast({
+      key: next ? 'canvas.followCameraOn' : 'canvas.followCameraOff',
+    });
+  };
+
+  const handleOpenStickyLightbox = useCallback((item: PinnedItem) => {
+    if (!item.imageUrl) return;
+    useOverlayStore.getState().setLightboxItem({
+      imageUrl: item.imageUrl,
+      title: pinTitle(item),
+      subtitle: item.subtitle,
+      pageNumber: item.pageNumber,
+    });
+  }, []);
+
+  const isEmpty = worldCards.length === 0 && stickyCards.length === 0 && activeGroups.length === 0;
+  const showReturnToCompare = returnToCompare && scope === 'paper';
+  const showOnboardingWhisper = !canvasHintsLearned && !showReturnToCompare;
+  const showMultiSelectBar = selectedCardIds.length >= 2;
+  const initScale = storeViewport.scale;
+  const initInvScale = Math.max(1, Math.min(1.85, 1 / initScale)).toFixed(3);
+  const initGridStep = (initScale < LOW_ZOOM_GRID_THRESHOLD ? 52 : 26) * initScale;
+
+  return (
+    <section
+      ref={paneRef}
+      aria-label={t('canvas.label')}
+      data-infinite-canvas="true"
+      data-canvas-scope={scope}
+      className={clsx('refpin-canvas-pane', className)}
+    >
+      <style id="refpin-infinite-canvas-styles">{CANVAS_SCOPED_CSS}</style>
+
+      {/* Multi-Asset Non-Blocking Ghost Follow Card */}
+      <GhostFollowCard
+        currentPage={currentPage}
+        citations={citations}
+        assetsMap={assetsMap}
+        items={items}
+        paperKey={resolvedTabId ?? paperHash ?? 'default'}
+        visible={scope === 'paper' && !termSheetOpen}
+        viewportRef={viewportRef}
+        toWorld={toWorld}
+        onPinAsset={handleGhostPinAsset}
+        onVisibilityChange={handleGhostVisibilityChange}
+      />
+
+      {/* Top-Right Viewport-Sticky Dock */}
+      <StickyCornerDock
+        items={stickyCards}
+        keepFigureColor={keepFigureColor}
+        onJump={handleJumpCard}
+        onUnstick={handleUnstickCard}
+        onOpenLightbox={handleOpenStickyLightbox}
+      />
+
+      {/* Multi-select floating action micro-bar (Shift+Drag marquee >= 2 cards) */}
+      {showMultiSelectBar && (
+        <div
+          data-marquee-bar="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute left-1/2 top-4 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-[10px] border border-[color:var(--hairline-strong)] bg-[color:var(--surface-elevated)] px-2.5 py-1 text-[11.5px] text-paper-ink shadow-[var(--card-shadow)] backdrop-blur-md"
+        >
+          <span className="font-mono text-[10.5px] text-paper-muted">
+            {selectedCardIds.length}
+          </span>
+          <span className="text-[color:var(--paper-faint)]">·</span>
+          <button
+            type="button"
+            data-marquee-group="true"
+            onClick={handleGroupSelection}
+            className="rounded px-2 py-0.5 text-[color:var(--paper-ink-2)] transition hover:bg-[color:var(--hover-wash)] hover:text-paper-ink"
+          >
+            {t('canvas.groupCreate')}
+          </button>
+          {scope === 'paper' && (
+            <button
+              type="button"
+              data-marquee-cross="true"
+              onClick={() => {
+                const picked = worldCards.filter((c) => selectedCardSet.has(c.id));
+                sendCardsToCrossBoard(picked);
+                setSelectedCardIds([]);
+              }}
+              className="rounded px-2 py-0.5 text-[color:var(--paper-ink-2)] transition hover:bg-[color:var(--hover-wash)] hover:text-paper-ink"
+            >
+              {t('canvas.sendToCross')}
+            </button>
+          )}
+          <button
+            type="button"
+            data-marquee-delete="true"
+            onClick={() => removeCardsById(selectedCardIds)}
+            className="rounded px-2 py-0.5 text-paper-gold transition hover:bg-[color:var(--amber-soft)]"
+          >
+            {t('common.remove')}
+          </button>
+        </div>
+      )}
+
+      {/* Infinite Tabletop Viewport */}
+      <div
+        ref={viewportRef}
+        data-canvas-viewport="true"
+        className="canvas-viewport refpin-canvas-viewport"
+        onPointerDown={handleViewportPointerDown}
+        onDoubleClick={handleViewportDoubleClick}
+      >
+        <div
+          ref={gridRef}
+          data-canvas-grid="true"
+          className="canvas-dot-grid refpin-canvas-grid"
+          style={{
+            backgroundSize: `${initGridStep}px ${initGridStep}px`,
+            backgroundPosition: `${storeViewport.x}px ${storeViewport.y}px`,
+          }}
+        />
+
+        {/* Quiet empty canvas prompt (pointer-events-none so double-click anywhere creates a note) */}
+        {isEmpty && (
+          <div
+            data-canvas-empty="true"
+            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8 text-center"
+          >
+            <p className="text-[12.5px] font-medium text-paper-ink">
+              {scope === 'cross' ? t('canvas.crossEmptyTitle') : t('canvas.emptyTitle')}
+            </p>
+            <p className="mt-1.5 max-w-[280px] text-[11.5px] leading-relaxed text-paper-muted">
+              {scope === 'cross' ? t('canvas.crossEmptyHint') : t('canvas.emptyHint')}
+            </p>
+            {scope === 'paper' && <span className="sr-only">{t('dock.empty')}</span>}
+          </div>
+        )}
+
+        {/* Shift+Drag Marquee Selection Overlay */}
+        <div ref={marqueeRef} data-marquee-rect="true" className="refpin-marquee-rect" />
+
+        {/* Transformed World Layer */}
+        <div
+          ref={worldRef}
+          data-canvas-world="true"
+          className="refpin-canvas-world"
+          style={
+            {
+              transform: `translate3d(${storeViewport.x}px, ${storeViewport.y}px, 0) scale(${initScale})`,
+              '--inv-scale': initInvScale,
+            } as React.CSSProperties
+          }
+        >
+          {/* Tangent-Accurate Cubic Bézier Edges & Inline Editable Captions */}
+          <CanvasEdgesLayer
+            ref={edgesLayerRef}
+            edges={activeEdges}
+            cards={worldCards}
+            cardsLayerRef={cardsLayerRef}
+            selectedEdgeId={selectedEdgeId}
+            getCardFallbackRect={getCardFallbackRect}
+            onSelectEdge={(edgeId) => {
+              setSelectedEdgeId(edgeId);
+              if (edgeId) setSelectedCardIds([]);
+            }}
+            onUpdateEdgeLabel={handleUpdateEdgeLabel}
+            onDeleteEdge={handleDeleteEdge}
+          />
+
+          {/* Group Frames */}
+          <div data-groups-layer="true">
+            {activeGroups.map((group) => {
+              const isRenamingGroup = editingGroupId === group.id;
+              return (
+                <div
+                  key={group.id}
+                  data-group-id={group.id}
+                  className="refpin-canvas-group"
+                  style={{
+                    left: group.x,
+                    top: group.y,
+                    width: group.width,
+                    height: group.height,
+                  }}
+                >
+                  <div
+                    data-group-head={group.id}
+                    className="absolute inset-x-3.5 top-2.5 flex items-center justify-between gap-2 text-[11px] font-medium text-paper-muted"
+                  >
+                    {isRenamingGroup ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        data-group-rename-input={group.id}
+                        value={draftGroupTitle}
+                        aria-label={t('pin.renameHint')}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => setDraftGroupTitle(e.target.value)}
+                        onBlur={() => commitGroupRename(group, draftGroupTitle)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitGroupRename(group, draftGroupTitle);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            groupRenameCancelledRef.current = true;
+                            setEditingGroupId(null);
+                          }
+                        }}
+                        className="min-w-0 max-w-[200px] rounded bg-[color:var(--hover-wash)] px-1.5 py-0.5 text-[11px] font-medium text-paper-ink outline-none"
+                      />
+                    ) : (
+                      <span
+                        data-group-title={group.id}
+                        title={t('pin.renameHint')}
+                        onPointerDown={(e) => handleGroupPointerDown(e, group)}
+                        onDoubleClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          groupRenameCancelledRef.current = false;
+                          setDraftGroupTitle(group.title);
+                          setEditingGroupId(group.id);
+                        }}
+                        className="cursor-move truncate rounded px-1 py-0.5 transition hover:text-paper-ink"
+                      >
+                        {group.title}
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      data-group-ungroup={group.id}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => handleUngroup(group)}
+                      className="refpin-group-ungroup shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-paper-muted hover:bg-[color:var(--hover-wash)] hover:text-paper-ink"
+                    >
+                      {t('canvas.groupUngroup')}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* World Cards Layer */}
+          <div ref={cardsLayerRef} data-cards-layer="true">
+            {worldCards.map((card, idx) => {
+              const box = getCardFallbackRect(card, idx);
+              return (
+                <CanvasCard
+                  key={card.id}
+                  item={card}
+                  x={box.x}
+                  y={box.y}
+                  width={box.width}
+                  zIndex={card.canvasZ ?? idx + 8}
+                  scope={scope}
+                  selected={selectedCardSet.has(card.id)}
+                  keepFigureColor={keepFigureColor}
+                  isFreshNote={freshNoteId === card.id}
+                  getViewportScale={getViewportScale}
+                  onCardPointerDown={handleCardPointerDown}
+                  onPortPointerDown={handlePortPointerDown}
+                  onLiveGeometry={handleCardLiveGeometry}
+                  onResizeCommit={handleCardResizeCommit}
+                  onRename={handleCardRename}
+                  onUpdateNote={handleUpdateNote}
+                  onAutoReclaimEmptyNote={handleAutoReclaimEmptyNote}
+                  onNoteBlur={handleNoteBlur}
+                  onJump={handleJumpCard}
+                  onExplain={handleExplainCard}
+                  onOpenCardMenu={handleOpenCardMenu}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom-Left: Return to Compare Board anchor after cross-paper jump */}
+      {showReturnToCompare && (
+        <button
+          type="button"
+          data-return-compare="true"
+          onClick={handleReturnToCompare}
+          className="refpin-return-compare-pill"
+        >
+          {t('canvas.returnToCompare')}
+        </button>
+      )}
+
+      {/* Bottom-Left: Self-Dismissing Onboarding Whisper (auto-hides <= 640px via @container) */}
+      {showOnboardingWhisper && (
+        <div data-onboard-whisper="true" className="refpin-onboard-whisper">
+          <span>{t('canvas.onboardWhisper')}</span>
+          <button
+            type="button"
+            data-dismiss-whisper="true"
+            onClick={markLearned}
+            className="text-[color:var(--paper-ink-2)] underline hover:text-paper-ink"
+          >
+            {t('canvas.onboardDismiss')}
+          </button>
+        </div>
+      )}
+
+      {/* Bottom-Right Quiet Corner HUD */}
+      <div data-canvas-hud="true" className="refpin-canvas-corner-hud">
+        <button
+          type="button"
+          data-hud-scope="true"
+          aria-pressed={scope === 'cross'}
+          title={t('canvas.hudScopeHint')}
+          onClick={handleToggleScope}
+        >
+          {scope === 'cross' ? t('canvas.hudBackPaper') : t('canvas.hudCross')}
+        </button>
+        <span aria-hidden="true" className="text-[color:var(--paper-faint)]">
+          ·
+        </span>
+        <button
+          type="button"
+          data-hud-follow="true"
+          aria-pressed={followCamera}
+          title={t('canvas.followCameraHint')}
+          onClick={handleToggleFollowCamera}
+        >
+          {t('canvas.followCamera')}
+        </button>
+        <span aria-hidden="true" className="text-[color:var(--paper-faint)]">
+          ·
+        </span>
+        <button
+          type="button"
+          data-hud-zoom-out="true"
+          aria-label={t('canvas.zoomOut')}
+          onClick={() => handleZoomStep(1 / 1.12)}
+        >
+          −
+        </button>
+        <span
+          ref={zoomTxtRef}
+          data-hud-zoom-text="true"
+          className="min-w-[34px] text-center font-mono"
+        >
+          {Math.round(initScale * 100)}%
+        </span>
+        <button
+          type="button"
+          data-hud-zoom-in="true"
+          aria-label={t('canvas.zoomIn')}
+          onClick={() => handleZoomStep(1.12)}
+        >
+          ＋
+        </button>
+        <button
+          type="button"
+          data-hud-fit="true"
+          title={t('canvas.fitViewHint')}
+          onClick={() => fitView(null, true)}
+        >
+          {t('canvas.fitView')}
+        </button>
+      </div>
+
+      {/* Native Card Overflow Popover (positioned outside transformed world layer) */}
+      <div
+        ref={cardPopoverRef}
+        {...({ popover: 'auto' } as Record<string, string>)}
+        role="menu"
+        data-card-popover="true"
+        className="quiet-popover"
+        style={{
+          position: 'fixed',
+          inset: 'auto',
+          top: cardMenu?.top ?? 0,
+          left: cardMenu?.left ?? 0,
+          zIndex: 60,
+          ...(HAS_NATIVE_POPOVER
+            ? {}
+            : { display: cardMenu ? 'block' : 'none' }),
+        }}
+      >
+        {cardMenu && (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              data-card-menu-sticky="true"
+              onClick={() => handleStickCard(cardMenu.card)}
+              className="refpin-card-popover-row"
+            >
+              <span>{t('canvas.stickyAction')}</span>
+            </button>
+
+            {scope === 'paper' && cardMenu.card.cropRect && (
+              <div className="px-2.5 py-1.5">
+                <div className="mb-1 text-[10.5px] text-paper-muted">
+                  {t('canvas.cardCropExtend')}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-card-menu-crop-up="true"
+                    onClick={() => {
+                      const id = cardMenu.card.id;
+                      closeCardMenu();
+                      onExpandCrop(id, 'up');
+                    }}
+                    className="flex-1 rounded-md border border-[color:var(--hairline)] px-2 py-1 text-[11px] text-[color:var(--paper-ink-2)] transition hover:bg-[color:var(--hover-wash)] hover:text-paper-ink"
+                  >
+                    {t('crop.upArrow')}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-card-menu-crop-down="true"
+                    onClick={() => {
+                      const id = cardMenu.card.id;
+                      closeCardMenu();
+                      onExpandCrop(id, 'down');
+                    }}
+                    className="flex-1 rounded-md border border-[color:var(--hairline)] px-2 py-1 text-[11px] text-[color:var(--paper-ink-2)] transition hover:bg-[color:var(--hover-wash)] hover:text-paper-ink"
+                  >
+                    {t('crop.downArrow')}
+                  </button>
+                  {cardMenu.card.originalCropRect && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-card-menu-crop-reset="true"
+                      onClick={() => {
+                        const id = cardMenu.card.id;
+                        closeCardMenu();
+                        onResetCrop(id);
+                      }}
+                      className="rounded-md border border-[color:var(--amber-line)] bg-[color:var(--amber-soft)] px-2 py-1 text-[11px] text-paper-gold"
+                    >
+                      {t('crop.reset')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {scope === 'paper' && (
+              <button
+                type="button"
+                role="menuitem"
+                data-card-menu-cross="true"
+                onClick={() => {
+                  const targetCard = cardMenu.card;
+                  closeCardMenu();
+                  sendCardsToCrossBoard([targetCard]);
+                }}
+                className="refpin-card-popover-row"
+              >
+                <span>{t('canvas.sendToCross')}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="menuitem"
+              data-card-menu-collapse="true"
+              onClick={() => handleToggleCardCollapse(cardMenu.card)}
+              className="refpin-card-popover-row"
+            >
+              <span>
+                {cardMenu.card.collapsed ? t('common.expand') : t('common.collapse')}
+              </span>
+            </button>
+
+            <hr className="my-1 h-px border-0 bg-[color:var(--hairline-strong)]" />
+
+            <button
+              type="button"
+              role="menuitem"
+              data-card-menu-remove="true"
+              onClick={() => {
+                const id = cardMenu.card.id;
+                closeCardMenu();
+                removeCardsById([id]);
+              }}
+              className="refpin-card-popover-row !text-paper-gold"
+            >
+              <span>{t('canvas.cardRemove')}</span>
+            </button>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

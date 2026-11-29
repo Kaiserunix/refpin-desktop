@@ -1,0 +1,950 @@
+// @vitest-environment jsdom
+import { act, type ReactElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLocale } from '../../../i18n';
+import { useCrossCanvasStore } from '../../../state/crossCanvasStore';
+import { useLayoutStore } from '../../../state/layoutStore';
+import { useOverlayStore } from '../../../state/overlayStore';
+import { usePreferencesStore } from '../../../state/preferencesStore';
+import {
+  DEFAULT_CANVAS_CARD_WIDTH,
+  useTabsStore,
+} from '../../../state/tabsStore';
+import type { InlineCitation, PaperAsset, PinnedItem } from '../../../types/paper';
+import {
+  EDGE_SVG_OFFSET,
+  computeEdgeGeometry,
+  computePortPoint,
+} from '../CanvasEdgesLayer';
+import { InfinitePinCanvas } from '../InfinitePinCanvas';
+import { PinDock } from '../PinDock';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+interface MountedView {
+  container: HTMLDivElement;
+  rerender: (el: ReactElement) => void;
+  unmount: () => void;
+}
+
+const activeViews: MountedView[] = [];
+
+function renderIntoDom(element: ReactElement): MountedView {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  let root: Root | null = null;
+  act(() => {
+    root = createRoot(container);
+    root.render(element);
+  });
+  const view: MountedView = {
+    container,
+    rerender: (nextEl: ReactElement) => {
+      act(() => {
+        root?.render(nextEl);
+      });
+    },
+    unmount: () => {
+      act(() => {
+        root?.unmount();
+      });
+      container.remove();
+    },
+  };
+  activeViews.push(view);
+  return view;
+}
+
+function firePointer(
+  target: EventTarget,
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  init: { clientX?: number; clientY?: number; button?: number; shiftKey?: boolean } = {},
+) {
+  const EventCtor = typeof PointerEvent !== 'undefined' ? PointerEvent : MouseEvent;
+  const ev = new EventCtor(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+    button: init.button ?? 0,
+    shiftKey: init.shiftKey ?? false,
+  });
+  act(() => {
+    target.dispatchEvent(ev);
+  });
+}
+
+function mockViewportRect(
+  el: HTMLElement,
+  rect: { left: number; top: number; width: number; height: number },
+) {
+  vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+    x: rect.left,
+    y: rect.top,
+    left: rect.left,
+    top: rect.top,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    width: rect.width,
+    height: rect.height,
+    toJSON: () => ({}),
+  } as DOMRect);
+}
+
+function makePin(overrides: Partial<PinnedItem> & { id: string }): PinnedItem {
+  return {
+    kind: 'figure',
+    title: overrides.title ?? 'Figure 2',
+    subtitle: 'Scaled dot-product attention diagram',
+    pageNumber: 4,
+    imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    cropRect: { x: 0.1, y: 0.2, width: 0.6, height: 0.3 },
+    originalCropRect: { x: 0.1, y: 0.2, width: 0.6, height: 0.3 },
+    canvasX: 100,
+    canvasY: 120,
+    canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+    canvasZ: 10,
+    createdAt: 1000,
+    ...overrides,
+  };
+}
+
+function createTabWithPins(pins: PinnedItem[]): string {
+  const tabId = useTabsStore.getState().createTab({
+    fileName: 'Attention_Is_All_You_Need.pdf',
+    persist: false,
+  });
+  useTabsStore.setState((state) => ({
+    tabs: state.tabs.map((tab) =>
+      tab.id === tabId
+        ? {
+            ...tab,
+            paperHash: 'hash-attention',
+            numPages: 15,
+            currentPage: 4,
+            pinnedItems: pins,
+            canvasViewport: { x: 40, y: 60, scale: 1 },
+            canvasEdges: [],
+            canvasGroups: [],
+          }
+        : tab,
+    ),
+  }));
+  return tabId;
+}
+
+/** Reactive wrapper that feeds live tab.pinnedItems into InfinitePinCanvas, matching PaperWorkspace. */
+function ConnectedCanvas({
+  tabId,
+  currentPage = 4,
+  citations = [],
+  assetsMap = {},
+  onPinAsset,
+  onUnpin,
+  onToggleCollapse,
+  onJump = vi.fn(),
+  onJumpCrossPaper,
+  onExpandCrop = vi.fn(),
+  onResetCrop = vi.fn(),
+  onRename,
+}: {
+  tabId: string;
+  currentPage?: number;
+  citations?: InlineCitation[];
+  assetsMap?: Record<string, PaperAsset>;
+  onPinAsset?: (asset: PaperAsset) => void;
+  onUnpin?: (id: string) => void;
+  onToggleCollapse?: (id: string) => void;
+  onJump?: (page: number, rect?: { x: number; y: number; width: number; height: number }) => void;
+  onJumpCrossPaper?: (
+    paperHash: string,
+    page: number,
+    rect?: { x: number; y: number; width: number; height: number },
+  ) => void;
+  onExpandCrop?: (id: string, dir: 'up' | 'down') => void;
+  onResetCrop?: (id: string) => void;
+  onRename?: (id: string, title: string) => void;
+}) {
+  const items = useTabsStore(
+    (s) => s.tabs.find((tab) => tab.id === tabId)?.pinnedItems ?? [],
+  );
+  return (
+    <InfinitePinCanvas
+      tabId={tabId}
+      paperHash="hash-attention"
+      paperTitle="Attention Is All You Need"
+      currentPage={currentPage}
+      citations={citations}
+      assetsMap={assetsMap}
+      items={items}
+      onPinAsset={
+        onPinAsset ?? ((asset) => { useTabsStore.getState().pinAsset(tabId, asset); })
+      }
+      onUnpin={onUnpin ?? ((id) => useTabsStore.getState().unpinItem(tabId, id))}
+      onToggleCollapse={
+        onToggleCollapse ?? ((id) => useTabsStore.getState().togglePinCollapse(tabId, id))
+      }
+      onJump={onJump}
+      onJumpCrossPaper={onJumpCrossPaper}
+      onExpandCrop={onExpandCrop}
+      onResetCrop={onResetCrop}
+      onRename={onRename}
+    />
+  );
+}
+
+beforeEach(() => {
+  setLocale('zh-CN');
+  useTabsStore.setState({ tabs: [], activeTabId: null, canvasUndoStacks: {} });
+  useCrossCanvasStore.setState({
+    cards: [],
+    edges: [],
+    groups: [],
+    viewport: { x: 80, y: 68, scale: 1 },
+    undoStack: [],
+  });
+  useLayoutStore.setState({
+    dockCollapsed: false,
+    workspaceStage: 'split',
+    canvasScope: 'paper',
+    termSheetOpen: false,
+    followCamera: false,
+    returnToCompare: false,
+    canvasHintsLearned: false,
+    rightSidebarTab: 'pins',
+  });
+  usePreferencesStore.setState({
+    keepFigureColor: true,
+    autoSyncEnabled: true,
+  });
+  useOverlayStore.setState({
+    toast: null,
+    explainRequest: null,
+    lightboxItem: null,
+  });
+});
+
+afterEach(() => {
+  while (activeViews.length > 0) {
+    activeViews.pop()?.unmount();
+  }
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('CanvasEdgesLayer geometry', () => {
+  it('computes tangent-accurate cubic Bézier paths honoring exact port normals (nx, ny)', () => {
+    const a = computePortPoint({ x: 100, y: 100, width: 200, height: 120 }, 'r');
+    const z = computePortPoint({ x: 460, y: 100, width: 200, height: 120 }, 'l');
+    expect(a).toEqual({ x: 300, y: 160, nx: 1, ny: 0 });
+    expect(z).toEqual({ x: 460, y: 160, nx: -1, ny: 0 });
+
+    const geom = computeEdgeGeometry(a, z);
+    const dist = Math.max(44, 160 * 0.4); // 64
+    const ox = EDGE_SVG_OFFSET;
+    expect(geom.d).toBe(
+      `M ${300 + ox} ${160 + ox} C ${300 + dist + ox} ${160 + ox}, ${460 - dist + ox} ${160 + ox}, ${460 + ox} ${160 + ox}`,
+    );
+    expect(geom.midX).toBeCloseTo(380, 4);
+    expect(geom.midY).toBeCloseTo(160, 4);
+
+    // Top-to-bottom vertical tangents
+    const topPt = computePortPoint({ x: 100, y: 300, width: 200, height: 100 }, 't');
+    const botPt = computePortPoint({ x: 100, y: 50, width: 200, height: 100 }, 'b');
+    expect(topPt).toEqual({ x: 200, y: 300, nx: 0, ny: -1 });
+    expect(botPt).toEqual({ x: 200, y: 150, nx: 0, ny: 1 });
+  });
+});
+
+describe('InfinitePinCanvas core pan, zoom, grid & ResizeObserver', () => {
+  it('pans directly via DOM during pointermove and commits viewport to tabsStore once on pointerup', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-2' })]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    const world = container.querySelector<HTMLDivElement>('[data-canvas-world="true"]')!;
+    const grid = container.querySelector<HTMLDivElement>('[data-canvas-grid="true"]')!;
+
+    firePointer(viewport, 'pointerdown', { clientX: 200, clientY: 200 });
+    firePointer(window, 'pointermove', { clientX: 265, clientY: 240 });
+
+    // Direct DOM mutation happened immediately, store NOT yet updated!
+    expect(world.style.transform).toBe('translate3d(105px, 100px, 0) scale(1)');
+    expect(grid.style.backgroundPosition).toBe('105px 100px');
+    expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual({ x: 40, y: 60, scale: 1 });
+
+    firePointer(window, 'pointerup', { clientX: 265, clientY: 240 });
+    expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual({ x: 105, y: 100, scale: 1 });
+  });
+
+  it('supports Space + Drag over a card to pan viewport without moving the card', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-2', canvasX: 100, canvasY: 120 })]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const card = container.querySelector<HTMLElement>('[data-card-id="fig-2"]')!;
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
+    });
+    firePointer(card, 'pointerdown', { clientX: 150, clientY: 150 });
+    firePointer(window, 'pointermove', { clientX: 210, clientY: 190 });
+    firePointer(window, 'pointerup', { clientX: 210, clientY: 190 });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', bubbles: true }));
+    });
+
+    const tab = useTabsStore.getState().tabs[0];
+    expect(tab.canvasViewport).toEqual({ x: 100, y: 100, scale: 1 });
+    expect(tab.pinnedItems[0].canvasX).toBe(100);
+    expect(tab.pinnedItems[0].canvasY).toBe(120);
+  });
+
+  it('applies pointer-centered wheel zoom (0.42–1.9), --inv-scale compensation, and double-step dot grid below 0.58', () => {
+    vi.useFakeTimers();
+    const tabId = createTabWithPins([makePin({ id: 'fig-2' })]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    const world = container.querySelector<HTMLDivElement>('[data-canvas-world="true"]')!;
+    const grid = container.querySelector<HTMLDivElement>('[data-canvas-grid="true"]')!;
+    const zoomTxt = container.querySelector<HTMLSpanElement>('[data-hud-zoom-text="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 0, width: 800, height: 600 });
+
+    // Zoom out repeatedly past 0.58 down to the 0.42 floor
+    for (let i = 0; i < 16; i++) {
+      act(() => {
+        viewport.dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 100, clientX: 400, clientY: 300, cancelable: true }),
+        );
+      });
+    }
+
+    // Floor clamped to 0.42, --inv-scale clamped to 1.850, double-step grid uses 52 * 0.42 = 21.84px
+    expect(zoomTxt.textContent).toBe('42%');
+    expect(world.style.getPropertyValue('--inv-scale')).toBe('1.850');
+    expect(grid.style.backgroundSize).toBe(`${52 * 0.42}px ${52 * 0.42}px`);
+
+    // Store commit is debounced (not spammed per wheel frame)
+    expect(useTabsStore.getState().tabs[0].canvasViewport?.scale).toBe(1);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(useTabsStore.getState().tabs[0].canvasViewport?.scale).toBe(0.42);
+  });
+
+  it('adjusts fitView top padding dynamically based on GhostFollowCard visibility and reacts to ResizeObserver', () => {
+    let observedCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observedCallback = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    const figAsset: PaperAsset = {
+      key: 'fig-3',
+      kind: 'figure',
+      label: 'Figure 3',
+      caption: 'Cross-page referenced chart',
+      pageNumber: 6,
+      cropRect: { x: 0.1, y: 0.1, width: 0.5, height: 0.3 },
+    };
+    const citations: InlineCitation[] = [
+      {
+        id: 'cit-1',
+        kind: 'figure',
+        rawText: 'Fig. 3',
+        targetKeys: ['fig-3'],
+        pageNumber: 4,
+        rect: { x: 0.2, y: 0.3, width: 0.1, height: 0.02 },
+        lineY: 0.3,
+      },
+    ];
+
+    const tabId = createTabWithPins([makePin({ id: 'fig-2', canvasX: 0, canvasY: 0 })]);
+    const { container } = renderIntoDom(
+      <ConnectedCanvas
+        tabId={tabId}
+        currentPage={4}
+        citations={citations}
+        assetsMap={{ 'fig-3': figAsset }}
+      />,
+    );
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 0, width: 800, height: 600 });
+
+    // With GhostFollowCard visible, click Fit -> padTop = 132 shifts vertical center lower
+    const fitBtn = container.querySelector<HTMLButtonElement>('[data-hud-fit="true"]')!;
+    act(() => fitBtn.click());
+    const yWithGhost = useTabsStore.getState().tabs[0].canvasViewport!.y;
+
+    // Dismiss GhostFollowCard and click Fit again -> padTop = 48 shifts vertical center higher
+    const dismissBtn = container.querySelector<HTMLButtonElement>('[data-ghost-dismiss="true"]')!;
+    act(() => dismissBtn.click());
+    act(() => fitBtn.click());
+    const yWithoutGhost = useTabsStore.getState().tabs[0].canvasViewport!.y;
+
+    expect(yWithGhost).toBeGreaterThan(yWithoutGhost);
+
+    // ResizeObserver callback executes cleanly without errors
+    expect(observedCallback).not.toBeNull();
+    act(() => {
+      observedCallback!([], {} as ResizeObserver);
+    });
+  });
+});
+
+describe('InfinitePinCanvas notes, card drag, width resize, rename, and popover actions', () => {
+  it('double-clicks blank canvas to create a free-form note and auto-reclaims if blurred empty', () => {
+    const tabId = createTabWithPins([]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} currentPage={4} />);
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 0, width: 800, height: 600 });
+
+    act(() => {
+      viewport.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 300, clientY: 260 }));
+    });
+
+    expect(useTabsStore.getState().tabs[0].pinnedItems).toHaveLength(1);
+    const created = useTabsStore.getState().tabs[0].pinnedItems[0];
+    expect(created.kind).toBe('note');
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(`[data-note-textarea="${created.id}"]`)!;
+    expect(textarea).not.toBeNull();
+    expect(textarea.placeholder).toBeTruthy();
+
+    // Blur while still empty -> silently auto-reclaimed!
+    act(() => {
+      textarea.focus();
+      textarea.blur();
+    });
+    expect(useTabsStore.getState().tabs[0].pinnedItems).toHaveLength(0);
+  });
+
+  it('drags card via direct DOM style mutation, yields ghost card, resizes width (200-460), and renames inline', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-2', canvasX: 100, canvasY: 120, canvasWidth: 256 })]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const pane = container.querySelector<HTMLElement>('[data-infinite-canvas="true"]')!;
+    const card = container.querySelector<HTMLElement>('[data-card-id="fig-2"]')!;
+
+    // Drag card
+    firePointer(card, 'pointerdown', { clientX: 150, clientY: 150 });
+    firePointer(window, 'pointermove', { clientX: 230, clientY: 200 });
+    expect(pane.dataset.draggingCard).toBe('true');
+    expect(card.style.left).toBe('180px');
+    expect(card.style.top).toBe('170px');
+    // Store not mutated until pointerup
+    expect(useTabsStore.getState().tabs[0].pinnedItems[0].canvasX).toBe(100);
+
+    firePointer(window, 'pointerup', { clientX: 230, clientY: 200 });
+    expect(pane.dataset.draggingCard).toBeUndefined();
+    expect(useTabsStore.getState().tabs[0].pinnedItems[0].canvasX).toBe(180);
+    expect(useTabsStore.getState().tabs[0].pinnedItems[0].canvasY).toBe(170);
+
+    // Card is now selected -> resize handle is rendered
+    const rightHandle = container.querySelector<HTMLDivElement>('[data-resize-handle="right"]')!;
+    expect(rightHandle).not.toBeNull();
+    firePointer(rightHandle, 'pointerdown', { clientX: 400, clientY: 200 });
+    firePointer(window, 'pointermove', { clientX: 720, clientY: 200 });
+    expect(card.style.width).toBe('460px'); // Clamped at 460
+    firePointer(window, 'pointerup', { clientX: 720, clientY: 200 });
+    expect(useTabsStore.getState().tabs[0].pinnedItems[0].canvasWidth).toBe(460);
+
+    // Double-click resize handle resets width to default 256
+    act(() => {
+      rightHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].pinnedItems[0].canvasWidth).toBe(DEFAULT_CANVAS_CARD_WIDTH);
+
+    // Double-click title -> inline borderless rename
+    const titleEl = container.querySelector<HTMLElement>('[data-card-title="fig-2"]')!;
+    act(() => {
+      titleEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    const renameInput = container.querySelector<HTMLInputElement>('[data-card-rename-input="fig-2"]')!;
+    expect(renameInput).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(renameInput, 'Renamed Attention Diagram');
+      renameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].pinnedItems[0].title).toBe('Renamed Attention Diagram');
+  });
+
+  it('wires card hover pill (jump, lightbox, BibTeX, AI) and native overflow popover menu actions', async () => {
+    const onJump = vi.fn();
+    const onExpandCrop = vi.fn();
+    const onResetCrop = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const figCard = makePin({ id: 'fig-2', pageNumber: 4 });
+    const refCard = makePin({
+      id: 'ref-1',
+      kind: 'reference',
+      title: 'Vaswani et al.',
+      imageUrl: undefined,
+      cropRect: undefined,
+      originalCropRect: undefined,
+      pageNumber: 11,
+      canvasX: 420,
+      canvasY: 120,
+      reference: {
+        key: 'ref-1',
+        index: 1,
+        rawText: 'Vaswani, A. et al. Attention Is All You Need. NeurIPS 2017.',
+        title: 'Attention Is All You Need',
+        authors: 'Vaswani et al.',
+        year: '2017',
+        pageNumber: 11,
+      },
+    });
+    const tabId = createTabWithPins([figCard, refCard]);
+    const { container } = renderIntoDom(
+      <ConnectedCanvas
+        tabId={tabId}
+        onJump={onJump}
+        onExpandCrop={onExpandCrop}
+        onResetCrop={onResetCrop}
+      />,
+    );
+
+    // Jump button
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-jump="fig-2"]')!.click();
+    });
+    expect(onJump).toHaveBeenCalledWith(4, figCard.cropRect);
+
+    // Lightbox button
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-lightbox="fig-2"]')!.click();
+    });
+    expect(useOverlayStore.getState().lightboxItem?.title).toBe('Figure 2');
+
+    // AI button
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-ai="fig-2"]')!.click();
+    });
+    expect(useOverlayStore.getState().explainRequest?.assetKey).toBe('fig-2');
+
+    // Reference BibTeX button
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-card-bibtex="ref-1"]')!.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0]).toContain('Attention Is All You Need');
+
+    // Open overflow popover menu -> crop up, reset, send to cross, stick to corner
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-more="fig-2"]')!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-menu-crop-up="true"]')!.click();
+    });
+    expect(onExpandCrop).toHaveBeenCalledWith('fig-2', 'up');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-more="fig-2"]')!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-menu-crop-reset="true"]')!.click();
+    });
+    expect(onResetCrop).toHaveBeenCalledWith('fig-2');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-more="fig-2"]')!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-menu-cross="true"]')!.click();
+    });
+    expect(useCrossCanvasStore.getState().cards).toHaveLength(1);
+
+    // Stick to viewport corner -> appears in StickyCornerDock with visual preview + Jump + Unstick
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-more="fig-2"]')!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-card-menu-sticky="true"]')!.click();
+    });
+    expect(container.querySelector('[data-sticky-card-id="fig-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-sticky-card-id="fig-2"] img')).not.toBeNull();
+    expect(container.querySelector('[data-card-id="fig-2"]')).toBeNull();
+
+    // Unstick returns it to the world layer
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-sticky-unstick="fig-2"]')!.click();
+    });
+    expect(container.querySelector('[data-sticky-card-id="fig-2"]')).toBeNull();
+    expect(container.querySelector('[data-card-id="fig-2"]')).not.toBeNull();
+  });
+});
+
+describe('InfinitePinCanvas edges, groups, marquee selection & Ctrl+Z undo', () => {
+  it('draws Bézier edges from ports, edits edge labels inline without window.prompt, and deletes on empty', () => {
+    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValue('should-never-call');
+    const tabId = createTabWithPins([
+      makePin({ id: 'c1', title: 'Card 1', canvasX: 60, canvasY: 80 }),
+      makePin({ id: 'c2', title: 'Card 2', canvasX: 420, canvasY: 80 }),
+    ]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const fromPort = container.querySelector<HTMLSpanElement>('[data-port-card="c1"][data-port="r"]')!;
+    const targetCard = container.querySelector<HTMLElement>('[data-card-id="c2"]')!;
+
+    // Mock document.elementFromPoint to hit targetCard on drop
+    document.elementFromPoint = vi.fn().mockReturnValue(targetCard);
+
+    firePointer(fromPort, 'pointerdown', { clientX: 316, clientY: 150 });
+    firePointer(window, 'pointermove', { clientX: 430, clientY: 150 });
+    const draftPath = container.querySelector<SVGPathElement>('[data-edge-draft="true"]')!;
+    expect(draftPath.getAttribute('d')).toContain('M ');
+
+    firePointer(window, 'pointerup', { clientX: 430, clientY: 150 });
+    expect(useTabsStore.getState().tabs[0].canvasEdges).toHaveLength(1);
+    const edgeId = useTabsStore.getState().tabs[0].canvasEdges![0].id;
+
+    // Click edge caption -> inline <input> (ZERO window.prompt!)
+    const captionBtn = container.querySelector<HTMLButtonElement>(`[data-edge-caption="${edgeId}"]`)!;
+    act(() => captionBtn.click());
+    expect(promptSpy).not.toHaveBeenCalled();
+
+    const edgeInput = container.querySelector<HTMLInputElement>(`[data-edge-input="${edgeId}"]`)!;
+    expect(edgeInput).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(edgeInput, '数学展开');
+      edgeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      edgeInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasEdges![0].label).toBe('数学展开');
+
+    // Empty label deletes the edge
+    const updatedCaption = container.querySelector<HTMLButtonElement>(`[data-edge-caption="${edgeId}"]`)!;
+    act(() => updatedCaption.click());
+    const edgeInput2 = container.querySelector<HTMLInputElement>(`[data-edge-input="${edgeId}"]`)!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(edgeInput2, '   ');
+      edgeInput2.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      edgeInput2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasEdges).toHaveLength(0);
+
+    // Ctrl+Z restores deleted edge
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasEdges).toHaveLength(1);
+
+    // Pressing Escape mid-port-drag cancels linking cleanly without creating a second edge
+    firePointer(fromPort, 'pointerdown', { clientX: 316, clientY: 150 });
+    firePointer(window, 'pointermove', { clientX: 430, clientY: 150 });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    firePointer(window, 'pointerup', { clientX: 430, clientY: 150 });
+    expect(useTabsStore.getState().tabs[0].canvasEdges).toHaveLength(1);
+
+    // Clicking the edge path selects it, and Delete key removes it
+    const restoredEdgeId = useTabsStore.getState().tabs[0].canvasEdges![0].id;
+    const hitStroke = container.querySelector<SVGPathElement>(
+      `[data-edge-path="${restoredEdgeId}"]`,
+    )!.previousElementSibling as SVGPathElement;
+    act(() => {
+      hitStroke.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasEdges).toHaveLength(0);
+  });
+
+  it('ignores Ctrl+Z and Delete when focus is inside a note textarea, and follows page when followCamera is enabled', () => {
+    const noteCard = makePin({
+      id: 'note-1',
+      kind: 'note',
+      title: 'Note',
+      imageUrl: undefined,
+      noteText: 'Key derivation',
+      pageNumber: 4,
+      canvasX: 60,
+      canvasY: 60,
+    });
+    const page8Card = makePin({
+      id: 'fig-8',
+      title: 'Figure 8',
+      pageNumber: 8,
+      canvasX: 900,
+      canvasY: 500,
+    });
+    const tabId = createTabWithPins([noteCard, page8Card]);
+    const view = renderIntoDom(<ConnectedCanvas tabId={tabId} currentPage={4} />);
+    const { container } = view;
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 0, width: 800, height: 600 });
+
+    // Select note card and focus its textarea -> Delete inside textarea must NOT delete the card
+    const cardEl = container.querySelector<HTMLElement>('[data-card-id="note-1"]')!;
+    firePointer(cardEl, 'pointerdown', { clientX: 80, clientY: 80 });
+    firePointer(window, 'pointerup', { clientX: 80, clientY: 80 });
+    const ta = container.querySelector<HTMLTextAreaElement>('[data-note-textarea="note-1"]')!;
+    act(() => {
+      ta.focus();
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].pinnedItems).toHaveLength(2);
+
+    // Enable followCamera via HUD button, then flip to page 8 -> camera pans to page 8 card
+    const followBtn = container.querySelector<HTMLButtonElement>('[data-hud-follow="true"]')!;
+    act(() => followBtn.click());
+    expect(useLayoutStore.getState().followCamera).toBe(true);
+    const vpBefore = { ...useTabsStore.getState().tabs[0].canvasViewport! };
+    view.rerender(<ConnectedCanvas tabId={tabId} currentPage={8} />);
+    const vpAfter = useTabsStore.getState().tabs[0].canvasViewport!;
+    expect(vpAfter.x).not.toBe(vpBefore.x);
+    expect(vpAfter.y).not.toBe(vpBefore.y);
+  });
+
+  it('Shift+Drag marquee selects >= 2 cards, groups them, drags center-point members directly, renames & ungroups', () => {
+    const tabId = createTabWithPins([
+      makePin({ id: 'c1', title: 'Inside 1', canvasX: 50, canvasY: 60 }),
+      makePin({ id: 'c2', title: 'Inside 2', canvasX: 350, canvasY: 60 }),
+      makePin({ id: 'c3', title: 'Outside', canvasX: 900, canvasY: 700 }),
+    ]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 0, width: 1200, height: 900 });
+
+    // Viewport offset is (40, 60, scale=1), so world (0..650, 0..260) is client (40..690, 60..320)
+    firePointer(viewport, 'pointerdown', { clientX: 60, clientY: 90, shiftKey: true });
+    firePointer(window, 'pointermove', { clientX: 680, clientY: 310, shiftKey: true });
+    firePointer(window, 'pointerup', { clientX: 680, clientY: 310, shiftKey: true });
+
+    // Floating multi-select micro-bar appears with group/cross/delete actions
+    const groupBtn = container.querySelector<HTMLButtonElement>('[data-marquee-group="true"]')!;
+    expect(groupBtn).not.toBeNull();
+    act(() => groupBtn.click());
+
+    const groups = useTabsStore.getState().tabs[0].canvasGroups!;
+    expect(groups).toHaveLength(1);
+    const groupId = groups[0].id;
+    const origGroupX = groups[0].x;
+
+    // Drag group header -> moves c1 & c2 (center inside group) directly in DOM, leaving c3 untouched!
+    const groupTitle = container.querySelector<HTMLElement>(`[data-group-title="${groupId}"]`)!;
+    const card1El = container.querySelector<HTMLElement>('[data-card-id="c1"]')!;
+    firePointer(groupTitle, 'pointerdown', { clientX: 100, clientY: 100 });
+    firePointer(window, 'pointermove', { clientX: 150, clientY: 130 });
+    expect(card1El.style.left).toBe('100px');
+    expect(card1El.style.top).toBe('90px');
+    // Store not mutated mid-drag
+    expect(useTabsStore.getState().tabs[0].canvasGroups![0].x).toBe(origGroupX);
+
+    firePointer(window, 'pointerup', { clientX: 150, clientY: 130 });
+    const tabAfterDrag = useTabsStore.getState().tabs[0];
+    expect(tabAfterDrag.canvasGroups![0].x).toBe(origGroupX + 50);
+    expect(tabAfterDrag.pinnedItems.find((p) => p.id === 'c1')!.canvasX).toBe(100);
+    expect(tabAfterDrag.pinnedItems.find((p) => p.id === 'c2')!.canvasX).toBe(400);
+    expect(tabAfterDrag.pinnedItems.find((p) => p.id === 'c3')!.canvasX).toBe(900);
+
+    // Double-click group title -> inline rename
+    act(() => {
+      groupTitle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    const groupInput = container.querySelector<HTMLInputElement>(`[data-group-rename-input="${groupId}"]`)!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(groupInput, '核心注意力机制');
+      groupInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      groupInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(useTabsStore.getState().tabs[0].canvasGroups![0].title).toBe('核心注意力机制');
+
+    // Ungroup keeps all cards intact
+    const ungroupBtn = container.querySelector<HTMLButtonElement>(`[data-group-ungroup="${groupId}"]`)!;
+    act(() => ungroupBtn.click());
+    expect(useTabsStore.getState().tabs[0].canvasGroups).toHaveLength(0);
+    expect(useTabsStore.getState().tabs[0].pinnedItems).toHaveLength(3);
+  });
+});
+
+describe('GhostFollowCard, Cross-Paper Compare Board & PinDock integration', () => {
+  it('pages multi-asset ghost cards and only pins when dragged inside .canvas-viewport', () => {
+    const assetA: PaperAsset = {
+      key: 'fig-1',
+      kind: 'figure',
+      label: 'Figure 1',
+      caption: 'Transformer architecture',
+      pageNumber: 3,
+      cropRect: { x: 0.1, y: 0.1, width: 0.5, height: 0.3 },
+    };
+    const assetB: PaperAsset = {
+      key: 'tab-1',
+      kind: 'table',
+      label: 'Table 1',
+      caption: 'Complexity comparison',
+      pageNumber: 6,
+      cropRect: { x: 0.1, y: 0.2, width: 0.5, height: 0.2 },
+    };
+    const citations: InlineCitation[] = [
+      {
+        id: 'cit-a',
+        kind: 'figure',
+        rawText: 'Fig. 1',
+        targetKeys: ['fig-1'],
+        pageNumber: 4,
+        rect: { x: 0.1, y: 0.1, width: 0.1, height: 0.02 },
+        lineY: 0.1,
+      },
+      {
+        id: 'cit-b',
+        kind: 'table',
+        rawText: 'Table 1',
+        targetKeys: ['tab-1'],
+        pageNumber: 4,
+        rect: { x: 0.2, y: 0.2, width: 0.1, height: 0.02 },
+        lineY: 0.2,
+      },
+    ];
+
+    const onPinAsset = vi.fn((asset: PaperAsset) => {
+      useTabsStore.getState().pinAsset(tabId, asset);
+    });
+    const tabId = createTabWithPins([]);
+    const { container } = renderIntoDom(
+      <ConnectedCanvas
+        tabId={tabId}
+        currentPage={4}
+        citations={citations}
+        assetsMap={{ 'fig-1': assetA, 'tab-1': assetB }}
+        onPinAsset={onPinAsset}
+      />,
+    );
+
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 400, top: 40, width: 600, height: 600 });
+
+    // Multi-asset pager shows 1/2 -> click next -> 2/2 (Table 1)
+    expect(container.querySelector('[data-ghost-count="true"]')?.textContent).toBe('1/2');
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-ghost-next="true"]')!.click();
+    });
+    expect(container.querySelector('[data-ghost-count="true"]')?.textContent).toBe('2/2');
+
+    // Drag ghost back over paper (clientX = 120 < viewport.left 400) -> cancels cleanly!
+    const ghostEl = container.querySelector<HTMLDivElement>('[data-ghost-follow="true"]')!;
+    firePointer(ghostEl, 'pointerdown', { clientX: 460, clientY: 100 });
+    firePointer(window, 'pointermove', { clientX: 120, clientY: 180 });
+    expect(document.querySelector('[data-ghost-drag-preview="true"]')).not.toBeNull();
+    firePointer(window, 'pointerup', { clientX: 120, clientY: 180 });
+    expect(document.querySelector('[data-ghost-drag-preview="true"]')).toBeNull();
+    expect(onPinAsset).not.toHaveBeenCalled();
+
+    // Drag ghost inside .canvas-viewport (clientX = 680, clientY = 300) -> pins at dropped coordinates!
+    firePointer(ghostEl, 'pointerdown', { clientX: 460, clientY: 100 });
+    firePointer(window, 'pointermove', { clientX: 680, clientY: 300 });
+    firePointer(window, 'pointerup', { clientX: 680, clientY: 300 });
+    expect(onPinAsset).toHaveBeenCalledWith(assetB);
+    expect(useTabsStore.getState().tabs[0].pinnedItems).toHaveLength(1);
+    expect(useTabsStore.getState().tabs[0].pinnedItems[0].id).toBe('tab-1');
+  });
+
+  it('switches to Cross-Paper Compare Board, jumps back via onJumpCrossPaper, and shows return-to-compare pill', () => {
+    const onJumpCrossPaper = vi.fn();
+    const tabId = createTabWithPins([makePin({ id: 'fig-2' })]);
+
+    const crossId = useCrossCanvasStore.getState().sendCardToCross({
+      card: makePin({ id: 'res-fig3', title: 'Fig. 3 Residual Block', pageNumber: 4 }),
+      sourcePaperHash: 'hash-resnet',
+      sourceTabId: 'tab-resnet',
+      sourceFileName: 'ResNet.pdf',
+      accent: 'teal',
+    });
+
+    const { container } = renderIntoDom(
+      <ConnectedCanvas tabId={tabId} onJumpCrossPaper={onJumpCrossPaper} />,
+    );
+
+    // Switch scope via bottom-right corner HUD button
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-hud-scope="true"]')!.click();
+    });
+    expect(useLayoutStore.getState().canvasScope).toBe('cross');
+    expect(container.querySelector(`[data-card-id="${crossId}"]`)).not.toBeNull();
+
+    // Jump from cross-paper card -> calls onJumpCrossPaper + returns to paper scope with return pill
+    act(() => {
+      container.querySelector<HTMLButtonElement>(`[data-card-jump="${crossId}"]`)!.click();
+    });
+    expect(onJumpCrossPaper).toHaveBeenCalledWith(
+      'hash-resnet',
+      4,
+      { x: 0.1, y: 0.2, width: 0.6, height: 0.3 },
+    );
+    expect(useLayoutStore.getState().canvasScope).toBe('paper');
+    expect(useLayoutStore.getState().returnToCompare).toBe(true);
+
+    const returnBtn = container.querySelector<HTMLButtonElement>('[data-return-compare="true"]')!;
+    expect(returnBtn).not.toBeNull();
+    act(() => returnBtn.click());
+    expect(useLayoutStore.getState().canvasScope).toBe('cross');
+    expect(useLayoutStore.getState().workspaceStage).toBe('full');
+    expect(useLayoutStore.getState().returnToCompare).toBe(false);
+  });
+
+  it('dismisses onboarding whisper permanently and hosts InfinitePinCanvas directly through PinDock', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-2' })]);
+    useLayoutStore.setState({ dockCollapsed: false, workspaceStage: 'split', rightSidebarTab: 'pins' });
+
+    const { container } = renderIntoDom(
+      <PinDock
+        tabId={tabId}
+        currentPage={4}
+        citations={[]}
+        assetsMap={{}}
+        items={useTabsStore.getState().tabs[0].pinnedItems}
+        onPinAsset={vi.fn()}
+        onUnpin={vi.fn()}
+        onToggleCollapse={vi.fn()}
+        onMove={vi.fn()}
+        onJump={vi.fn()}
+        onExpandCrop={vi.fn()}
+        onResetCrop={vi.fn()}
+        onClear={vi.fn()}
+      />,
+    );
+
+    // PinDock renders InfinitePinCanvas directly without legacy sidebar tablist
+    expect(container.querySelector('[data-infinite-canvas="true"]')).not.toBeNull();
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    expect(container.querySelector('[data-onboard-whisper="true"]')).not.toBeNull();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-dismiss-whisper="true"]')!.click();
+    });
+    expect(useLayoutStore.getState().canvasHintsLearned).toBe(true);
+    expect(container.querySelector('[data-onboard-whisper="true"]')).toBeNull();
+  });
+});
