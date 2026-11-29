@@ -71,11 +71,23 @@
   filter: var(--pdf-filter);
 }
 
+.pdf-figure-matte-canvas {
+  filter: none;
+}
+
+:root[data-theme='sepia'] .pdf-figure-matte-canvas {
+  filter: brightness(0.98) sepia(0.04);
+}
+
+:root[data-theme='dark'] .pdf-figure-matte-canvas {
+  filter: brightness(0.92) contrast(0.97);
+}
+
 .pdf-page-surface {
   background-color: var(--pdf-page-surface);
 }
 
-/* Museum-grade immersive translation overlay typography */
+/* Publication-grade immersive translation overlay typography */
 .overlay-block {
   background-color: var(--pdf-page-surface);
   color: rgb(var(--paper-ink-rgb));
@@ -89,6 +101,25 @@
     box-shadow 160ms ease,
     background-color 140ms ease,
     border-color 140ms ease;
+}
+
+.overlay-block[data-overlay-kind='body'],
+.overlay-block[data-overlay-kind='caption'],
+.overlay-block[data-overlay-kind='footnote'] {
+  text-align: justify;
+  text-justify: inter-ideograph;
+  line-break: strict;
+}
+
+.overlay-block[data-overlay-kind='heading'] {
+  text-align: left;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-break: auto;
+}
+
+.overlay-block[data-overlay-kind='heading'] .overlay-term-underline {
+  border-bottom-color: rgb(var(--paper-gold-rgb) / 40%);
 }
 
 .overlay-block-elevated {
@@ -157,7 +188,7 @@
 .overlay-ruby-term {
   ruby-position: over;
   ruby-align: center;
-  margin-inline: 0.05em;
+  margin-inline: 0.02em;
   border-bottom: 1px dotted rgb(var(--paper-muted-rgb) / 36%);
 }
 
@@ -168,10 +199,10 @@
 
 .overlay-ruby-btn {
   display: inline;
-  margin-inline: 0.05em;
-  padding: 0 0.05em;
+  margin-inline: 0.02em;
+  padding: 0 0.03em;
   border: 0;
-  border-bottom: 1px dotted rgb(var(--paper-gold-rgb) / 78%);
+  border-bottom: 1px dotted rgb(var(--paper-gold-rgb) / 56%);
   border-radius: 2px;
   background-color: transparent;
   color: inherit;
@@ -187,7 +218,33 @@
 
 .overlay-ruby-btn:hover,
 .overlay-ruby-btn:focus-visible {
-  background-color: rgb(var(--paper-goldbg-rgb) / 78%);
+  background-color: rgb(var(--paper-goldbg-rgb) / 80%);
+  border-bottom-color: rgb(var(--paper-gold-rgb));
+  color: rgb(var(--paper-goldtext-rgb));
+}
+
+.overlay-term-underline {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted rgb(var(--paper-gold-rgb) / 62%);
+  border-radius: 2px;
+  background-color: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.overlay-term-underline:hover,
+.overlay-term-underline:focus-visible {
+  background-color: rgb(var(--paper-goldbg-rgb) / 82%);
   border-bottom-color: rgb(var(--paper-gold-rgb));
   color: rgb(var(--paper-goldtext-rgb));
 }
@@ -200,23 +257,23 @@
 
 .overlay-ruby-rt {
   font-family: Inter, 'Segoe UI Variable', system-ui, sans-serif;
-  font-size: max(6.5px, 0.48em);
+  font-size: max(6.5px, 0.46em);
   font-weight: 500;
   font-style: normal;
-  line-height: 1.02;
-  letter-spacing: 0.01em;
+  line-height: 1;
+  letter-spacing: 0.005em;
   white-space: nowrap;
-  color: rgb(var(--paper-muted-rgb));
+  color: rgb(var(--paper-muted-rgb) / 90%);
   user-select: none;
   -webkit-user-select: none;
 }
 
 :root[data-theme='sepia'] .overlay-ruby-rt {
-  color: rgb(var(--paper-goldtext-rgb) / 88%);
+  color: rgb(var(--paper-goldtext-rgb) / 86%);
 }
 
 :root[data-theme='dark'] .overlay-ruby-rt {
-  color: rgb(var(--paper-goldtext-rgb) / 82%);
+  color: rgb(var(--paper-goldtext-rgb) / 80%);
 }
 
 .overlay-ruby-btn:hover .overlay-ruby-rt,
@@ -230,14 +287,33 @@
 
 .overlay-math-span {
   display: inline;
-  padding-inline: 0.08em;
-  font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'JetBrains Mono',
-    'Cascadia Code', Consolas, Georgia, serif;
-  font-style: italic;
-  font-size: 0.94em;
+  padding-inline: 0.06em;
+  font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', Georgia, serif;
+  font-style: normal;
+  font-size: 0.96em;
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.005em;
+}
+
+.overlay-math-interactive {
+  border: 0;
+  border-bottom: 1px dotted transparent;
+  border-radius: 2px;
+  background-color: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.overlay-math-interactive:hover,
+.overlay-math-interactive:focus-visible {
+  background-color: rgb(var(--paper-goldbg-rgb) / 76%);
+  border-bottom-color: rgb(var(--paper-gold-rgb) / 78%);
+  color: rgb(var(--paper-goldtext-rgb));
 }
 
 /* Reading ruler focus band & snip selection frame */

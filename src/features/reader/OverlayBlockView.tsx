@@ -1,9 +1,17 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import clsx from 'clsx';
 import { RefreshCw } from 'lucide-react';
+import type { RubyTermMode, TermLookupPayload } from '../../domain/desktop';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
-import type { GlossaryMention, InlineCitation, NormalizedRect, ReaderMention } from '../../types/paper';
+import { resolveTermDisplayStyle } from '../../services/termDefinitions';
+import type {
+  GlossaryMention,
+  InlineCitation,
+  NormalizedRect,
+  PageTypographyScale,
+  ReaderMention,
+} from '../../types/paper';
 import { OverlayRichText } from './OverlayRichText';
 
 export interface OverlayBlockViewProps {
@@ -14,11 +22,16 @@ export interface OverlayBlockViewProps {
   glossaryMentions?: GlossaryMention[];
   peekOriginal?: boolean;
   pageSurfaceColor?: string;
+  pageTypoScale?: PageTypographyScale;
+  rubyTermMode?: RubyTermMode;
   onMentionHover?: (mention: ReaderMention, anchor: HTMLElement) => void;
   onMentionLeave?: () => void;
   onMentionClick?: (mention: ReaderMention, anchor: HTMLElement) => void;
+  onTermClick?: (payload: TermLookupPayload, anchor: HTMLElement) => void;
   onRetry?: (pageNumber: number, blockId: string) => void;
 }
+
+export type OverlayBlockKind = 'heading' | 'caption' | 'footnote' | 'body';
 
 interface FitSolution {
   key: string;
@@ -34,10 +47,8 @@ const MIN_PREFERRED_FS = 8.5;
 const MAX_BODY_FS = 16;
 const MIN_EMERGENCY_FS = 6.8;
 const MIN_PREFERRED_LH = 1.22;
-const MAX_PREFERRED_LH = 1.42;
 const MIN_EMERGENCY_LH = 1.14;
-const MIN_RUBY_LH = 1.44;
-const MAX_RUBY_LH = 1.56;
+const MIN_RUBY_LH = 1.38;
 const MIN_RUBY_TIGHT_LH = 1.32;
 const MIN_RUBY_EMERGENCY_LH = 1.22;
 const MAX_RUBY_PAD_TOP = 7;
@@ -45,6 +56,88 @@ const ULTRA_TIGHT_RUBY_SLOT_H = 20;
 
 const HAS_HAN_RE = /\p{Script=Han}/u;
 const HAS_LATIN_RE = /[A-Za-z]/;
+const FOOTNOTE_PREFIX_RE = /^(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+|[*†‡§])\s*\S/;
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+function detectOverlayBlockKind(
+  block: TranslatedBlock,
+  origLinePx: number,
+  pageTypoScale?: PageTypographyScale,
+): OverlayBlockKind {
+  if (block.isHeading) return 'heading';
+  if (block.isCaption) return 'caption';
+  const nearBottom = block.rect.y >= 0.76;
+  if (nearBottom) {
+    const raw = (block.translated ?? block.text).trim();
+    const src = block.text.trim();
+    const smallerThanBody =
+      Boolean(pageTypoScale && pageTypoScale.medianBodyLinePx > 0) &&
+      origLinePx <= pageTypoScale!.medianBodyLinePx * 0.86;
+    if (FOOTNOTE_PREFIX_RE.test(raw) || FOOTNOTE_PREFIX_RE.test(src) || smallerThanBody) {
+      return 'footnote';
+    }
+  }
+  return 'body';
+}
+
+function resolveCanonicalTypography(params: {
+  overlayKind: OverlayBlockKind;
+  pageNumber: number;
+  pageWidth: number;
+  origLinePx: number;
+  pageTypoScale?: PageTypographyScale;
+}): { fontSize: number; lineHeight: number } {
+  const { overlayKind, pageNumber, pageWidth, origLinePx, pageTypoScale } = params;
+  const scaleBoost = Math.max(1, pageWidth / 820);
+  const maxBodyFs = round2(MAX_BODY_FS * scaleBoost);
+
+  if (pageTypoScale) {
+    if (overlayKind === 'heading') {
+      const isDisplayTitle =
+        pageNumber === 1 &&
+        pageTypoScale.medianBodyLinePx > 0 &&
+        origLinePx > pageTypoScale.medianBodyLinePx * 1.45;
+      const headingFs = isDisplayTitle
+        ? round2(Math.min(round2(20 * scaleBoost), Math.max(pageTypoScale.headingFs, origLinePx * 0.72)))
+        : pageTypoScale.headingFs;
+      return { fontSize: headingFs, lineHeight: pageTypoScale.headingLh };
+    }
+    if (overlayKind === 'caption') {
+      return { fontSize: pageTypoScale.captionFs, lineHeight: pageTypoScale.captionLh };
+    }
+    if (overlayKind === 'footnote') {
+      return { fontSize: pageTypoScale.footnoteFs, lineHeight: pageTypoScale.footnoteLh };
+    }
+    return { fontSize: pageTypoScale.bodyFs, lineHeight: pageTypoScale.bodyLh };
+  }
+
+  // Standalone fallback when rendered outside PdfPageSheet without pageTypoScale
+  if (overlayKind === 'heading') {
+    return {
+      fontSize: round2(Math.min(maxBodyFs, Math.max(10.5, origLinePx * 0.78))),
+      lineHeight: 1.28,
+    };
+  }
+  if (overlayKind === 'caption') {
+    return {
+      fontSize: round2(Math.min(round2(13.5 * scaleBoost), Math.max(8.8, origLinePx * 0.72))),
+      lineHeight: 1.32,
+    };
+  }
+  if (overlayKind === 'footnote') {
+    return {
+      fontSize: round2(Math.min(round2(12.5 * scaleBoost), Math.max(MIN_PREFERRED_FS, origLinePx * 0.7))),
+      lineHeight: 1.28,
+    };
+  }
+  return {
+    fontSize: round2(Math.min(maxBodyFs, Math.max(9.5, origLinePx * 0.74))),
+    lineHeight: 1.38,
+  };
+}
 
 function isActiveRubySegment(base: string, ruby?: string): ruby is string {
   const trimmedBase = base.trim();
@@ -115,88 +208,62 @@ function measureVisualEmUnits(text: string): number {
 }
 
 /**
- * Stage 1: Closed-form analytical estimate from character visual width and slot area.
+ * Stage 1: Page-uniform canonical typography with analytical overflow shrinkage ONLY when needed.
  */
 function estimateStage1Typography(params: {
   visualUnits: number;
   rubyCount: number;
   slotW: number;
   slotH: number;
-  pageWidth: number;
-  origLinePx: number;
+  targetFs: number;
+  targetLh: number;
   isHeading: boolean;
-  isCaption: boolean;
   lineCount: number;
 }): { fontSize: number; lineHeight: number; paddingTop: number } {
-  const {
-    visualUnits,
-    rubyCount,
-    slotW,
-    slotH,
-    pageWidth,
-    origLinePx,
-    isHeading,
-    isCaption,
-    lineCount,
-  } = params;
+  const { visualUnits, rubyCount, slotW, slotH, targetFs, targetLh, isHeading, lineCount } = params;
   const hasRuby = rubyCount > 0;
   const padX = slotW > 140 ? 2 : 1;
   const availW = Math.max(10, slotW - padX * 2);
 
-  const scaleBoost = Math.max(1, pageWidth / 820);
-  const maxBodyFs = Number((MAX_BODY_FS * scaleBoost).toFixed(2));
-  const naturalFs = isHeading
-    ? Math.min(maxBodyFs, Math.max(10.5, origLinePx * 0.78))
-    : isCaption
-      ? Math.min(Number((13.5 * scaleBoost).toFixed(2)), Math.max(MIN_PREFERRED_FS, origLinePx * 0.72))
-      : Math.min(maxBodyFs, Math.max(9.2, origLinePx * 0.74));
-
-  const defaultLh = hasRuby
-    ? isHeading
-      ? MIN_RUBY_LH
-      : isCaption
-        ? MIN_RUBY_LH
-        : 1.48
-    : isHeading
-      ? 1.26
-      : isCaption
-        ? 1.3
-        : 1.36;
-  const maxPrefLh = hasRuby ? MAX_RUBY_LH : MAX_PREFERRED_LH;
+  const naturalFs = targetFs;
+  const defaultLh = targetLh;
 
   const fitsBox = (fs: number, lh: number) => {
     const internalPadTop = hasRuby ? computeInitialRubyPadTop(fs) : 0;
     const availH = Math.max(9, slotH - 1 - internalPadTop);
-    const charsPerLine = Math.max(1, (availW * 0.92) / fs);
+    const charsPerLine = Math.max(1, (availW * 0.94) / fs);
     const lines = Math.max(1, Math.ceil(visualUnits / charsPerLine));
     if (!hasRuby && isHeading && lineCount === 1 && lines === 1) {
       return fs * lh <= availH * 1.02;
     }
     const rubyLines = hasRuby ? Math.min(lines, rubyCount) : 0;
     const rubyLineExtra = hasRuby
-      ? Math.max(0, fs * 1.08 + Math.max(6.5, fs * 0.48) * 1.04 - fs * lh)
+      ? Math.max(0, fs * 1.04 + Math.max(6.5, fs * 0.46) * 1.02 - fs * lh)
       : 0;
     return lines * fs * lh + rubyLines * rubyLineExtra <= availH;
   };
 
+  // Lock non-overflowing blocks strictly to canonical page-uniform (targetFs, targetLh)
   if (fitsBox(naturalFs, defaultLh)) {
-    const roomyLh = !isHeading && fitsBox(naturalFs, maxPrefLh) ? maxPrefLh : defaultLh;
-    const finalFs = Number(naturalFs.toFixed(2));
+    const finalFs = round2(naturalFs);
     return {
       fontSize: finalFs,
-      lineHeight: Number(roomyLh.toFixed(2)),
+      lineHeight: round2(defaultLh),
       paddingTop: hasRuby ? computeInitialRubyPadTop(finalFs) : 0,
     };
   }
 
   // Try tightening line-height first inside preferred bounds before shrinking font size
-  const lhSteps = hasRuby ? [1.46, MIN_RUBY_LH] : [1.32, 1.26, MIN_PREFERRED_LH];
+  const lhSteps = hasRuby
+    ? [Math.min(defaultLh, MIN_RUBY_LH), MIN_RUBY_TIGHT_LH]
+    : [1.32, 1.26, MIN_PREFERRED_LH];
   for (const lh of lhSteps) {
+    if (lh >= defaultLh) continue;
     if (fitsBox(naturalFs, lh)) {
-      const finalFs = Number(naturalFs.toFixed(2));
+      const finalFs = round2(naturalFs);
       return {
         fontSize: finalFs,
-        lineHeight: lh,
+        lineHeight: round2(lh),
         paddingTop: hasRuby ? computeInitialRubyPadTop(finalFs) : 0,
       };
     }
@@ -205,19 +272,19 @@ function estimateStage1Typography(params: {
   // Binary search within preferred [8.5px, naturalFs]
   let lo = MIN_PREFERRED_FS;
   let hi = Math.max(MIN_PREFERRED_FS, naturalFs);
-  const searchFloorLh = hasRuby ? MIN_RUBY_LH : MIN_PREFERRED_LH;
-  const searchMidLh = hasRuby ? MIN_RUBY_LH : 1.24;
+  const searchFloorLh = hasRuby ? MIN_RUBY_TIGHT_LH : MIN_PREFERRED_LH;
+  const searchMidLh = hasRuby ? MIN_RUBY_TIGHT_LH : 1.24;
   if (fitsBox(lo, searchFloorLh)) {
     for (let i = 0; i < 6; i += 1) {
       const mid = (lo + hi) / 2;
       if (fitsBox(mid, searchMidLh)) lo = mid;
       else hi = mid;
     }
-    const finalFs = Number(lo.toFixed(2));
+    const finalFs = round2(lo);
     const chosenLh = hasRuby
-      ? fitsBox(lo, 1.48)
-        ? 1.48
-        : MIN_RUBY_LH
+      ? fitsBox(lo, defaultLh)
+        ? round2(defaultLh)
+        : MIN_RUBY_TIGHT_LH
       : fitsBox(lo, 1.28)
         ? 1.28
         : fitsBox(lo, 1.24)
@@ -230,28 +297,12 @@ function estimateStage1Typography(params: {
     };
   }
 
-  if (hasRuby && fitsBox(MIN_PREFERRED_FS, MIN_RUBY_TIGHT_LH)) {
-    let rLo = MIN_PREFERRED_FS;
-    let rHi = Math.max(MIN_PREFERRED_FS, naturalFs);
-    for (let i = 0; i < 6; i += 1) {
-      const mid = (rLo + rHi) / 2;
-      if (fitsBox(mid, MIN_RUBY_TIGHT_LH)) rLo = mid;
-      else rHi = mid;
-    }
-    const finalFs = Number(rLo.toFixed(2));
-    return {
-      fontSize: finalFs,
-      lineHeight: MIN_RUBY_TIGHT_LH,
-      paddingTop: computeInitialRubyPadTop(finalFs),
-    };
-  }
-
   // Dense/stress fallback: closed-form area bound clamped safely above emergency floor
-  const fallbackLh = hasRuby ? MIN_RUBY_LH : MIN_PREFERRED_LH;
+  const fallbackLh = hasRuby ? MIN_RUBY_TIGHT_LH : MIN_PREFERRED_LH;
   const fallbackAvailH = Math.max(9, slotH - 1 - (hasRuby ? 2 : 0));
   const areaEstimate = Math.sqrt((availW * 0.9 * fallbackAvailH) / (visualUnits * fallbackLh));
   const clamped = Math.max(MIN_EMERGENCY_FS, Math.min(MIN_PREFERRED_FS, areaEstimate));
-  const finalFs = Number(clamped.toFixed(2));
+  const finalFs = round2(clamped);
   return {
     fontSize: finalFs,
     lineHeight: fallbackLh,
@@ -266,9 +317,12 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   citations,
   peekOriginal = false,
   pageSurfaceColor,
+  pageTypoScale,
+  rubyTermMode = 'smart',
   onMentionHover,
   onMentionLeave,
   onMentionClick,
+  onTermClick,
   onRetry,
 }: OverlayBlockViewProps) {
   const { t } = useI18n();
@@ -310,20 +364,32 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       for (const seg of block.segments) {
         if (seg.kind === 'ruby') {
           const baseUnits = measureVisualEmUnits(seg.text);
-          if (isActiveRubySegment(seg.text, seg.ruby)) {
+          const style = resolveTermDisplayStyle({
+            baseZh: seg.text,
+            enRuby: seg.ruby,
+            mode: rubyTermMode,
+            isHeading: block.isHeading,
+          });
+          if (style === 'ruby' && isActiveRubySegment(seg.text, seg.ruby)) {
             count += 1;
             rtChars += seg.ruby.length;
-            total += Math.max(baseUnits, measureVisualEmUnits(seg.ruby) * 0.5 + 0.15) + 0.06;
+            total += Math.max(baseUnits, measureVisualEmUnits(seg.ruby) * 0.46 + 0.1) + 0.04;
           } else {
             total += baseUnits;
           }
         } else if (seg.kind === 'glossary') {
           const label = seg.label || seg.term;
           const baseUnits = measureVisualEmUnits(label);
-          if (isActiveRubySegment(label, seg.ruby)) {
+          const style = resolveTermDisplayStyle({
+            baseZh: label,
+            enRuby: seg.ruby,
+            mode: rubyTermMode,
+            isHeading: block.isHeading,
+          });
+          if (style === 'ruby' && isActiveRubySegment(label, seg.ruby)) {
             count += 1;
             rtChars += seg.ruby.length;
-            total += Math.max(baseUnits, measureVisualEmUnits(seg.ruby) * 0.5 + 0.15) + 0.06;
+            total += Math.max(baseUnits, measureVisualEmUnits(seg.ruby) * 0.46 + 0.1) + 0.04;
           } else {
             total += baseUnits;
           }
@@ -336,7 +402,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       return {
         visualUnits: Math.max(1, total),
         rubyCount: count,
-        rubySignature: `${count}:${rtChars}`,
+        rubySignature: `${rubyTermMode}:${count}:${rtChars}`,
       };
     }
     let total = measureVisualEmUnits(block.translated ?? block.text);
@@ -346,12 +412,27 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     return {
       visualUnits: Math.max(1, total),
       rubyCount: 0,
-      rubySignature: '0:0',
+      rubySignature: `${rubyTermMode}:0:0`,
     };
-  }, [block.segments, block.translated, block.text, trailingCitations]);
+  }, [block.segments, block.translated, block.text, block.isHeading, rubyTermMode, trailingCitations]);
 
   const hasRuby = rubyCount > 0;
   const origLinePx = (block.rect.height * pageHeight) / Math.max(1, block.lineCount);
+  const overlayKind = useMemo(
+    () => detectOverlayBlockKind(block, origLinePx, pageTypoScale),
+    [block, origLinePx, pageTypoScale],
+  );
+  const canonicalTarget = useMemo(
+    () =>
+      resolveCanonicalTypography({
+        overlayKind,
+        pageNumber: block.pageNumber,
+        pageWidth,
+        origLinePx,
+        pageTypoScale,
+      }),
+    [overlayKind, block.pageNumber, pageWidth, origLinePx, pageTypoScale],
+  );
 
   const stage1 = useMemo(
     () =>
@@ -360,10 +441,9 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         rubyCount,
         slotW,
         slotH,
-        pageWidth,
-        origLinePx,
+        targetFs: canonicalTarget.fontSize,
+        targetLh: canonicalTarget.lineHeight,
         isHeading: block.isHeading,
-        isCaption: block.isCaption,
         lineCount: block.lineCount,
       }),
     [
@@ -371,18 +451,18 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       rubyCount,
       slotW,
       slotH,
-      pageWidth,
-      origLinePx,
+      canonicalTarget.fontSize,
+      canonicalTarget.lineHeight,
       block.isHeading,
-      block.isCaption,
       block.lineCount,
     ],
   );
 
-  const fitKey = `${block.id}|${slotW.toFixed(1)}x${slotH.toFixed(1)}|${(block.translated ?? '').length}|${block.segments?.length ?? 0}|${rubySignature}|${trailingCitations.length}`;
+  const fitKey = `${block.id}|${slotW.toFixed(1)}x${slotH.toFixed(1)}|${(block.translated ?? '').length}|${block.segments?.length ?? 0}|${rubySignature}|${trailingCitations.length}|${canonicalTarget.fontSize.toFixed(2)}@${canonicalTarget.lineHeight.toFixed(2)}`;
   const [solvedFit, setSolvedFit] = useState<FitSolution | null>(null);
 
   // Stage 2: Synchronous DOM layout measurement refinement to guarantee zero clipping/overflow
+  // Starts at canonicalTarget when pageTypoScale is active so non-overflowing body paragraphs lock to identical bodyFs & bodyLh.
   useLayoutEffect(() => {
     if (hasErrorOnly || !hasTranslated) return;
     const el = boxRef.current;
@@ -406,8 +486,8 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     el.style.maxHeight = `${slotH}px`;
     el.style.overflow = 'hidden';
 
-    let fs = stage1.fontSize;
-    let lh = stage1.lineHeight;
+    let fs = pageTypoScale ? canonicalTarget.fontSize : stage1.fontSize;
+    let lh = pageTypoScale ? canonicalTarget.lineHeight : stage1.lineHeight;
     let internalPadTop = hasRuby ? computeInitialRubyPadTop(fs) : 0;
     let rubySuppressed = false;
 
@@ -436,7 +516,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
 
       if (!overflowY && !overflowX && topDeficit > 0) {
         if (fs > MIN_EMERGENCY_FS) {
-          fs = Number(Math.max(MIN_EMERGENCY_FS, fs - 0.5).toFixed(2));
+          fs = round2(Math.max(MIN_EMERGENCY_FS, fs - 0.5));
           el.style.fontSize = `${fs}px`;
           continue;
         }
@@ -444,7 +524,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       }
 
       if (overflowY && lh > loopMinPrefLh) {
-        lh = Number(Math.max(loopMinPrefLh, lh - 0.05).toFixed(2));
+        lh = round2(Math.max(loopMinPrefLh, lh - 0.05));
         el.style.lineHeight = String(lh);
         if (
           el.scrollHeight <= el.clientHeight + 1 &&
@@ -458,20 +538,20 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       const ratioY = overflowY ? Math.sqrt(el.clientHeight / Math.max(1, el.scrollHeight)) : 1;
       const ratioX = overflowX ? el.clientWidth / Math.max(1, el.scrollWidth) : 1;
       const scaleStep = Math.min(0.95, Math.max(0.76, Math.min(ratioY, ratioX)));
-      const nextFs = Number(Math.max(MIN_EMERGENCY_FS, fs * scaleStep).toFixed(2));
+      const nextFs = round2(Math.max(MIN_EMERGENCY_FS, fs * scaleStep));
 
       if (nextFs >= fs - 0.05) {
         if (fs > MIN_EMERGENCY_FS) {
-          fs = Number(Math.max(MIN_EMERGENCY_FS, fs - 0.35).toFixed(2));
+          fs = round2(Math.max(MIN_EMERGENCY_FS, fs - 0.35));
         } else if (lh > loopMinEmergLh) {
-          lh = Number(Math.max(loopMinEmergLh, lh - 0.03).toFixed(2));
+          lh = round2(Math.max(loopMinEmergLh, lh - 0.03));
         } else {
           break;
         }
       } else {
         fs = nextFs;
         if (fs <= MIN_PREFERRED_FS && lh > loopMinEmergLh && overflowY) {
-          lh = Number(Math.max(loopMinEmergLh, lh - 0.03).toFixed(2));
+          lh = round2(Math.max(loopMinEmergLh, lh - 0.03));
         }
       }
 
@@ -500,9 +580,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       el.setAttribute('data-ruby-suppressed', 'true');
       internalPadTop = 0;
       el.style.paddingTop = '0px';
-      fs = Number(
-        Math.min(stage1.fontSize, Math.max(MIN_EMERGENCY_FS, slotH * 0.72)).toFixed(2),
-      );
+      fs = round2(Math.min(canonicalTarget.fontSize, Math.max(MIN_EMERGENCY_FS, slotH * 0.72)));
       lh = MIN_PREFERRED_LH;
       el.style.fontSize = `${fs}px`;
       el.style.lineHeight = String(lh);
@@ -512,9 +590,9 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         const oX = el.scrollWidth > el.clientWidth + 1;
         if (!oY && !oX) break;
         if (fs > MIN_EMERGENCY_FS) {
-          fs = Number(Math.max(MIN_EMERGENCY_FS, fs - 0.35).toFixed(2));
+          fs = round2(Math.max(MIN_EMERGENCY_FS, fs - 0.35));
         } else if (lh > MIN_EMERGENCY_LH) {
-          lh = Number(Math.max(MIN_EMERGENCY_LH, lh - 0.03).toFixed(2));
+          lh = round2(Math.max(MIN_EMERGENCY_LH, lh - 0.03));
         } else {
           break;
         }
@@ -584,10 +662,24 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     hasTranslated,
     hasRuby,
     slotH,
+    pageTypoScale,
+    canonicalTarget.fontSize,
+    canonicalTarget.lineHeight,
     stage1.fontSize,
     stage1.lineHeight,
     stage1.paddingTop,
   ]);
+
+  const blockContext = useMemo(
+    () => ({
+      pageNumber: block.pageNumber,
+      blockId: block.id,
+      rect: block.rect,
+      sourceText: block.text,
+      translatedText: block.translated ?? block.text,
+    }),
+    [block.pageNumber, block.id, block.rect, block.text, block.translated],
+  );
 
   const activeFit: FitSolution =
     solvedFit && solvedFit.key === fitKey
@@ -672,7 +764,8 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       ref={boxRef}
       data-overlay-block-id={block.id}
       data-page={block.pageNumber}
-      data-overlay-kind={block.isHeading ? 'heading' : block.isCaption ? 'caption' : 'body'}
+      data-overlay-kind={overlayKind}
+      data-body-fs={String(pageTypoScale?.bodyFs ?? activeFit.fontSize)}
       data-overlay-peeking={isPeeking ? 'true' : 'false'}
       data-overlay-overflow={activeFit.clipped ? 'true' : 'false'}
       data-ruby-suppressed={activeFit.rubySuppressed ? 'true' : undefined}
@@ -687,8 +780,9 @@ export const OverlayBlockView = memo(function OverlayBlockView({
           : 'overflow-hidden',
         !isExpanded && hovered && 'z-20',
         isPeeking && 'rounded-[2px] ring-1 ring-dashed ring-paper-gold/60',
-        block.isHeading ? 'text-left font-semibold tracking-tight' : 'text-justify',
-        block.isCaption && 'text-paper-ink/90',
+        overlayKind === 'heading' ? 'text-left font-semibold tracking-tight' : 'text-justify',
+        overlayKind === 'caption' && 'text-paper-ink/90',
+        overlayKind === 'footnote' && 'text-paper-ink/85',
       )}
     >
       <span
@@ -700,9 +794,13 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         <OverlayRichText
           text={block.translated ?? block.text}
           segments={block.segments}
+          rubyTermMode={rubyTermMode}
+          isHeading={block.isHeading}
+          blockContext={blockContext}
           onMentionHover={onMentionHover}
           onMentionLeave={onMentionLeave}
           onMentionClick={onMentionClick}
+          onTermClick={onTermClick}
         />
         {trailingCitations.length > 0 && (
           <span className="ml-1 inline-flex flex-wrap items-baseline gap-0.5 align-baseline">

@@ -1,0 +1,543 @@
+// @vitest-environment jsdom
+import { act, type ReactElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TermLookupPayload } from '../../../domain/desktop';
+import type { TranslatedBlock } from '../../../engine/pdfParagraphs';
+import { resolveTermDisplayStyle } from '../../../services/termDefinitions';
+import { annotateRubySegments } from '../../../services/termRuby';
+import type { GlossaryEntry, RichSegment } from '../../../types/paper';
+import { OverlayBlockView } from '../OverlayBlockView';
+import { OverlayRichText } from '../OverlayRichText';
+import { computePageTypographyScale } from '../PdfPageSheet';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+interface MountedView {
+  container: HTMLDivElement;
+  unmount: () => void;
+}
+
+const activeViews: MountedView[] = [];
+
+function renderIntoDom(element: ReactElement): MountedView {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  let root: Root | null = null;
+  act(() => {
+    root = createRoot(container);
+    root.render(element);
+  });
+  const view: MountedView = {
+    container,
+    unmount: () => {
+      act(() => {
+        root?.unmount();
+      });
+      container.remove();
+    },
+  };
+  activeViews.push(view);
+  return view;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  while (activeViews.length > 0) {
+    activeViews.pop()?.unmount();
+  }
+});
+
+describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform Scale', () => {
+  it('(a) Choice 1.1 renders <ruby><rt> for short single-word 词元/token and .overlay-term-underline (no <rt>) for 缩放点积注意力/scaled dot-product attention', () => {
+    const sourceText =
+      'Each input token is projected and processed by scaled dot-product attention.';
+    const zhText = '每个输入词元经投影后由缩放点积注意力处理。';
+    const segments = annotateRubySegments([{ kind: 'text', text: zhText }], {
+      mode: 'smart',
+      sourceText,
+    });
+
+    // Verify termRuby keeps seg.kind === 'ruby' & seg.ruby intact while assigning Choice 1.1 displayStyle
+    const rubySegs = segments.filter(
+      (s): s is Extract<RichSegment, { kind: 'ruby' }> => s.kind === 'ruby',
+    );
+    expect(rubySegs.map((s) => [s.text, s.ruby, s.displayStyle])).toEqual([
+      ['词元', 'token', 'ruby'],
+      ['缩放点积注意力', 'scaled dot-product attention', 'underline'],
+    ]);
+    for (const seg of rubySegs) {
+      expect(seg.displayStyle).toBe(
+        resolveTermDisplayStyle({
+          baseZh: seg.text,
+          enRuby: seg.ruby,
+          mode: 'smart',
+          isHeading: false,
+        }),
+      );
+    }
+
+    const view = renderIntoDom(
+      <OverlayRichText text={zhText} segments={segments} rubyTermMode="smart" />,
+    );
+
+    const rubyBtn = view.container.querySelector<HTMLButtonElement>(
+      'button.overlay-ruby-btn[data-term-id="token"]',
+    );
+    expect(rubyBtn).not.toBeNull();
+    expect(rubyBtn?.getAttribute('data-segment-kind')).toBe('ruby');
+    expect(rubyBtn?.getAttribute('data-term-style')).toBe('ruby');
+    const rubyEl = rubyBtn?.querySelector('ruby.overlay-ruby-term');
+    const rtEl = rubyBtn?.querySelector('rt.overlay-ruby-rt');
+    expect(rubyEl).not.toBeNull();
+    expect(rtEl?.textContent).toBe('token');
+
+    const underlineBtn = view.container.querySelector<HTMLButtonElement>(
+      'button.overlay-term-underline[data-term-id="scaled-dot-product-attention"]',
+    );
+    expect(underlineBtn).not.toBeNull();
+    expect(underlineBtn?.getAttribute('data-segment-kind')).toBe('ruby');
+    expect(underlineBtn?.getAttribute('data-term-style')).toBe('underline');
+    expect(underlineBtn?.getAttribute('title')).toBe('缩放点积注意力 · scaled dot-product attention');
+    expect(underlineBtn?.textContent).toBe('缩放点积注意力');
+    expect(underlineBtn?.querySelector('rt')).toBeNull();
+    expect(underlineBtn?.querySelector('ruby')).toBeNull();
+
+    // Verify 'underline' mode keeps seg.kind === 'ruby' & seg.ruby (M7) while rendering zero <rt>
+    const underlineSegs = annotateRubySegments([{ kind: 'text', text: zhText }], {
+      mode: 'underline',
+      sourceText,
+    });
+    expect(underlineSegs.filter((s) => s.kind === 'ruby' && s.ruby)).toHaveLength(2);
+    const underlineView = renderIntoDom(
+      <OverlayRichText text={zhText} segments={underlineSegs} rubyTermMode="underline" />,
+    );
+    expect(underlineView.container.querySelectorAll('rt')).toHaveLength(0);
+    expect(underlineView.container.querySelectorAll('button.overlay-term-underline')).toHaveLength(2);
+  });
+
+  it('(b) headings NEVER render <rt> even in smart or all rubyTermMode', () => {
+    const headingText = '3.2 词元与缩放点积注意力';
+    const segments = annotateRubySegments([{ kind: 'text', text: headingText }], {
+      mode: 'smart',
+      isHeading: true,
+    });
+
+    const headingBlock: TranslatedBlock = {
+      id: 'p3-h1',
+      pageNumber: 3,
+      text: '3.2 Tokens and Scaled Dot-Product Attention',
+      translated: headingText,
+      segments,
+      rect: { x: 0.12, y: 0.14, width: 0.72, height: 0.025 },
+      lineCount: 1,
+      isHeading: true,
+      isCaption: false,
+    };
+
+    const pageScale = computePageTypographyScale([headingBlock], 820, 1060);
+
+    for (const mode of ['smart', 'all', 'underline'] as const) {
+      const view = renderIntoDom(
+        <OverlayBlockView
+          block={headingBlock}
+          pageWidth={820}
+          pageHeight={1060}
+          citations={[]}
+          pageTypoScale={pageScale}
+          rubyTermMode={mode}
+        />,
+      );
+
+      const root = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p3-h1"]');
+      expect(root?.getAttribute('data-overlay-kind')).toBe('heading');
+      expect(view.container.querySelectorAll('rt')).toHaveLength(0);
+      expect(view.container.querySelectorAll('ruby')).toHaveLength(0);
+      expect(view.container.querySelectorAll('button.overlay-term-underline').length).toBeGreaterThan(0);
+    }
+  });
+
+  it('(c) clicking curated ruby term, underlined term, and InlineMath d_k invokes onTermClick with full TermLookupPayload', () => {
+    const onTermClick = vi.fn<(payload: TermLookupPayload, anchor: HTMLElement) => void>();
+    const onMentionClick = vi.fn();
+
+    const mhaEntry: GlossaryEntry = {
+      term: 'MHA',
+      expansion: 'Multi-Head Attention',
+      contextSentence: 'We use Multi-Head Attention (MHA).',
+      definedPage: 4,
+      definedRect: { x: 0.1, y: 0.2, width: 0.2, height: 0.02 },
+      kind: 'acronym',
+    };
+
+    const segments: RichSegment[] = [
+      { kind: 'text', text: '输入' },
+      { kind: 'ruby', text: '词元', ruby: 'token', termId: 'token', displayStyle: 'ruby' },
+      { kind: 'text', text: '经过' },
+      {
+        kind: 'ruby',
+        text: '缩放点积注意力',
+        ruby: 'scaled dot-product attention',
+        termId: 'scaled-dot-product-attention',
+        displayStyle: 'underline',
+      },
+      { kind: 'text', text: '与' },
+      { kind: 'glossary', term: 'MHA', label: '多头注意力', ruby: 'MHA', entry: mhaEntry },
+      { kind: 'text', text: '，缩放因子为 ' },
+      { kind: 'math', text: 'd_k' },
+      { kind: 'text', text: '。' },
+    ];
+
+    const blockRect = { x: 0.12, y: 0.3, width: 0.76, height: 0.08 };
+    const blockContext = {
+      pageNumber: 3,
+      blockId: 'p3-b2',
+      rect: blockRect,
+      sourceText: 'Input tokens pass through scaled dot-product attention with factor d_k.',
+      translatedText: '输入词元经过缩放点积注意力与多头注意力，缩放因子为 d_k。',
+    };
+
+    const view = renderIntoDom(
+      <OverlayRichText
+        text={blockContext.translatedText}
+        segments={segments}
+        rubyTermMode="smart"
+        blockContext={blockContext}
+        onTermClick={onTermClick}
+        onMentionClick={onMentionClick}
+      />,
+    );
+
+    // 1. Click curated ruby term (词元 / token)
+    const tokenBtn = view.container.querySelector<HTMLButtonElement>(
+      'button.overlay-ruby-btn[data-term-id="token"]',
+    );
+    expect(tokenBtn).not.toBeNull();
+    act(() => {
+      tokenBtn!.click();
+    });
+
+    expect(onTermClick).toHaveBeenCalledTimes(1);
+    expect(onTermClick.mock.calls[0][0]).toMatchObject({
+      key: 'id:token',
+      sourceKind: 'lexicon',
+      termId: 'token',
+      zh: '词元',
+      en: 'token',
+      sourcePage: 3,
+      sourceRect: blockRect,
+      sourceBlockId: 'p3-b2',
+      sourceBlockText: blockContext.sourceText,
+      translatedBlockText: blockContext.translatedText,
+    });
+    expect(onTermClick.mock.calls[0][1]).toBe(tokenBtn);
+
+    // 2. Click underlined term (缩放点积注意力 / scaled dot-product attention)
+    const sdpaBtn = view.container.querySelector<HTMLButtonElement>(
+      'button.overlay-term-underline[data-term-id="scaled-dot-product-attention"]',
+    );
+    expect(sdpaBtn).not.toBeNull();
+    act(() => {
+      sdpaBtn!.click();
+    });
+
+    expect(onTermClick).toHaveBeenCalledTimes(2);
+    expect(onTermClick.mock.calls[1][0]).toMatchObject({
+      key: 'id:scaled-dot-product-attention',
+      sourceKind: 'lexicon',
+      termId: 'scaled-dot-product-attention',
+      zh: '缩放点积注意力',
+      en: 'scaled dot-product attention',
+      sourcePage: 3,
+      sourceRect: blockRect,
+      sourceBlockId: 'p3-b2',
+      sourceBlockText: blockContext.sourceText,
+      translatedBlockText: blockContext.translatedText,
+    });
+    expect(onTermClick.mock.calls[1][1]).toBe(sdpaBtn);
+
+    // 3. Click InlineMath symbol `d_k` (renders <sub>k</sub> inside interactive button)
+    const mathBtn = view.container.querySelector<HTMLButtonElement>(
+      'button.overlay-math-interactive[data-math-symbol="d_k"]',
+    );
+    expect(mathBtn).not.toBeNull();
+    expect(mathBtn?.querySelector('sub')?.textContent).toBe('k');
+    act(() => {
+      mathBtn!.click();
+    });
+
+    expect(onTermClick).toHaveBeenCalledTimes(3);
+    expect(onTermClick.mock.calls[2][0]).toMatchObject({
+      key: 'sym:d_k',
+      sourceKind: 'math',
+      termId: 'sym:d_k',
+      symbol: 'd_k',
+      en: 'd_k',
+      sourcePage: 3,
+      sourceRect: blockRect,
+      sourceBlockId: 'p3-b2',
+      sourceBlockText: blockContext.sourceText,
+      translatedBlockText: blockContext.translatedText,
+    });
+    expect(onTermClick.mock.calls[2][0].zh.length).toBeGreaterThan(0);
+    expect(onTermClick.mock.calls[2][1]).toBe(mathBtn);
+
+    // 4. Active text selection suppresses term click so drag-selecting across terms works smoothly
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => '词元',
+    } as Selection);
+    act(() => {
+      tokenBtn!.click();
+      sdpaBtn!.click();
+      mathBtn!.click();
+    });
+    expect(onTermClick).toHaveBeenCalledTimes(3);
+
+    // 5. Fallback to onMentionClick for glossary segments when onTermClick is not provided
+    vi.restoreAllMocks();
+    const fallbackView = renderIntoDom(
+      <OverlayRichText
+        text={blockContext.translatedText}
+        segments={segments}
+        rubyTermMode="smart"
+        onMentionClick={onMentionClick}
+      />,
+    );
+    const glossBtn = fallbackView.container.querySelector<HTMLButtonElement>(
+      'button[data-segment-kind="glossary"]',
+    );
+    expect(glossBtn).not.toBeNull();
+    act(() => {
+      glossBtn!.click();
+    });
+    expect(onMentionClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('(d) computePageTypographyScale produces uniform bodyFs/bodyLh across body paragraphs and respects role hierarchy', () => {
+    const pageWidth = 820;
+    const pageHeight = 1060;
+
+    // Three body paragraphs with slightly varying raw origLinePx (14.5px, 15.2px, 16.0px)
+    // plus a heading, a caption, and a bottom footnote.
+    const bodyA: TranslatedBlock = {
+      id: 'p3-body-a',
+      pageNumber: 3,
+      text: 'In practice, we compute the attention function on a set of queries simultaneously.',
+      translated: '在实践中，我们同时在一组查询上计算缩放点积注意力函数，将其打包为矩阵输入。',
+      segments: annotateRubySegments(
+        [{ kind: 'text', text: '在实践中，我们同时在一组查询上计算缩放点积注意力函数，将其打包为矩阵输入。' }],
+        { mode: 'smart' },
+      ),
+      rect: { x: 0.12, y: 0.2, width: 0.76, height: (4 * 14.5) / pageHeight },
+      lineCount: 4,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const bodyB: TranslatedBlock = {
+      id: 'p3-body-b',
+      pageNumber: 3,
+      text: 'The two most commonly used attention functions are additive attention and dot-product attention.',
+      translated: '最常用的两种函数是加性注意力与点积注意力，二者在理论复杂度上高度相近。',
+      segments: annotateRubySegments(
+        [{ kind: 'text', text: '最常用的两种函数是加性注意力与点积注意力，二者在理论复杂度上高度相近。' }],
+        { mode: 'smart' },
+      ),
+      rect: { x: 0.12, y: 0.34, width: 0.76, height: (5 * 15.2) / pageHeight },
+      lineCount: 5,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const bodyC: TranslatedBlock = {
+      id: 'p3-body-c',
+      pageNumber: 3,
+      text: 'While for small values of d_k the two mechanisms perform similarly, dot-product scales faster.',
+      translated: '当维度较小时，两种机制表现接近，但矩阵乘法在现代硬件上具备更高的吞吐效率。',
+      rect: { x: 0.12, y: 0.48, width: 0.76, height: (3 * 16.0) / pageHeight },
+      lineCount: 3,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const heading: TranslatedBlock = {
+      id: 'p3-heading',
+      pageNumber: 3,
+      text: '3.2.1 Scaled Dot-Product Attention',
+      translated: '3.2.1 缩放点积注意力',
+      rect: { x: 0.12, y: 0.12, width: 0.5, height: 22 / pageHeight },
+      lineCount: 1,
+      isHeading: true,
+      isCaption: false,
+    };
+
+    const caption: TranslatedBlock = {
+      id: 'p3-caption',
+      pageNumber: 3,
+      text: 'Figure 2: (left) Scaled Dot-Product Attention.',
+      translated: '图 2：（左）缩放点积注意力结构示意图。',
+      rect: { x: 0.14, y: 0.68, width: 0.72, height: 26 / pageHeight },
+      lineCount: 2,
+      isHeading: false,
+      isCaption: true,
+    };
+
+    const footnote: TranslatedBlock = {
+      id: 'p3-footnote',
+      pageNumber: 3,
+      text: '⁴ To illustrate why the dot products get large, assume independent components.',
+      translated: '⁴ 为说明点积为何随维度增大而变大，假设各分量相互独立。',
+      rect: { x: 0.12, y: 0.86, width: 0.76, height: 24 / pageHeight },
+      lineCount: 2,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const scale = computePageTypographyScale(
+      [heading, bodyA, bodyB, bodyC, caption, footnote],
+      pageWidth,
+      pageHeight,
+    );
+
+    // Median of body line heights (14.5, 15.2, 16.0) is 15.2 -> bodyFs = round2(15.2 * 0.74) = 11.25
+    expect(scale.medianBodyLinePx).toBe(15.2);
+    expect(scale.bodyFs).toBe(11.25);
+    expect(scale.bodyLh).toBe(1.38);
+    expect(scale.headingFs).toBe(13.05);
+    expect(scale.headingLh).toBe(1.28);
+    expect(scale.captionFs).toBe(9.9);
+    expect(scale.captionLh).toBe(1.32);
+    expect(scale.footnoteFs).toBe(9.45);
+    expect(scale.footnoteLh).toBe(1.28);
+
+    const view = renderIntoDom(
+      <div>
+        {[heading, bodyA, bodyB, bodyC, caption, footnote].map((block) => (
+          <OverlayBlockView
+            key={block.id}
+            block={block}
+            pageWidth={pageWidth}
+            pageHeight={pageHeight}
+            citations={[]}
+            pageTypoScale={scale}
+            rubyTermMode="smart"
+          />
+        ))}
+      </div>,
+    );
+
+    const bodyEls = ['p3-body-a', 'p3-body-b', 'p3-body-c'].map(
+      (id) => view.container.querySelector<HTMLElement>(`[data-overlay-block-id="${id}"]`)!,
+    );
+
+    // Every non-overflowing body paragraph locks to the EXACT SAME bodyFs and bodyLh (0 variance)
+    for (const el of bodyEls) {
+      expect(el).not.toBeNull();
+      expect(el.getAttribute('data-overlay-kind')).toBe('body');
+      expect(el.getAttribute('data-body-fs')).toBe(String(scale.bodyFs));
+      expect(el.style.fontSize).toBe(`${scale.bodyFs}px`);
+      expect(el.style.lineHeight).toBe(String(scale.bodyLh));
+    }
+    // bodyA has compact ruby 查询/query (<rt>) so it gets top clearance; underline-only bodyB & plain bodyC do not
+    expect(parseFloat(bodyEls[0].style.paddingTop)).toBeGreaterThan(0);
+    expect(bodyEls[1].style.paddingTop).toBe('');
+    expect(bodyEls[2].style.paddingTop).toBe('');
+
+    const headingEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p3-heading"]',
+    )!;
+    expect(headingEl.getAttribute('data-overlay-kind')).toBe('heading');
+    expect(headingEl.style.fontSize).toBe(`${scale.headingFs}px`);
+    expect(headingEl.style.lineHeight).toBe(String(scale.headingLh));
+
+    const captionEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p3-caption"]',
+    )!;
+    expect(captionEl.getAttribute('data-overlay-kind')).toBe('caption');
+    expect(captionEl.style.fontSize).toBe(`${scale.captionFs}px`);
+    expect(captionEl.style.lineHeight).toBe(String(scale.captionLh));
+
+    const footnoteEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p3-footnote"]',
+    )!;
+    expect(footnoteEl.getAttribute('data-overlay-kind')).toBe('footnote');
+    expect(footnoteEl.style.fontSize).toBe(`${scale.footnoteFs}px`);
+    expect(footnoteEl.style.lineHeight).toBe(String(scale.footnoteLh));
+  });
+
+  it('(e) compact ruby blocks reserve top clearance while underline-only blocks avoid padding inflation and lock to identical bodyFs/bodyLh', () => {
+    const pageWidth = 820;
+    const pageHeight = 1060;
+    const rubyBody: TranslatedBlock = {
+      id: 'p3-ruby-body',
+      pageNumber: 3,
+      text: 'Each token is projected into a continuous vector.',
+      translated: '每个词元都被投影为连续向量表示。',
+      segments: annotateRubySegments([{ kind: 'text', text: '每个词元都被投影为连续向量表示。' }], {
+        mode: 'smart',
+        sourceText: 'Each token is projected into a continuous vector.',
+      }),
+      rect: { x: 0.12, y: 0.2, width: 0.76, height: (4 * 15) / pageHeight },
+      lineCount: 4,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const underlineBody: TranslatedBlock = {
+      id: 'p3-underline-body',
+      pageNumber: 3,
+      text: 'Scaled dot-product attention operates in parallel across heads.',
+      translated: '缩放点积注意力在多个头之间并行执行计算。',
+      segments: annotateRubySegments([{ kind: 'text', text: '缩放点积注意力在多个头之间并行执行计算。' }], {
+        mode: 'smart',
+        sourceText: 'Scaled dot-product attention operates in parallel across heads.',
+      }),
+      rect: { x: 0.12, y: 0.32, width: 0.76, height: (4 * 15) / pageHeight },
+      lineCount: 4,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const scale = computePageTypographyScale([rubyBody, underlineBody], pageWidth, pageHeight);
+
+    const view = renderIntoDom(
+      <div>
+        <OverlayBlockView
+          block={rubyBody}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+          pageTypoScale={scale}
+          rubyTermMode="smart"
+        />
+        <OverlayBlockView
+          block={underlineBody}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+          pageTypoScale={scale}
+          rubyTermMode="smart"
+        />
+      </div>,
+    );
+
+    const rubyEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p3-ruby-body"]',
+    )!;
+    const underlineEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p3-underline-body"]',
+    )!;
+
+    // Identical canonical bodyFs & bodyLh across both paragraphs
+    expect(rubyEl.style.fontSize).toBe(`${scale.bodyFs}px`);
+    expect(underlineEl.style.fontSize).toBe(`${scale.bodyFs}px`);
+    expect(rubyEl.style.lineHeight).toBe(String(scale.bodyLh));
+    expect(underlineEl.style.lineHeight).toBe(String(scale.bodyLh));
+
+    // Only the block with actual <rt> reserves ruby top clearance
+    expect(parseFloat(rubyEl.style.paddingTop)).toBeGreaterThan(0);
+    expect(underlineEl.style.paddingTop).toBe('');
+    expect(rubyEl.querySelectorAll('rt.overlay-ruby-rt')).toHaveLength(1);
+    expect(underlineEl.querySelectorAll('rt.overlay-ruby-rt')).toHaveLength(0);
+  });
+});

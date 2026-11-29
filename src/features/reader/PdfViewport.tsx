@@ -92,12 +92,14 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     peekOriginal,
     snipMode = false,
     readingRulerEnabled,
+    rubyTermMode,
     onPageChange,
     onScaleChange,
     onScrollTopChange,
     onMentionHover,
     onMentionLeave,
     onMentionClick,
+    onTermClick,
     onHighlightClick,
     onRetryBlock,
     onSnip,
@@ -373,9 +375,11 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
                   figureRects={zonesByPage?.[pageNumber]?.figureRects}
                   keepFigureColor={keepFigureColor}
                   peekOriginal={effectivePeekOriginal}
+                  rubyTermMode={rubyTermMode}
                   onMentionHover={onMentionHover}
                   onMentionLeave={onMentionLeave}
                   onMentionClick={onMentionClick}
+                  onTermClick={onTermClick}
                   onHighlightClick={onHighlightClick}
                   onRetryBlock={onRetryBlock}
                 />

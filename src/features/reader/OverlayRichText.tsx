@@ -1,8 +1,9 @@
 import { Fragment } from 'react';
-import clsx from 'clsx';
 import type { RubyTermMode, TermLookupPayload } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
+import { lookupTermDefinition, resolveTermDisplayStyle } from '../../services/termDefinitions';
 import type { GlossaryMention, NormalizedRect, ReaderMention, RichSegment } from '../../types/paper';
+import { InlineMath } from './InlineMath';
 
 export interface OverlayRichTextProps {
   text: string;
@@ -36,6 +37,11 @@ function canRenderRuby(base: string, ruby?: string): ruby is string {
   return trimmedBase.toLowerCase() !== trimmedRuby.toLowerCase();
 }
 
+function hasActiveTextSelection(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.getSelection()?.toString().trim());
+}
+
 function resolveGlossaryMention(
   seg: Extract<RichSegment, { kind: 'glossary' }>,
   index: number,
@@ -65,12 +71,74 @@ function resolveRubyGlossaryMention(
   };
 }
 
+function buildRubyLookupPayload(
+  seg: Extract<RichSegment, { kind: 'ruby' }>,
+  enText: string,
+  blockContext: OverlayRichTextProps['blockContext'],
+  fallbackTranslatedText: string,
+): TermLookupPayload {
+  const trimmedZh = seg.text.trim();
+  const trimmedEn = enText.trim() || seg.entry?.expansion || seg.entry?.term || trimmedZh;
+  const isGlossaryOnly = Boolean(seg.entry && !seg.termId);
+  const key = seg.termId
+    ? `id:${seg.termId}`
+    : seg.entry?.term
+      ? `gloss:${seg.entry.term}`
+      : `id:${trimmedEn.toLowerCase().replace(/\s+/g, '-')}`;
+
+  return {
+    key,
+    sourceKind: isGlossaryOnly ? 'glossary' : 'lexicon',
+    termId: seg.termId,
+    zh: trimmedZh,
+    en: trimmedEn,
+    glossaryEntry: seg.entry,
+    sourcePage: blockContext?.pageNumber ?? seg.mention?.pageNumber ?? seg.entry?.definedPage ?? 1,
+    sourceRect: blockContext?.rect ?? seg.mention?.rect ?? seg.entry?.definedRect,
+    sourceBlockId: blockContext?.blockId,
+    sourceBlockText: blockContext?.sourceText,
+    translatedBlockText: blockContext?.translatedText ?? fallbackTranslatedText,
+  };
+}
+
+function buildGlossaryLookupPayload(
+  seg: Extract<RichSegment, { kind: 'glossary' }>,
+  label: string,
+  blockContext: OverlayRichTextProps['blockContext'],
+  fallbackTranslatedText: string,
+): TermLookupPayload {
+  const term = (seg.entry?.term || seg.term || label).trim();
+  const expansion = (seg.entry?.expansion || seg.ruby || term).trim();
+  const isSymbol = seg.entry?.kind === 'symbol';
+  const zh = label.trim() || term;
+  const en = (seg.ruby?.trim() || expansion || term).trim();
+
+  return {
+    key: seg.termId ? `id:${seg.termId}` : `gloss:${term}`,
+    sourceKind: 'glossary',
+    termId: seg.termId,
+    zh,
+    en,
+    symbol: isSymbol ? term : undefined,
+    glossaryEntry: seg.entry,
+    sourcePage: blockContext?.pageNumber ?? seg.mention?.pageNumber ?? seg.entry?.definedPage ?? 1,
+    sourceRect: blockContext?.rect ?? seg.mention?.rect ?? seg.entry?.definedRect,
+    sourceBlockId: blockContext?.blockId,
+    sourceBlockText: blockContext?.sourceText,
+    translatedBlockText: blockContext?.translatedText ?? fallbackTranslatedText,
+  };
+}
+
 export function OverlayRichText({
   text,
   segments,
+  rubyTermMode = 'smart',
+  isHeading = false,
+  blockContext,
   onMentionHover,
   onMentionLeave,
   onMentionClick,
+  onTermClick,
   className,
 }: OverlayRichTextProps) {
   const { t } = useI18n();
@@ -87,80 +155,165 @@ export function OverlayRichText({
         }
 
         if (seg.kind === 'ruby') {
-          const validRuby = canRenderRuby(seg.text, seg.ruby) ? seg.ruby.trim() : null;
+          const trimmedRuby = seg.ruby?.trim() ?? '';
+          const validRuby = canRenderRuby(seg.text, trimmedRuby) ? trimmedRuby : null;
           const isGlossaryLinked = Boolean(seg.entry || seg.mention);
+          const mention = isGlossaryLinked ? resolveRubyGlossaryMention(seg, idx) : undefined;
 
-          if (isGlossaryLinked) {
-            const mention = resolveRubyGlossaryMention(seg, idx);
-            const tooltip = seg.entry?.expansion
-              ? validRuby
-                ? `${seg.text} (${validRuby}) — ${seg.entry.expansion}`
-                : `${seg.entry.term}: ${seg.entry.expansion}`
-              : validRuby
-                ? `${seg.text} · ${validRuby}`
-                : undefined;
+          const resolvedStyle = resolveTermDisplayStyle({
+            baseZh: seg.text,
+            enRuby: trimmedRuby,
+            mode: rubyTermMode,
+            isHeading,
+          });
 
+          const tooltip = seg.entry?.expansion
+            ? trimmedRuby
+              ? `${seg.text} · ${trimmedRuby} — ${seg.entry.expansion}`
+              : `${seg.entry.term}: ${seg.entry.expansion}`
+            : trimmedRuby
+              ? `${seg.text} · ${trimmedRuby}`
+              : undefined;
+
+          if (resolvedStyle === 'none') {
+            if (!isGlossaryLinked) {
+              return <Fragment key={idx}>{seg.text}</Fragment>;
+            }
             return (
               <button
                 key={idx}
                 type="button"
                 data-segment-kind="ruby"
+                data-term-style="underline"
+                data-term-id={seg.termId}
                 title={tooltip}
                 aria-label={t('peek.showDefinition', { name: seg.text })}
-                onPointerEnter={(e) => onMentionHover?.(mention, e.currentTarget)}
-                onPointerLeave={() => onMentionLeave?.()}
-                onFocus={(e) => onMentionHover?.(mention, e.currentTarget)}
-                onBlur={() => onMentionLeave?.()}
+                onPointerEnter={(e) => mention && onMentionHover?.(mention, e.currentTarget)}
+                onPointerLeave={() => mention && onMentionLeave?.()}
+                onFocus={(e) => mention && onMentionHover?.(mention, e.currentTarget)}
+                onBlur={() => mention && onMentionLeave?.()}
                 onClick={(e) => {
+                  if (hasActiveTextSelection()) return;
                   e.stopPropagation();
-                  onMentionClick?.(mention, e.currentTarget);
+                  if (onTermClick) {
+                    onTermClick(
+                      buildRubyLookupPayload(seg, trimmedRuby, blockContext, text),
+                      e.currentTarget,
+                    );
+                  } else if (mention) {
+                    onMentionClick?.(mention, e.currentTarget);
+                  }
                 }}
-                className="overlay-ruby-btn"
+                className="overlay-term-underline"
               >
-                {validRuby ? (
-                  <ruby className="overlay-ruby-term">
-                    {seg.text}
-                    <rp>(</rp>
-                    <rt className="overlay-ruby-rt">{validRuby}</rt>
-                    <rp>)</rp>
-                  </ruby>
-                ) : (
-                  seg.text
-                )}
+                {seg.text}
               </button>
             );
           }
 
-          if (!validRuby) {
-            return <Fragment key={idx}>{seg.text}</Fragment>;
+          if (resolvedStyle === 'ruby' && validRuby) {
+            return (
+              <button
+                key={idx}
+                type="button"
+                data-segment-kind="ruby"
+                data-term-style="ruby"
+                data-term-id={seg.termId}
+                title={tooltip}
+                aria-label={t('peek.showDefinition', { name: seg.text })}
+                onPointerEnter={(e) => mention && onMentionHover?.(mention, e.currentTarget)}
+                onPointerLeave={() => mention && onMentionLeave?.()}
+                onFocus={(e) => mention && onMentionHover?.(mention, e.currentTarget)}
+                onBlur={() => mention && onMentionLeave?.()}
+                onClick={(e) => {
+                  if (hasActiveTextSelection()) return;
+                  e.stopPropagation();
+                  if (onTermClick) {
+                    onTermClick(
+                      buildRubyLookupPayload(seg, validRuby, blockContext, text),
+                      e.currentTarget,
+                    );
+                  } else if (mention) {
+                    onMentionClick?.(mention, e.currentTarget);
+                  }
+                }}
+                className="overlay-ruby-btn"
+              >
+                <ruby className="overlay-ruby-term">
+                  {seg.text}
+                  <rp>(</rp>
+                  <rt className="overlay-ruby-rt">{validRuby}</rt>
+                  <rp>)</rp>
+                </ruby>
+              </button>
+            );
           }
 
           return (
-            <ruby
+            <button
               key={idx}
+              type="button"
               data-segment-kind="ruby"
-              title={`${seg.text} · ${validRuby}`}
-              className="overlay-ruby-term"
+              data-term-style="underline"
+              data-term-id={seg.termId}
+              title={tooltip}
+              aria-label={t('peek.showDefinition', { name: seg.text })}
+              onPointerEnter={(e) => mention && onMentionHover?.(mention, e.currentTarget)}
+              onPointerLeave={() => mention && onMentionLeave?.()}
+              onFocus={(e) => mention && onMentionHover?.(mention, e.currentTarget)}
+              onBlur={() => mention && onMentionLeave?.()}
+              onClick={(e) => {
+                if (hasActiveTextSelection()) return;
+                e.stopPropagation();
+                if (onTermClick) {
+                  onTermClick(
+                    buildRubyLookupPayload(seg, trimmedRuby, blockContext, text),
+                    e.currentTarget,
+                  );
+                } else if (mention) {
+                  onMentionClick?.(mention, e.currentTarget);
+                }
+              }}
+              className="overlay-term-underline"
             >
               {seg.text}
-              <rp>(</rp>
-              <rt className="overlay-ruby-rt">{validRuby}</rt>
-              <rp>)</rp>
-            </ruby>
+            </button>
           );
         }
 
         if (seg.kind === 'math') {
           return (
-            <span
-              key={idx}
-              data-segment-kind="math"
-              className={clsx(
-                'overlay-math-span',
-                seg.text.length <= 14 && 'whitespace-nowrap',
-              )}
-            >
-              {seg.text}
+            <span key={idx} data-segment-kind="math" className="inline">
+              <InlineMath
+                text={seg.text}
+                className={seg.text.length <= 14 ? 'whitespace-nowrap' : undefined}
+                interactive={Boolean(onTermClick)}
+                onSymbolClick={
+                  onTermClick
+                    ? (symbol, anchorEl) => {
+                        if (hasActiveTextSelection()) return;
+                        const norm = symbol.trim() || seg.text.trim();
+                        const def = lookupTermDefinition({ symbol: norm, en: norm });
+                        onTermClick(
+                          {
+                            key: `sym:${norm}`,
+                            sourceKind: 'math',
+                            termId: def?.id,
+                            zh: def?.zh ?? norm,
+                            en: def?.en ?? norm,
+                            symbol: norm,
+                            sourcePage: blockContext?.pageNumber ?? 1,
+                            sourceRect: blockContext?.rect,
+                            sourceBlockId: blockContext?.blockId,
+                            sourceBlockText: blockContext?.sourceText,
+                            translatedBlockText: blockContext?.translatedText ?? text,
+                          },
+                          anchorEl,
+                        );
+                      }
+                    : undefined
+                }
+              />
             </span>
           );
         }
@@ -178,6 +331,7 @@ export function OverlayRichText({
               onFocus={(e) => onMentionHover?.(seg.citation, e.currentTarget)}
               onBlur={() => onMentionLeave?.()}
               onClick={(e) => {
+                if (hasActiveTextSelection()) return;
                 e.stopPropagation();
                 onMentionClick?.(seg.citation, e.currentTarget);
               }}
@@ -190,19 +344,30 @@ export function OverlayRichText({
 
         const mention = resolveGlossaryMention(seg, idx);
         const label = seg.label || seg.term;
-        const validRuby = canRenderRuby(label, seg.ruby) ? seg.ruby.trim() : null;
+        const trimmedRuby = seg.ruby?.trim() ?? '';
+        const validRuby = canRenderRuby(label, trimmedRuby) ? trimmedRuby : null;
+        const resolvedStyle = resolveTermDisplayStyle({
+          baseZh: label,
+          enRuby: trimmedRuby || seg.entry?.term || seg.term,
+          mode: rubyTermMode,
+          isHeading,
+        });
+        const showRubyRt = resolvedStyle === 'ruby' && Boolean(validRuby);
         const tooltip = seg.entry
           ? validRuby
-            ? `${label} (${validRuby}) — ${seg.entry.expansion}`
+            ? `${label} · ${validRuby} — ${seg.entry.expansion}`
             : `${seg.entry.term}: ${seg.entry.expansion}`
           : validRuby
             ? `${label} · ${validRuby}`
             : undefined;
+
         return (
           <button
             key={idx}
             type="button"
             data-segment-kind="glossary"
+            data-term-style={showRubyRt ? 'ruby' : 'underline'}
+            data-term-id={seg.termId}
             title={tooltip}
             aria-label={t('peek.showDefinition', { name: label })}
             onPointerEnter={(e) => onMentionHover?.(mention, e.currentTarget)}
@@ -210,12 +375,24 @@ export function OverlayRichText({
             onFocus={(e) => onMentionHover?.(mention, e.currentTarget)}
             onBlur={() => onMentionLeave?.()}
             onClick={(e) => {
+              if (hasActiveTextSelection()) return;
               e.stopPropagation();
-              onMentionClick?.(mention, e.currentTarget);
+              if (onTermClick) {
+                onTermClick(
+                  buildGlossaryLookupPayload(seg, label, blockContext, text),
+                  e.currentTarget,
+                );
+              } else {
+                onMentionClick?.(mention, e.currentTarget);
+              }
             }}
-            className={validRuby ? 'overlay-glossary-chip overlay-ruby-btn' : 'overlay-glossary-chip'}
+            className={
+              showRubyRt
+                ? 'overlay-glossary-chip overlay-ruby-btn'
+                : 'overlay-glossary-chip overlay-term-underline'
+            }
           >
-            {validRuby ? (
+            {showRubyRt && validRuby ? (
               <ruby className="overlay-ruby-term">
                 {label}
                 <rp>(</rp>

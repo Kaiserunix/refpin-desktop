@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import clsx from 'clsx';
-import type { Theme } from '../../domain/desktop';
+import type { RubyTermMode, TermLookupPayload, Theme } from '../../domain/desktop';
 import type { SearchMatch } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
@@ -19,6 +19,7 @@ import type {
   Highlight,
   InlineCitation,
   NormalizedRect,
+  PageTypographyScale,
   ReaderMention,
 } from '../../types/paper';
 import { OverlayBlockView } from './OverlayBlockView';
@@ -47,9 +48,11 @@ export interface PdfPageSheetProps {
   figureRects?: NormalizedRect[];
   keepFigureColor?: boolean;
   peekOriginal?: boolean;
+  rubyTermMode?: RubyTermMode;
   onMentionHover?: (mention: ReaderMention, anchor: HTMLElement) => void;
   onMentionLeave?: () => void;
   onMentionClick?: (mention: ReaderMention, anchor: HTMLElement) => void;
+  onTermClick?: (payload: TermLookupPayload, anchor: HTMLElement) => void;
   onHighlightClick?: (highlight: Highlight, anchor: HTMLElement) => void;
   onRetryBlock?: (pageNumber: number, blockId: string) => void;
 }
@@ -78,6 +81,109 @@ function isRectCenterInside(inner: NormalizedRect, outer: NormalizedRect): boole
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
+}
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+function computeMedian(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+const FOOTNOTE_PREFIX_RE = /^(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+|[*†‡§])\s*\S/;
+
+function isLikelyFootnoteBlock(b: TranslatedBlock): boolean {
+  if (b.isHeading || b.isCaption || b.rect.y < 0.76) return false;
+  return (
+    FOOTNOTE_PREFIX_RE.test((b.translated ?? '').trim()) ||
+    FOOTNOTE_PREFIX_RE.test(b.text.trim())
+  );
+}
+
+/**
+ * Computes a single uniform typographic scale for an entire PDF page from its
+ * median body line height so every non-overflowing body paragraph shares the
+ * exact same `bodyFs` & `bodyLh` (zero ransom-note font bouncing).
+ */
+export function computePageTypographyScale(
+  blocks: readonly TranslatedBlock[],
+  pageWidth: number,
+  pageHeight: number,
+): PageTypographyScale {
+  const translatedPool = blocks.filter((b) => Boolean(b.translated));
+  const pool = translatedPool.length > 0 ? translatedPool : blocks;
+
+  const primaryBody = pool.filter(
+    (b) => !b.isHeading && !b.isCaption && !isLikelyFootnoteBlock(b) && b.lineCount >= 2,
+  );
+  const fallbackBody =
+    primaryBody.length > 0
+      ? primaryBody
+      : pool.filter((b) => !b.isHeading && !b.isCaption && !isLikelyFootnoteBlock(b));
+  const nonHeading = fallbackBody.length > 0 ? fallbackBody : pool.filter((b) => !b.isHeading);
+  const candidates = nonHeading.length > 0 ? nonHeading : pool;
+
+  const lineHeights = candidates
+    .map((b) => (b.rect.height * pageHeight) / Math.max(1, b.lineCount))
+    .filter((v) => Number.isFinite(v) && v > 0);
+
+  const medianBodyLinePx =
+    lineHeights.length > 0
+      ? computeMedian(lineHeights)
+      : Math.max(12, pageHeight * 0.0155);
+
+  const scaleBoost = Math.max(1, pageWidth / 820);
+  const maxBodyFs = 16 * scaleBoost;
+  const bodyFs = round2(Math.max(9.5, Math.min(maxBodyFs, round2(medianBodyLinePx * 0.74))));
+  const bodyLh = 1.38;
+  const headingFs = round2(bodyFs * 1.16);
+  const headingLh = 1.28;
+  const captionFs = round2(Math.max(8.8, round2(bodyFs * 0.88)));
+  const captionLh = 1.32;
+  const footnoteFs = round2(Math.max(8.5, round2(bodyFs * 0.84)));
+  const footnoteLh = 1.28;
+
+  return {
+    bodyFs,
+    bodyLh,
+    headingFs,
+    headingLh,
+    captionFs,
+    captionLh,
+    footnoteFs,
+    footnoteLh,
+    medianBodyLinePx: round2(medianBodyLinePx),
+  };
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, width, height, r);
+    return;
+  }
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
 }
 
 /**
@@ -221,16 +327,20 @@ export const PdfPageSheet = memo(function PdfPageSheet({
   figureRects,
   keepFigureColor,
   peekOriginal = false,
+  rubyTermMode,
   onMentionHover,
   onMentionLeave,
   onMentionClick,
+  onTermClick,
   onHighlightClick,
   onRetryBlock,
 }: PdfPageSheetProps) {
   const { t } = useI18n();
   const theme = usePreferencesStore((s) => s.theme);
   const prefKeepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
+  const prefRubyTermMode = usePreferencesStore((s) => s.translateProfile.rubyTermMode ?? 'smart');
   const effectiveKeepFigureColor = keepFigureColor ?? prefKeepFigureColor;
+  const effectiveRubyTermMode = rubyTermMode ?? prefRubyTermMode;
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const figCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -252,6 +362,14 @@ export const PdfPageSheet = memo(function PdfPageSheet({
       .filter((b) => Boolean(b.translated || b.error))
       .map((b) => guardBlockAgainstFigures(b, figureRects));
   }, [showTranslationOverlay, translatedBlocks, figureRects]);
+
+  const pageTypoScale = useMemo(
+    () =>
+      activeTranslatedBlocks.length > 0
+        ? computePageTypographyScale(activeTranslatedBlocks, pageWidth, pageHeight)
+        : undefined,
+    [activeTranslatedBlocks, pageWidth, pageHeight],
+  );
 
   // Keep non-overlaid mentions (captions, equations, un-translated or errored blocks) interactive
   const mentions = useMemo(() => {
@@ -356,6 +474,13 @@ export const PdfPageSheet = memo(function PdfPageSheet({
     if (!ctx) return;
     ctx.clearRect(0, 0, cw, ch);
 
+    const dpr = Math.max(1, cw / Math.max(1, pageWidth));
+    const cornerRadius = 6 * dpr;
+    const strokeWidth = Math.max(1, dpr);
+    const strokeInset = strokeWidth / 2;
+    const borderColor =
+      theme === 'dark' ? 'rgba(255, 255, 255, 0.11)' : 'rgba(41, 35, 30, 0.09)';
+
     for (const rect of figureRects ?? []) {
       const sx = Math.max(0, Math.floor(rect.x * cw));
       const sy = Math.max(0, Math.floor(rect.y * ch));
@@ -364,9 +489,31 @@ export const PdfPageSheet = memo(function PdfPageSheet({
       const sw = ex - sx;
       const sh = ey - sy;
       if (sw <= 1 || sh <= 1) continue;
+
+      const radius = Math.min(cornerRadius, sw / 4, sh / 4);
+      ctx.save();
+      drawRoundedRectPath(ctx, sx, sy, sw, sh, radius);
+      ctx.clip();
       ctx.drawImage(mainCanvas, sx, sy, sw, sh, sx, sy, sw, sh);
+      ctx.restore();
+
+      if (sw > strokeWidth * 2 && sh > strokeWidth * 2) {
+        ctx.save();
+        drawRoundedRectPath(
+          ctx,
+          sx + strokeInset,
+          sy + strokeInset,
+          sw - strokeWidth,
+          sh - strokeWidth,
+          Math.max(0, radius - strokeInset),
+        );
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = strokeWidth;
+        ctx.stroke();
+        ctx.restore();
+      }
     }
-  }, [shouldBlitFigures, figureRects, scale, pageWidth, pageHeight]);
+  }, [shouldBlitFigures, figureRects, scale, pageWidth, pageHeight, theme]);
 
   // Free offscreen canvas buffers to keep memory flat on 100+ page papers
   useEffect(() => {
@@ -509,7 +656,7 @@ export const PdfPageSheet = memo(function PdfPageSheet({
         className="pdf-image block h-full w-full select-none"
       />
 
-      {/* Lossless unfiltered true-color figure blit layer (active in Dark/Sepia with keepFigureColor) */}
+      {/* Lossless matte rounded true-color figure blit layer (active identically in off/overlay for Dark/Sepia) */}
       <canvas
         ref={figCanvasRef}
         width={0}
@@ -518,7 +665,7 @@ export const PdfPageSheet = memo(function PdfPageSheet({
         data-figure-guard={hasFigureGuards ? 'true' : undefined}
         data-figure-blit-active={shouldBlitFigures ? 'true' : 'false'}
         className={clsx(
-          'pointer-events-none absolute inset-0 z-[2] h-full w-full select-none',
+          'pdf-figure-matte-canvas pointer-events-none absolute inset-0 z-[2] h-full w-full select-none',
           !shouldBlitFigures && 'hidden',
         )}
       />
@@ -553,9 +700,12 @@ export const PdfPageSheet = memo(function PdfPageSheet({
               glossaryMentions={glossaryMentions}
               peekOriginal={peekOriginal}
               pageSurfaceColor={pageSurfaceColor}
+              pageTypoScale={pageTypoScale}
+              rubyTermMode={effectiveRubyTermMode}
               onMentionHover={onMentionHover}
               onMentionLeave={onMentionLeave}
               onMentionClick={onMentionClick}
+              onTermClick={onTermClick}
               onRetry={onRetryBlock}
             />
           ))}
