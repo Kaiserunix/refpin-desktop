@@ -235,7 +235,7 @@ export function PinDock({
       onResetCrop={onResetCrop}
       onRename={onRename}
       className={clsx(
-        'min-w-[340px] flex-1',
+        'min-w-[310px] flex-1',
         className,
         workspaceStage === 'split' && 'max-[1199px]:!min-w-[300px]',
       )}

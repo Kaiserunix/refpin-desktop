@@ -200,8 +200,10 @@ const CANVAS_SCOPED_CSS = `
   z-index: 4;
 }
 .refpin-edge-caption:hover,
-.refpin-edge-caption.selected {
+.refpin-edge-caption.selected,
+.refpin-edge-caption[data-selected='true'] {
   color: var(--paper-ink);
+  z-index: 24;
 }
 .refpin-edge-inline-input {
   position: absolute;
@@ -259,9 +261,10 @@ const CANVAS_SCOPED_CSS = `
 .refpin-card-hover-tools {
   position: absolute;
   top: -12px;
-  right: 8px;
-  transform-origin: right center;
-  transform: translateY(2px) scale(var(--inv-scale, 1));
+  left: 50%;
+  right: auto;
+  transform-origin: center bottom;
+  transform: translateX(-50%) translateY(2px) scale(var(--inv-scale, 1));
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -284,7 +287,7 @@ const CANVAS_SCOPED_CSS = `
 .refpin-pin-card.selected .refpin-card-hover-tools,
 .refpin-pin-card:focus-within .refpin-card-hover-tools {
   opacity: 1;
-  transform: translateY(0) scale(var(--inv-scale, 1));
+  transform: translateX(-50%) scale(var(--inv-scale, 1));
   pointer-events: auto;
 }
 .refpin-card-hover-tools button {
@@ -610,6 +613,7 @@ export function InfinitePinCanvas({
   const cameraGlideTimerRef = useRef<number>();
   const termFitTimerRef = useRef<number>();
   const resizeFitTimerRef = useRef<number>();
+  const newCardFitTimerRef = useRef<number>();
   const ghostVisibleRef = useRef(false);
   const spaceHeldRef = useRef(false);
   const pointerOverCanvasRef = useRef(false);
@@ -628,6 +632,19 @@ export function InfinitePinCanvas({
   scopeRef.current = scope;
   const resolvedTabIdRef = useRef<string | null>(resolvedTabId);
   resolvedTabIdRef.current = resolvedTabId;
+  const worldCardsRef = useRef<CanvasCardItem[]>(worldCards);
+  worldCardsRef.current = worldCards;
+  const stickyCountRef = useRef<number>(stickyCards.length);
+  stickyCountRef.current = stickyCards.length;
+  const prevWorldCardsMetaRef = useRef<{ tabScopeKey: string; ids: Set<string> } | null>(null);
+  const recentPinnedCardRef = useRef<{ id: string; until: number } | null>(null);
+  const lastManualNoteIdRef = useRef<string | null>(null);
+  const freshNoteUndoRef = useRef<{
+    cardId: string;
+    scope: CanvasScope;
+    tabId: string | null;
+    snapshot: unknown;
+  } | null>(null);
   const cardHeightRoRef = useRef<ResizeObserver | null>(null);
   const observedCardElsRef = useRef<Set<HTMLElement>>(new Set());
   const pendingFitRef = useRef<{ needed: boolean; card: CanvasCardItem | null; animate?: boolean }>({
@@ -735,6 +752,8 @@ export function InfinitePinCanvas({
 
     if (tabOrScopeChanged || isExternalViewportHydration) {
       window.clearTimeout(resizeFitTimerRef.current);
+      window.clearTimeout(newCardFitTimerRef.current);
+      recentPinnedCardRef.current = null;
       restoreGraceUntilRef.current = Date.now() + RESTORE_VIEWPORT_GRACE_MS;
       if (tabOrScopeChanged) {
         lastMeasuredSizeRef.current = { width: 0, height: 0 };
@@ -769,6 +788,7 @@ export function InfinitePinCanvas({
       window.clearTimeout(cameraGlideTimerRef.current);
       window.clearTimeout(termFitTimerRef.current);
       window.clearTimeout(resizeFitTimerRef.current);
+      window.clearTimeout(newCardFitTimerRef.current);
       cancelActiveLinkRef.current?.();
     },
     [],
@@ -863,7 +883,7 @@ export function InfinitePinCanvas({
         padTop = 228;
       }
 
-      const padBot = 62;
+      const padBot = 66;
       const availW = Math.max(140, r.width - padLeft - padRight);
       const availH = Math.max(160, r.height - padTop - padBot);
       const spanW = Math.max(1, maxX - minX);
@@ -989,6 +1009,124 @@ export function InfinitePinCanvas({
     }
   }, [scope, resolvedTabId, worldCards]);
 
+  const checkCardOverflowAndFit = useCallback(
+    (cardId: string) => {
+      const vpEl = viewportRef.current;
+      if (!vpEl) return false;
+      const r = vpEl.getBoundingClientRect();
+      if (r.width < 120 || r.height < 80) return false;
+      if (
+        Date.now() < restoreGraceUntilRef.current ||
+        activeInteractionCountRef.current > 0 ||
+        Date.now() - lastWheelZoomAtRef.current < 300 ||
+        vpEl.dataset.panning === 'true' ||
+        vpEl.dataset.linking === 'true' ||
+        vpEl.dataset.marquee === 'true' ||
+        paneRef.current?.dataset.draggingCard === 'true'
+      ) {
+        return false;
+      }
+
+      const cards = worldCardsRef.current;
+      const idx = cards.findIndex((c) => c.id === cardId);
+      if (idx < 0) return false;
+      const card = cards[idx];
+      const box = getCardFallbackRect(card, idx);
+      const domEl = cardsLayerRef.current?.querySelector<HTMLElement>(
+        `[data-card-id="${escapeAttr(card.id)}"]`,
+      );
+      const w = domEl && domEl.offsetWidth > 0 ? domEl.offsetWidth : box.width;
+      const h =
+        domEl && domEl.offsetHeight > 0
+          ? domEl.offsetHeight
+          : (card.canvasHeight ?? FALLBACK_CARD_HEIGHT);
+      const { x: vpX, y: vpY, scale } = vpRef.current;
+      const screenLeft = vpX + box.x * scale;
+      const screenTop = vpY + box.y * scale;
+      const screenRight = vpX + (box.x + w) * scale;
+      const screenBottom = vpY + (box.y + h) * scale;
+      const padLeft = r.width < 420 ? 16 : 24;
+      const hasSticky = stickyCountRef.current > 0;
+      const safeRight = hasSticky
+        ? Math.max(padLeft + 120, r.width - Math.min(252, Math.round(r.width - padLeft - 160)))
+        : r.width - 16;
+      const safeBottom = r.height - 64;
+
+      if (
+        screenBottom > safeBottom ||
+        screenRight > safeRight ||
+        screenLeft < 8 ||
+        screenTop < 8
+      ) {
+        fitViewRef.current(null, true);
+        return true;
+      }
+      return false;
+    },
+    [getCardFallbackRect],
+  );
+
+  // Auto-fit when a newly pinned card (or its height push-down) extends below HUD or right edge
+  useEffect(() => {
+    const tabScopeKey = `${scope}:${resolvedTabId ?? ''}`;
+    const currentIds = new Set(worldCards.map((c) => c.id));
+    const prevMeta = prevWorldCardsMetaRef.current;
+
+    if (!prevMeta || prevMeta.tabScopeKey !== tabScopeKey) {
+      prevWorldCardsMetaRef.current = { tabScopeKey, ids: currentIds };
+      recentPinnedCardRef.current = null;
+      window.clearTimeout(newCardFitTimerRef.current);
+      return;
+    }
+
+    const added = worldCards.filter((c) => !prevMeta.ids.has(c.id));
+    prevWorldCardsMetaRef.current = { tabScopeKey, ids: currentIds };
+
+    if (added.length > 0) {
+      // Never auto-fit during initial reload hydration or restoring previews
+      const isRestoringBatch =
+        added.some((c) => c.previewStatus === 'restoring') ||
+        (prevMeta.ids.size === 0 &&
+          (Date.now() < restoreGraceUntilRef.current || added.length > 1));
+      if (isRestoringBatch) {
+        return;
+      }
+
+      const candidate = added.find((c) => c.id !== lastManualNoteIdRef.current) ?? null;
+      if (!candidate) return;
+
+      recentPinnedCardRef.current = { id: candidate.id, until: Date.now() + 1800 };
+      window.clearTimeout(newCardFitTimerRef.current);
+
+      const graceRemaining = restoreGraceUntilRef.current - Date.now();
+      if (graceRemaining > 0) {
+        // Respect the 750ms reload viewport guard; re-check right after grace expires for rapid pinning
+        if (prevMeta.ids.size > 0 && added.length === 1) {
+          newCardFitTimerRef.current = window.setTimeout(() => {
+            const recent = recentPinnedCardRef.current;
+            if (recent && recent.id === candidate.id && Date.now() <= recent.until) {
+              checkCardOverflowAndFit(candidate.id);
+            }
+          }, graceRemaining + 20);
+        }
+        return;
+      }
+
+      checkCardOverflowAndFit(candidate.id);
+      return;
+    }
+
+    // Re-check a recently pinned card if ResizeObserver height measurement pushed it outside viewport
+    const recent = recentPinnedCardRef.current;
+    if (recent) {
+      if (Date.now() > recent.until || !currentIds.has(recent.id)) {
+        recentPinnedCardRef.current = null;
+      } else if (Date.now() >= restoreGraceUntilRef.current) {
+        checkCardOverflowAndFit(recent.id);
+      }
+    }
+  }, [worldCards, scope, resolvedTabId, checkCardOverflowAndFit]);
+
   // ResizeObserver viewport sync (ref-backed fitView prevents teardown/re-observe loops)
   useEffect(() => {
     const vpEl = viewportRef.current;
@@ -1094,6 +1232,8 @@ export function InfinitePinCanvas({
       const nextX = mx - ((mx - prev.x) / prev.scale) * nextScale;
       const nextY = my - ((my - prev.y) / prev.scale) * nextScale;
       lastWheelZoomAtRef.current = Date.now();
+      recentPinnedCardRef.current = null;
+      window.clearTimeout(newCardFitTimerRef.current);
       vpRef.current = { x: nextX, y: nextY, scale: nextScale };
       applyViewportDom(vpRef.current);
       scheduleViewportCommit();
@@ -1355,6 +1495,8 @@ export function InfinitePinCanvas({
       const vpEl = viewportRef.current;
       if (!vpEl) return;
       vpEl.dataset.panning = 'true';
+      recentPinnedCardRef.current = null;
+      window.clearTimeout(newCardFitTimerRef.current);
       activeInteractionCountRef.current += 1;
       const sx = startEvent.clientX;
       const sy = startEvent.clientY;
@@ -1517,6 +1659,7 @@ export function InfinitePinCanvas({
     const noteX = Math.round(pt.x - DEFAULT_CANVAS_NOTE_WIDTH / 2);
     const noteY = Math.round(pt.y - 42);
     let newId = '';
+    let pushedUndoSnapshot: unknown = null;
 
     if (scope === 'cross') {
       newId = useCrossCanvasStore.getState().addCrossNote({
@@ -1524,9 +1667,13 @@ export function InfinitePinCanvas({
         y: noteY,
         pageNumber: currentPage,
       });
+      const crossStack = useCrossCanvasStore.getState().undoStack;
+      pushedUndoSnapshot = crossStack.length > 0 ? crossStack[crossStack.length - 1] : null;
     } else if (resolvedTabId) {
       const tabs = useTabsStore.getState();
       tabs.pushCanvasUndo(resolvedTabId, t('canvas.undoNote'));
+      const tabStack = useTabsStore.getState().canvasUndoStacks[resolvedTabId];
+      pushedUndoSnapshot = tabStack && tabStack.length > 0 ? tabStack[tabStack.length - 1] : null;
       newId = tabs.addCanvasNote(resolvedTabId, {
         x: noteX,
         y: noteY,
@@ -1535,6 +1682,13 @@ export function InfinitePinCanvas({
     }
 
     if (newId) {
+      lastManualNoteIdRef.current = newId;
+      freshNoteUndoRef.current = {
+        cardId: newId,
+        scope,
+        tabId: resolvedTabId,
+        snapshot: pushedUndoSnapshot,
+      };
       setFreshNoteId(newId);
       setSelectedEdgeId(null);
       setSelectedCardIds([newId]);
@@ -2065,10 +2219,46 @@ export function InfinitePinCanvas({
     (cardId: string) => {
       setFreshNoteId((cur) => (cur === cardId ? null : cur));
       setSelectedCardIds((prev) => prev.filter((id) => id !== cardId));
+      const pendingUndo = freshNoteUndoRef.current;
+      if (pendingUndo?.cardId === cardId) {
+        freshNoteUndoRef.current = null;
+      }
+
       if (scope === 'cross') {
-        useCrossCanvasStore.getState().removeCrossCard(cardId);
+        const cross = useCrossCanvasStore.getState();
+        const top = cross.undoStack.length > 0 ? cross.undoStack[cross.undoStack.length - 1] : null;
+        if (
+          pendingUndo &&
+          pendingUndo.cardId === cardId &&
+          pendingUndo.scope === 'cross' &&
+          pendingUndo.snapshot &&
+          top === pendingUndo.snapshot
+        ) {
+          cross.undoCrossAction();
+        } else {
+          cross.removeCrossCard(cardId);
+        }
       } else if (resolvedTabId) {
         useTabsStore.getState().unpinItem(resolvedTabId, cardId);
+        if (
+          pendingUndo &&
+          pendingUndo.cardId === cardId &&
+          pendingUndo.scope === 'paper' &&
+          pendingUndo.tabId === resolvedTabId &&
+          pendingUndo.snapshot
+        ) {
+          useTabsStore.setState((state) => {
+            const stack = state.canvasUndoStacks[resolvedTabId];
+            if (!stack || stack.length === 0) return state;
+            if (stack[stack.length - 1] !== pendingUndo.snapshot) return state;
+            return {
+              canvasUndoStacks: {
+                ...state.canvasUndoStacks,
+                [resolvedTabId]: stack.slice(0, -1),
+              },
+            };
+          });
+        }
       }
     },
     [scope, resolvedTabId],
@@ -2076,6 +2266,9 @@ export function InfinitePinCanvas({
 
   const handleNoteBlur = useCallback((cardId: string) => {
     setFreshNoteId((cur) => (cur === cardId ? null : cur));
+    if (freshNoteUndoRef.current?.cardId === cardId) {
+      freshNoteUndoRef.current = null;
+    }
   }, []);
 
   const handleJumpCard = useCallback(
@@ -2240,11 +2433,6 @@ export function InfinitePinCanvas({
 
   const handleGhostPinAsset = useCallback(
     (asset: PaperAsset, dropPos?: { x: number; y: number }) => {
-      if (resolvedTabId) {
-        useTabsStore
-          .getState()
-          .pushCanvasUndo(resolvedTabId, t('canvas.undoPin', { title: asset.label }));
-      }
       onPinAsset(asset);
       if (dropPos && resolvedTabId) {
         useTabsStore.getState().updatePinCanvas(resolvedTabId, asset.key, {
@@ -2254,7 +2442,7 @@ export function InfinitePinCanvas({
       }
       markLearned();
     },
-    [resolvedTabId, onPinAsset, markLearned, t],
+    [resolvedTabId, onPinAsset, markLearned],
   );
 
   const handleGhostVisibilityChange = useCallback((shown: boolean) => {

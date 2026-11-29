@@ -1758,3 +1758,169 @@ describe('Wave-3 Hydrogen regressions: reload viewport guard, 0.25 fitView floor
     expect(tabBelowAfter.canvasY).toBeGreaterThanOrEqual(figABefore.canvasY! + 390 + 28);
   });
 });
+
+describe('Wave-4 Hydrogen regressions: PinDock min-w, hover tools centering, edge caption z, empty-note undo, and 5th-card auto-fit', () => {
+  it('uses min-w-[310px] on PinDock canvas host to prevent right-edge clipping at 1200-1270px Split+Terms', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-1' })]);
+    const items = useTabsStore.getState().tabs[0].pinnedItems;
+    const { container } = renderIntoDom(
+      <PinDock
+        tabId={tabId}
+        currentPage={4}
+        citations={[]}
+        assetsMap={{}}
+        items={items}
+        onPinAsset={vi.fn()}
+        onUnpin={vi.fn()}
+        onToggleCollapse={vi.fn()}
+        onMove={vi.fn()}
+        onJump={vi.fn()}
+        onExpandCrop={vi.fn()}
+        onResetCrop={vi.fn()}
+        onClear={vi.fn()}
+      />,
+    );
+    const canvasPane = container.querySelector<HTMLElement>('[data-infinite-canvas="true"]')!;
+    expect(canvasPane.className).toContain('min-w-[310px]');
+    expect(canvasPane.className).not.toContain('min-w-[340px]');
+  });
+
+  it('centers .refpin-card-hover-tools horizontally and lifts .refpin-edge-caption z-index only on hover/selected', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-1' })]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+    const styleTag = container.querySelector('#refpin-infinite-canvas-styles')!;
+    const css = styleTag.textContent ?? '';
+
+    expect(css).toContain('.refpin-card-hover-tools {');
+    expect(css).toContain('left: 50%;');
+    expect(css).toContain('right: auto;');
+    expect(css).toContain('transform-origin: center bottom;');
+    expect(css).toContain('transform: translateX(-50%) scale(var(--inv-scale, 1));');
+
+    // Resting edge caption stays strictly below cards (z-index: 4), lifts to 24 on hover/selected
+    expect(css).toMatch(/\.refpin-edge-caption\s*\{[^}]*z-index:\s*4;/);
+    expect(css).toMatch(
+      /\.refpin-edge-caption:hover,[\s\S]*?\.refpin-edge-caption\.selected,[\s\S]*?\.refpin-edge-caption\[data-selected='true'\]\s*\{[^}]*z-index:\s*24;/,
+    );
+  });
+
+  it('leaves 0 phantom undo entries after 4 auto-reclaimed empty notes while preserving real note undo', () => {
+    const tabId = createTabWithPins([makePin({ id: 'fig-1', canvasX: 40, canvasY: 80 })]);
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} currentPage={4} />);
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 0, width: 900, height: 700 });
+
+    // Seed one real prior undo entry so we can verify blank notes never bury it
+    useTabsStore.getState().pushCanvasUndo(tabId, 'Prior action');
+    expect(useTabsStore.getState().canvasUndoStacks[tabId]).toHaveLength(1);
+
+    // 4 rapid blank dblclick + blur auto-reclaims
+    for (let i = 0; i < 4; i++) {
+      act(() => {
+        viewport.dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true, clientX: 420 + i * 20, clientY: 240 }),
+        );
+      });
+      const note = useTabsStore.getState().tabs[0].pinnedItems.find((p) => p.kind === 'note');
+      expect(note).toBeTruthy();
+      const textarea = container.querySelector<HTMLTextAreaElement>(
+        `[data-note-textarea="${note!.id}"]`,
+      )!;
+      act(() => {
+        textarea.focus();
+        textarea.blur();
+      });
+      expect(useTabsStore.getState().tabs[0].pinnedItems).toHaveLength(1);
+    }
+
+    // 0 phantom "New note" undo entries left behind
+    const stackAfterBlank = useTabsStore.getState().canvasUndoStacks[tabId] ?? [];
+    expect(stackAfterBlank).toHaveLength(1);
+    expect(stackAfterBlank[0].label).toBe('Prior action');
+
+    // A non-empty note MUST still push and retain its undo entry
+    act(() => {
+      viewport.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 500, clientY: 260 }));
+    });
+    const realNote = useTabsStore.getState().tabs[0].pinnedItems.find((p) => p.kind === 'note')!;
+    act(() => {
+      useTabsStore.getState().updatePinCanvas(tabId, realNote.id, { noteText: 'Key insight' });
+    });
+    const realTextarea = container.querySelector<HTMLTextAreaElement>(
+      `[data-note-textarea="${realNote.id}"]`,
+    )!;
+    act(() => {
+      realTextarea.focus();
+      realTextarea.blur();
+    });
+    expect(useTabsStore.getState().tabs[0].pinnedItems).toHaveLength(2);
+    expect(useTabsStore.getState().canvasUndoStacks[tabId]).toHaveLength(2);
+  });
+
+  it('auto-fits when a newly appended 5th card overflows below viewport HUD while respecting the 750ms reload guard', () => {
+    vi.useFakeTimers();
+
+    // 1. Mount with 4 cards and default 92% viewport (x:48, y:80)
+    const tabId = createTabWithPins([
+      makePin({ id: 'fig-1', canvasX: 37, canvasY: 257 }),
+      makePin({ id: 'fig-2', canvasX: 333, canvasY: 257 }),
+      makePin({ id: 'tab-1', canvasX: 333, canvasY: 485 }),
+      makePin({ id: 'eq-1', kind: 'equation', canvasX: 37, canvasY: 565 }),
+    ]);
+    useTabsStore.getState().setCanvasViewport(tabId, { x: 48, y: 80, scale: 0.92 });
+
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 700, top: 40, width: 740, height: 860 });
+
+    // Advance past 750ms reload grace window
+    act(() => {
+      vi.advanceTimersByTime(850);
+    });
+    expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual({ x: 48, y: 80, scale: 0.92 });
+
+    // Append 5th card (`Table 2`) extending below safe viewport bottom (80 + (691 + 185)*0.92 = 885.9 > 860 - 64)
+    act(() => {
+      useTabsStore.getState().pinItem(tabId, {
+        id: 'tab-2',
+        kind: 'table',
+        title: 'Table 2',
+        pageNumber: 8,
+        canvasX: 333,
+        canvasY: 691,
+      });
+    });
+
+    const fitted = useTabsStore.getState().tabs[0].canvasViewport!;
+    expect(fitted).not.toEqual({ x: 48, y: 80, scale: 0.92 });
+    // Table 2 bottom now sits cleanly above the HUD (<= 860 - 64 = 796)
+    expect(fitted.y + (691 + 185) * fitted.scale).toBeLessThanOrEqual(860 - 64);
+
+    vi.useRealTimers();
+  });
+
+  it('never disturbs restored viewport during 750ms reload hydration when pins populate after mount', () => {
+    vi.useFakeTimers();
+
+    const tabId = createTabWithPins([]);
+    const restoredVp = { x: 303.5, y: -83.1, scale: 1.254 };
+    useTabsStore.getState().setCanvasViewport(tabId, restoredVp);
+
+    const { container } = renderIntoDom(<ConnectedCanvas tabId={tabId} />);
+    const viewport = container.querySelector<HTMLDivElement>('[data-canvas-viewport="true"]')!;
+    mockViewportRect(viewport, { left: 0, top: 40, width: 1440, height: 860 });
+
+    // Simulate reload hydration populating 2 restoring pins within 750ms grace window
+    act(() => {
+      vi.advanceTimersByTime(150);
+      useTabsStore.getState().restorePinnedItems(tabId, [
+        makePin({ id: 'r1', canvasX: 37, canvasY: 257, previewStatus: 'restoring' }),
+        makePin({ id: 'r2', canvasX: 333, canvasY: 691, previewStatus: 'restoring' }),
+      ]);
+      vi.advanceTimersByTime(1200);
+    });
+
+    expect(useTabsStore.getState().tabs[0].canvasViewport).toEqual(restoredVp);
+    vi.useRealTimers();
+  });
+});

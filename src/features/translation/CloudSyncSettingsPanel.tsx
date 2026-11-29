@@ -243,7 +243,12 @@ export function CloudSyncSettingsPanel({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium text-paper-ink">{title}</span>
-                  <span className="mt-0.5 block text-[11px] leading-relaxed text-paper-muted">
+                  <span
+                    className={clsx(
+                      'mt-0.5 block text-[11px] leading-relaxed',
+                      selected ? 'text-[var(--paper-ink-2)]' : 'text-paper-muted',
+                    )}
+                  >
                     {desc}
                   </span>
                 </span>
@@ -284,7 +289,7 @@ export function CloudSyncSettingsPanel({
               {selected && mode === 'webdav' && (
                 <div className="space-y-2 border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
                   <label className="block">
-                    <span className="text-[11px] font-medium text-paper-muted">
+                    <span className="text-[11px] font-medium text-[var(--paper-ink-2)]">
                       {t('sync.webdavUrlLabel')}
                     </span>
                     <input
@@ -297,7 +302,7 @@ export function CloudSyncSettingsPanel({
                   </label>
                   <div className="grid items-end gap-2 sm:grid-cols-2">
                     <label className="block">
-                      <span className="text-[11px] font-medium leading-snug text-paper-muted">
+                      <span className="text-[11px] font-medium leading-snug text-[var(--paper-ink-2)]">
                         {t('sync.webdavUserLabel')}
                       </span>
                       <input
@@ -309,7 +314,7 @@ export function CloudSyncSettingsPanel({
                       />
                     </label>
                     <label className="block">
-                      <span className="flex items-baseline justify-between gap-1.5 text-[11px] font-medium leading-snug text-paper-muted">
+                      <span className="flex items-baseline justify-between gap-1.5 text-[11px] font-medium leading-snug text-[var(--paper-ink-2)]">
                         <span>{t('sync.webdavPassLabel')}</span>
                         {credentialStatus?.webdavPassword && (
                           <button

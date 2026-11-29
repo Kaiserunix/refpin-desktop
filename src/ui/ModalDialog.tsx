@@ -1,5 +1,7 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
+
+const BACKDROP_DISMISS_GUARD_MS = 280;
 
 interface ModalDialogProps {
   open: boolean;
@@ -12,8 +14,9 @@ interface ModalDialogProps {
 
 /**
  * Native top-layer modal dialog using `<dialog>.showModal()`.
- * Uses `closedby="any"` where supported and a coordinate-based pointerdown/pointerup fallback
- * so text selection drags ending on the backdrop never accidentally dismiss the modal.
+ * Uses `closedby="any"` where supported (armed after a 280ms open guard so double-clicking a
+ * trigger never self-dismisses on the outer backdrop) and a coordinate-based pointerdown/pointerup
+ * fallback so text selection drags ending on the backdrop never accidentally dismiss the modal.
  */
 export function ModalDialog({
   open,
@@ -26,12 +29,19 @@ export function ModalDialog({
   const ref = useRef<HTMLDialogElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
+  const openedAtRef = useRef(0);
+  const backdropDismissReadyRef = useRef(false);
+  const [backdropDismissReady, setBackdropDismissReady] = useState(false);
 
-  // Capture trigger focus synchronously before `<dialog>` children mount or claim autoFocus
-  if (open && !wasOpenRef.current && previousFocusRef.current === null && typeof document !== 'undefined') {
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
-      previousFocusRef.current = active;
+  // Capture trigger focus & open timestamp synchronously before `<dialog>` children mount or claim autoFocus
+  if (open && !wasOpenRef.current) {
+    openedAtRef.current = performance.now();
+    backdropDismissReadyRef.current = false;
+    if (previousFocusRef.current === null && typeof document !== 'undefined') {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
+        previousFocusRef.current = active;
+      }
     }
   }
 
@@ -39,11 +49,22 @@ export function ModalDialog({
     const dialog = ref.current;
     if (open) {
       wasOpenRef.current = true;
+      openedAtRef.current = performance.now();
+      backdropDismissReadyRef.current = false;
+      setBackdropDismissReady(false);
       if (dialog && !dialog.open) {
         dialog.showModal();
       }
-      return;
+      const guardTimer = window.setTimeout(() => {
+        backdropDismissReadyRef.current = true;
+        setBackdropDismissReady(true);
+      }, BACKDROP_DISMISS_GUARD_MS);
+      return () => {
+        window.clearTimeout(guardTimer);
+      };
     }
+    backdropDismissReadyRef.current = false;
+    setBackdropDismissReady(false);
     if (dialog && dialog.open) {
       dialog.close();
     }
@@ -99,16 +120,28 @@ export function ModalDialog({
     if (!dialog || !open) return;
     if ('closedBy' in HTMLDialogElement.prototype) return;
 
+    const isWithinOpenGuard = () =>
+      !backdropDismissReadyRef.current &&
+      performance.now() - openedAtRef.current < BACKDROP_DISMISS_GUARD_MS;
     const isOutside = (e: PointerEvent) => {
       const r = dialog.getBoundingClientRect();
       return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
     };
     let pressedOutside = false;
     const onDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e);
+      if (isWithinOpenGuard()) {
+        pressedOutside = false;
+        return;
+      }
+      pressedOutside = e.target === dialog && isOutside(e);
     };
     const onUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e)) onClose();
+      if (isWithinOpenGuard()) {
+        pressedOutside = false;
+        return;
+      }
+      if (pressedOutside && e.target === dialog && isOutside(e)) onClose();
+      pressedOutside = false;
     };
     dialog.addEventListener('pointerdown', onDown);
     dialog.addEventListener('pointerup', onUp);
@@ -125,7 +158,7 @@ export function ModalDialog({
       ref={ref}
       aria-labelledby={titleId}
       aria-label={!titleId ? ariaLabel : undefined}
-      {...({ closedby: 'any' } as Record<string, string>)}
+      {...({ closedby: backdropDismissReady ? 'any' : 'closerequest' } as Record<string, string>)}
       onCancel={(event) => {
         event.preventDefault();
         event.stopPropagation();

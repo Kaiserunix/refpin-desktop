@@ -343,6 +343,7 @@ export function SelectionToolbar({
     try {
       await navigator.clipboard.writeText(active.cleanText);
       useOverlayStore.getState().showToast(t('selection.copiedClean'));
+      window.getSelection()?.removeAllRanges();
       dismiss();
     } catch {
       useOverlayStore.getState().showToast(t('copy.failed'));

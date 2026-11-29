@@ -972,7 +972,12 @@ export function CommandPaletteDialog({
                               )}
                             </div>
                             {(item.subtitleNode ?? item.subtitle) && (
-                              <p className="mt-0.5 truncate text-[11px] text-paper-muted">
+                              <p
+                                className={clsx(
+                                  'mt-0.5 truncate text-[11px]',
+                                  active ? 'text-[var(--paper-ink-2)]' : 'text-paper-muted',
+                                )}
+                              >
                                 {item.subtitleNode ?? item.subtitle}
                               </p>
                             )}

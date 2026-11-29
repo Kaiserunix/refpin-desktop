@@ -428,14 +428,14 @@ export function useDesktopTranslation(
     const rawReady = profileConfiguredRef.current || isProfileReadyForTranslation(rawProfileRef.current);
 
     // In Bilingual (`split`) mode when unconfigured, let BilingualSidePane display its
-    // inline cold-start setup card without ambushing the user with a blocking modal.
+    // inline cold-start setup card without ambushing the user with a blocking modal or error hairline.
     if (!rawReady && modeRef.current === 'split') {
       const existing = useTranslationStore.getState().getTabState(resolvedTabId);
       const hasBlocksOnCurrent = (existing.blocksByPage[currentPageRef.current]?.length ?? 0) > 0;
       if (!hasBlocksOnCurrent || !allowOfflineFallbackRef.current) {
         useTranslationStore.getState().patchTabState(resolvedTabId, {
           running: false,
-          error: hasBlocksOnCurrent ? null : t('translate.missingConfigPrompt'),
+          error: null,
         });
         return;
       }
@@ -446,7 +446,7 @@ export function useDesktopTranslation(
     if (!isProfileReadyForTranslation(cfg)) {
       useTranslationStore.getState().patchTabState(resolvedTabId, {
         running: false,
-        error: t('translate.missingConfigPrompt'),
+        error: modeRef.current === 'split' ? null : t('translate.missingConfigPrompt'),
       });
       if (modeRef.current !== 'split') {
         onMissingConfigRef.current?.();
@@ -760,7 +760,9 @@ export function useDesktopTranslation(
 
       const cfg = profileRef.current;
       if (!isProfileReadyForTranslation(cfg)) {
-        store.patchTabState(resolvedTabId, { error: t('translate.missingConfigPrompt') });
+        store.patchTabState(resolvedTabId, {
+          error: modeRef.current === 'split' ? null : t('translate.missingConfigPrompt'),
+        });
         if (modeRef.current !== 'split') {
           onMissingConfigRef.current?.();
         }

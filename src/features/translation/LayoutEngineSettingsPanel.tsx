@@ -40,7 +40,7 @@ export function LayoutEngineSettingsPanel({
   hasStoredToken = false,
   onClearStoredToken,
 }: LayoutEngineSettingsPanelProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [checkingOnnx, setCheckingOnnx] = useState(false);
@@ -110,8 +110,23 @@ export function LayoutEngineSettingsPanel({
 
   const handleProbeEndpoint = async () => {
     const endpoint = draft.externalEndpoint.trim();
-    if (!endpoint) {
-      setProbeResult({ ok: false, msg: t('translate.invalidConfig') });
+    const validEndpoint = (() => {
+      if (!endpoint) return false;
+      try {
+        const parsed = new URL(endpoint);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    })();
+    if (!validEndpoint) {
+      setProbeResult({
+        ok: false,
+        msg:
+          locale === 'zh-CN'
+            ? '请输入有效的 HTTP(S) 服务端点地址。'
+            : 'Enter a valid HTTP(S) endpoint URL.',
+      });
       return;
     }
     setProbing(true);
@@ -220,7 +235,12 @@ export function LayoutEngineSettingsPanel({
                       {badge}
                     </span>
                   </span>
-                  <span className="mt-0.5 block text-[11px] leading-relaxed text-paper-muted">
+                  <span
+                    className={clsx(
+                      'mt-0.5 block text-[11px] leading-relaxed',
+                      selected ? 'text-[var(--paper-ink-2)]' : 'text-paper-muted',
+                    )}
+                  >
                     {desc}
                   </span>
                 </span>
@@ -241,7 +261,7 @@ export function LayoutEngineSettingsPanel({
               {selected && kind === 'local_onnx' && (
                 <div className="border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-paper-muted">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--paper-ink-2)]">
                       <Sparkles className="h-3 w-3 text-paper-gold" />
                       {onnxStatus?.onnxCompiled && onnxStatus.onnxModelReady
                         ? t('layout.onnxCompiledReady')
@@ -266,7 +286,7 @@ export function LayoutEngineSettingsPanel({
                   {onnxNotice && (
                     <p
                       role="status"
-                      className="mt-2 break-all rounded-lg border border-[color:var(--hairline)] bg-paper-card/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted"
+                      className="mt-2 break-all rounded-lg border border-[color:var(--hairline)] bg-paper-card/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--paper-ink-2)]"
                     >
                       {onnxNotice}
                     </p>
@@ -278,7 +298,7 @@ export function LayoutEngineSettingsPanel({
               {selected && kind === 'external_api' && (
                 <div className="space-y-2.5 border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
                   <div>
-                    <span className="text-[11px] font-medium text-paper-muted">
+                    <span className="text-[11px] font-medium text-[var(--paper-ink-2)]">
                       {t('layout.presetLabel')}
                     </span>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -291,7 +311,7 @@ export function LayoutEngineSettingsPanel({
                             'rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
                             draft.externalPreset === preset.id
                               ? 'border-[color:var(--amber-line)] bg-paper-card text-paper-goldtext'
-                              : 'border-[color:var(--hairline)] bg-paper-card/55 text-paper-muted hover:border-[color:var(--hairline-strong)] hover:text-paper-ink',
+                              : 'border-[color:var(--hairline)] bg-paper-card/55 text-[var(--paper-ink-2)] hover:border-[color:var(--hairline-strong)] hover:text-paper-ink',
                           )}
                         >
                           {preset.label}
@@ -302,7 +322,7 @@ export function LayoutEngineSettingsPanel({
 
                   <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
                     <label className="block">
-                      <span className="text-[11px] font-medium text-paper-muted">
+                      <span className="text-[11px] font-medium text-[var(--paper-ink-2)]">
                         {t('layout.endpointLabel')}
                       </span>
                       <input
@@ -327,7 +347,7 @@ export function LayoutEngineSettingsPanel({
                   </div>
 
                   <label className="block">
-                    <span className="flex items-center justify-between gap-1 text-[11px] font-medium text-paper-muted">
+                    <span className="flex items-center justify-between gap-1 text-[11px] font-medium text-[var(--paper-ink-2)]">
                       <span className="truncate">{t('layout.apiKeyLabel')}</span>
                       {hasStoredToken && onClearStoredToken && (
                         <button

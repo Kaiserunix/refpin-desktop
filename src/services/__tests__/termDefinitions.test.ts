@@ -314,6 +314,9 @@ describe('termDefinitions: lookupTermDefinition & getDomainLabel', () => {
     expect(synthesizedCollision?.id).toBe('glossary:PD');
     expect(synthesizedCollision?.summaryZh).toContain('Parkinson Disease');
     expect(synthesizedCollision?.summaryZh).toContain('第 2 页');
+    expect(synthesizedCollision?.summaryEn).toBe(
+      'Abbreviation/term defined on page 2: PD stands for Parkinson Disease.',
+    );
     expect(synthesizedCollision?.intuitionZh).toBe(collidingGlossary.contextSentence);
 
     // Paper-defined custom math symbol
@@ -330,6 +333,9 @@ describe('termDefinitions: lookupTermDefinition & getDomainLabel', () => {
     expect(synthesizedSym?.domain).toBe('math');
     expect(synthesizedSym?.isSymbol).toBe(true);
     expect(synthesizedSym?.summaryZh).toContain('effective thermal conductivity');
+    expect(synthesizedSym?.summaryEn).toBe(
+      'Symbol defined on page 5: κ_eff stands for effective thermal conductivity.',
+    );
 
     // Unknown query returns null
     expect(lookupTermDefinition({ en: 'completely-unknown-xyz-term' })).toBeNull();

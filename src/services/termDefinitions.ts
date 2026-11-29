@@ -9,6 +9,7 @@ export interface TermDefinitionRecord {
   en: string;
   domain: TermDomain;
   summaryZh: string;
+  summaryEn?: string;
   intuitionZh?: string;
   formulaHint?: string;
   aliases?: readonly string[];
@@ -1597,6 +1598,14 @@ function synthesizeFromGlossaryEntry(entry: GlossaryEntry): TermDefinitionRecord
       ? `${pagePrefix}${kindLabel}：${term} 表示 ${expansion}。`
       : `${pagePrefix}${kindLabel}：${term || expansion}。`;
 
+  const enKindLabel = isSymbol ? 'Symbol' : 'Abbreviation/term';
+  const enPageClause =
+    entry.definedPage > 0 ? `defined on page ${entry.definedPage}` : 'defined in this paper';
+  const summaryEn =
+    term && expansion && term !== expansion
+      ? `${enKindLabel} ${enPageClause}: ${term} stands for ${expansion}.`
+      : `${enKindLabel} ${enPageClause}: ${term || expansion}.`;
+
   const aliasSet = new Set<string>();
   if (term && term !== zh && term !== en) aliasSet.add(term);
   if (expansion && expansion !== zh && expansion !== en) aliasSet.add(expansion);
@@ -1607,6 +1616,7 @@ function synthesizeFromGlossaryEntry(entry: GlossaryEntry): TermDefinitionRecord
     en,
     domain: isSymbol ? 'math' : 'general',
     summaryZh,
+    summaryEn,
     ...(context ? { intuitionZh: context } : {}),
     ...(aliasSet.size > 0 ? { aliases: Array.from(aliasSet) } : {}),
     isSymbol,

@@ -1713,7 +1713,11 @@ export function TermInspectorPane({
               <span>{t('terms.offlineDef')}</span>
             </h4>
             <p className="text-[12.5px] leading-[1.72] text-[var(--paper-ink-2)]">
-              {renderTextWithMath(offlineDef.summaryZh)}
+              {renderTextWithMath(
+                langShort === 'en' && offlineDef.summaryEn
+                  ? offlineDef.summaryEn
+                  : offlineDef.summaryZh,
+              )}
             </p>
           </div>
 

@@ -106,6 +106,17 @@ function formatByteSize(bytes?: number): string | null {
   return `${Math.round(mb)} MB`;
 }
 
+function isValidHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function TranslateSettingsDialog({ open, onClose, initialTab = 'translation' }: Props) {
   const { locale, t } = useI18n();
   const titleId = useId();
@@ -113,6 +124,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   const tabLayoutId = useId();
   const tabSyncId = useId();
   const baseUrlInputRef = useRef<HTMLInputElement>(null);
+  const modelInputRef = useRef<HTMLInputElement>(null);
 
   const profile = usePreferencesStore((s) => s.translateProfile);
   const setTranslateProfile = usePreferencesStore((s) => s.setTranslateProfile);
@@ -134,6 +146,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
 
@@ -161,6 +174,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     setSyncDraft(cloudSyncConfig);
     setE2ePassphrase('');
     setTestResult(null);
+    setValidationError(null);
     setCacheNotice(null);
     void refreshCredentialStatus();
     if (profile.providerKind === 'openai_compat') {
@@ -207,6 +221,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
 
   const switchProviderKind = (nextKind: TranslateProviderKind) => {
     setTestResult(null);
+    setValidationError(null);
     setDraft((prev) => {
       if (prev.providerKind === nextKind) return prev;
       if (prev.providerKind === 'openai_compat') {
@@ -257,6 +272,34 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
 
   const handleSave = (event: FormEvent) => {
     event.preventDefault();
+    const translationEdited =
+      draft.providerKind !== profile.providerKind ||
+      draft.apiBaseUrl !== profile.apiBaseUrl ||
+      draft.model !== profile.model;
+    const translationValid =
+      draft.providerKind === 'deterministic_eval' ||
+      (isValidHttpUrl(draft.apiBaseUrl) && Boolean(draft.model.trim()));
+
+    if (
+      draft.providerKind !== 'deterministic_eval' &&
+      !translationValid &&
+      (sectionTab === 'translation' || translationEdited)
+    ) {
+      setValidationError(t('translate.invalidConfig'));
+      if (sectionTab !== 'translation') {
+        setSectionTab('translation');
+      }
+      window.requestAnimationFrame(() => {
+        if (!isValidHttpUrl(draft.apiBaseUrl)) {
+          baseUrlInputRef.current?.focus();
+        } else {
+          modelInputRef.current?.focus();
+        }
+      });
+      return;
+    }
+
+    setValidationError(null);
     const rubyTermMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
     const isDesktop = desktopAdapter.isDesktop();
     const llmSecret = draft.providerKind === 'ollama' ? '' : draft.apiKey.trim();
@@ -281,23 +324,25 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       }
     }
 
-    const sanitized: TranslateProfile =
-      draft.providerKind === 'deterministic_eval'
-        ? {
-            ...draft,
-            apiBaseUrl: DEFAULT_EVAL_BASE_URL,
-            model: DEFAULT_EVAL_MODEL,
-            stressFactor: draft.stressFactor ?? 1.08,
-            rubyTermMode,
-          }
-        : {
-            ...draft,
-            apiBaseUrl: draft.apiBaseUrl.trim(),
-            model: draft.model.trim(),
-            apiKey: isDesktop ? '' : llmSecret,
-            rubyTermMode,
-          };
-    setTranslateProfile(sanitized);
+    if (translationValid) {
+      const sanitized: TranslateProfile =
+        draft.providerKind === 'deterministic_eval'
+          ? {
+              ...draft,
+              apiBaseUrl: DEFAULT_EVAL_BASE_URL,
+              model: DEFAULT_EVAL_MODEL,
+              stressFactor: draft.stressFactor ?? 1.08,
+              rubyTermMode,
+            }
+          : {
+              ...draft,
+              apiBaseUrl: draft.apiBaseUrl.trim(),
+              model: draft.model.trim(),
+              apiKey: isDesktop ? '' : llmSecret,
+              rubyTermMode,
+            };
+      setTranslateProfile(sanitized);
+    }
     setLayoutParserConfig(
       isDesktop ? { ...layoutDraft, externalApiKey: '' } : layoutDraft,
     );
@@ -389,7 +434,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       titleId={titleId}
       className="w-[min(36rem,94vw)] overflow-hidden"
     >
-      <form onSubmit={handleSave} className="flex max-h-[85vh] flex-col text-xs text-paper-ink">
+      <form noValidate onSubmit={handleSave} className="flex max-h-[85vh] flex-col text-xs text-paper-ink">
         {/* Pinned Header + Unified 3-Section Settings Tabs */}
         <div className="shrink-0 px-5 pt-4">
           {/* Header aligned with RefPin Logo D optical design language */}
@@ -600,7 +645,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   />
                   <span>{label}</span>
                   {kind === 'ollama' && ollamaModels.length > 0 && (
-                    <span className="shrink-0 rounded-full bg-[var(--amber-soft)] px-1.5 font-mono text-[10px] text-paper-goldtext">
+                    <span className="shrink-0 rounded-md bg-[var(--amber-soft)] px-1.5 font-mono text-[10px] text-paper-goldtext">
                       {ollamaModels.length}
                     </span>
                   )}
@@ -623,14 +668,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                       key={preset.id}
                       type="button"
                       aria-pressed={isActive}
-                      onClick={() =>
+                      onClick={() => {
+                        setValidationError(null);
                         setDraft((prev) => ({
                           ...prev,
                           providerKind: 'openai_compat',
                           apiBaseUrl: preset.apiBaseUrl,
                           model: preset.model,
-                        }))
-                      }
+                        }));
+                      }}
                       className={clsx(
                         'rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors',
                         isActive
@@ -676,8 +722,12 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                 ref={baseUrlInputRef}
                 type="url"
                 required
+                aria-invalid={Boolean(validationError && !isValidHttpUrl(draft.apiBaseUrl))}
                 value={draft.apiBaseUrl}
-                onChange={(e) => setDraft({ ...draft, apiBaseUrl: e.target.value })}
+                onChange={(e) => {
+                  setValidationError(null);
+                  setDraft({ ...draft, apiBaseUrl: e.target.value });
+                }}
                 placeholder="https://api.deepseek.com/v1"
                 className={fieldClass}
               />
@@ -687,9 +737,14 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
               <label className="block text-paper-muted">
                 {t('translate.modelName')}
                 <input
+                  ref={modelInputRef}
                   required
+                  aria-invalid={Boolean(validationError && !draft.model.trim())}
                   value={draft.model}
-                  onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                  onChange={(e) => {
+                    setValidationError(null);
+                    setDraft({ ...draft, model: e.target.value });
+                  }}
                   placeholder={t('translate.modelHint')}
                   className={fieldClass}
                 />
@@ -806,10 +861,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
               <label className="block text-paper-muted">
                 {t('translate.endpoint')}
                 <input
+                  ref={baseUrlInputRef}
                   type="url"
                   required
+                  aria-invalid={Boolean(validationError && !isValidHttpUrl(draft.apiBaseUrl))}
                   value={draft.apiBaseUrl}
-                  onChange={(e) => setDraft({ ...draft, apiBaseUrl: e.target.value })}
+                  onChange={(e) => {
+                    setValidationError(null);
+                    setDraft({ ...draft, apiBaseUrl: e.target.value });
+                  }}
                   placeholder={DEFAULT_OLLAMA_BASE_URL}
                   className={fieldClass}
                 />
@@ -818,9 +878,14 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
               <label className="block text-paper-muted">
                 {t('translate.modelName')}
                 <input
+                  ref={modelInputRef}
                   required
+                  aria-invalid={Boolean(validationError && !draft.model.trim())}
                   value={draft.model}
-                  onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                  onChange={(e) => {
+                    setValidationError(null);
+                    setDraft({ ...draft, model: e.target.value });
+                  }}
                   placeholder="qwen2.5:7b"
                   className={fieldClass}
                 />
@@ -833,6 +898,16 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         {draft.providerKind === 'deterministic_eval' && (
           <div className="mt-3 rounded-xl border border-[color:var(--amber-line)] bg-[var(--amber-soft)] p-3">
             <p className="leading-relaxed text-paper-ink">{t('translate.evalPreviewHint')}</p>
+          </div>
+        )}
+
+        {validationError && (
+          <div
+            role="alert"
+            data-settings-validation-error="true"
+            className="mt-3 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-paper-ink"
+          >
+            {validationError}
           </div>
         )}
 

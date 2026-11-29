@@ -671,4 +671,50 @@ describe('explanationContext & aiExplainer term prompt support', () => {
     expect(streamed.cached).toBe(false);
     expect(streamed.markdown).toBe(deterministicMd);
   });
+
+  it('renders localized EN summaryEn for synthesized offline glossary fallbacks in EN locale', () => {
+    const tabId = createTestTab();
+    const wsjGlossary: Record<string, GlossaryEntry> = {
+      WSJ: {
+        term: 'WSJ',
+        expansion: 'Wall Street Journal',
+        contextSentence: 'We trained on the Wall Street Journal (WSJ) portion of the Penn Treebank.',
+        definedPage: 9,
+        definedRect: RECT_P5,
+        kind: 'acronym',
+      },
+    };
+    useTabsStore.getState().inspectTerm(tabId, {
+      key: 'WSJ',
+      zh: 'WSJ',
+      en: 'Wall Street Journal',
+      sourceKind: 'glossary',
+      sourcePage: 9,
+    });
+
+    setLocale('en');
+    const { container } = renderIntoDom(
+      <TermInspectorPane
+        tabId={tabId}
+        glossaryMap={wsjGlossary}
+        glossaryMentionsByPage={{}}
+        backlinksMap={{}}
+        paperHash="hash-attention"
+        paperTitle="Attention Is All You Need"
+        onJump={vi.fn()}
+      />,
+    );
+
+    const dictLayer = container.querySelector('[data-term-layer="dictionary"]');
+    expect(dictLayer).not.toBeNull();
+    expect(dictLayer!.textContent).toContain(
+      'Abbreviation/term defined on page 9: WSJ stands for Wall Street Journal.',
+    );
+    expect(dictLayer!.textContent).not.toContain('论文第 9 页');
+
+    act(() => {
+      setLocale('zh-CN');
+    });
+    expect(dictLayer!.textContent).toContain('论文第 9 页定义的缩写/术语：WSJ 表示 Wall Street Journal。');
+  });
 });
