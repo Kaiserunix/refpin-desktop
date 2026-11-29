@@ -198,7 +198,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     if (block.segments?.length) {
       let total = 0;
       for (const seg of block.segments) {
-        if (seg.kind === 'text' || seg.kind === 'math') {
+        if (seg.kind === 'text' || seg.kind === 'math' || seg.kind === 'ruby') {
           total += measureVisualEmUnits(seg.text);
         } else if (seg.kind === 'citation') {
           total += measureVisualEmUnits(seg.label || seg.citation.rawText) * 0.9 + 0.9;

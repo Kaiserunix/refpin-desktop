@@ -49,6 +49,17 @@ export function OverlayRichText({
           return <Fragment key={idx}>{seg.text}</Fragment>;
         }
 
+        if (seg.kind === 'ruby') {
+          return (
+            <ruby key={idx} data-segment-kind="ruby">
+              {seg.text}
+              <rp>(</rp>
+              <rt>{seg.ruby}</rt>
+              <rp>)</rp>
+            </ruby>
+          );
+        }
+
         if (seg.kind === 'math') {
           return (
             <span

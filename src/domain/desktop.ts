@@ -21,6 +21,7 @@ export type DrawerSection = 'assets' | 'outline' | 'glossary' | 'highlights';
 export type TranslateViewMode = 'off' | 'overlay' | 'split';
 export type TranslateTargetLang = 'zh-CN' | 'en';
 export type TranslateProviderKind = 'openai_compat' | 'ollama' | 'deterministic_eval';
+export type RubyTermMode = 'smart' | 'all' | 'off';
 
 export interface TranslateProfile {
   providerKind: TranslateProviderKind;
@@ -31,6 +32,7 @@ export interface TranslateProfile {
   concurrency: number;
   useGlossaryPrompt: boolean;
   stressFactor?: number;
+  rubyTermMode?: RubyTermMode;
 }
 
 export const DEFAULT_TRANSLATE_PROFILE: TranslateProfile = {
@@ -42,6 +44,7 @@ export const DEFAULT_TRANSLATE_PROFILE: TranslateProfile = {
   concurrency: 3,
   useGlossaryPrompt: true,
   stressFactor: 1.08,
+  rubyTermMode: 'smart',
 };
 
 export const TRANSLATE_PRESETS = [

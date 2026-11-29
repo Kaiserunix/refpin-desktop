@@ -212,11 +212,20 @@ export interface PageLayoutZones {
 
 export type RichSegment =
   | { kind: 'text'; text: string }
+  | {
+      kind: 'ruby';
+      text: string;
+      ruby: string;
+      termId?: string;
+      entry?: GlossaryEntry;
+      mention?: GlossaryMention;
+    }
   | { kind: 'citation'; citation: InlineCitation; label: string }
   | {
       kind: 'glossary';
       term: string;
       label: string;
+      ruby?: string;
       entry?: GlossaryEntry;
       mention?: GlossaryMention;
     }

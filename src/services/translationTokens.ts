@@ -444,7 +444,9 @@ function normalizeSegments(segments: RichSegment[]): RichSegment[] {
 
 export function segmentsToPlainText(segments: RichSegment[]): string {
   return segments
-    .map((seg) => (seg.kind === 'text' || seg.kind === 'math' ? seg.text : seg.label))
+    .map((seg) =>
+      seg.kind === 'text' || seg.kind === 'math' || seg.kind === 'ruby' ? seg.text : seg.label,
+    )
     .join('');
 }
 
