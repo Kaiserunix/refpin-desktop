@@ -1803,13 +1803,18 @@ function translateChunkDeterministicEn(chunk: string): string {
   return out.replace(/\s{2,}/g, ' ').trim();
 }
 
-function ensureAllAnchorsPreserved(output: string, sourceTokenized: string): string {
+function ensureAllAnchorsPreserved(
+  output: string,
+  sourceTokenized: string,
+  opts?: { skipMath?: boolean },
+): string {
   const expectedAnchors = sourceTokenized.match(ANCHOR_TOKEN_RE) ?? [];
   if (expectedAnchors.length === 0) return output;
 
   let result = output;
   const missing: string[] = [];
   for (const anchor of expectedAnchors) {
+    if (opts?.skipMath && anchor.startsWith('[[M')) continue;
     if (!result.includes(anchor)) {
       missing.push(anchor);
     }
@@ -1895,7 +1900,8 @@ export function translateDeterministicEval(
   if (showcaseHit) {
     let result =
       targetLang === 'zh-CN' ? normalizeChineseTypography(showcaseHit) : showcaseHit.trim();
-    result = ensureAllAnchorsPreserved(result, clean);
+    // Curated Chinese showcase translations already format math cleanly; enforce interactive C/G anchors only
+    result = ensureAllAnchorsPreserved(result, clean, { skipMath: true });
     if (factor >= 1.2 && !isShortHeading) {
       result = appendCompleteStressClauses(result, clean, targetLang, factor, isShortHeading);
     }

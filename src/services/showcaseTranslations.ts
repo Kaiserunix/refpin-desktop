@@ -386,44 +386,82 @@ function parseAnchors(anchorSource: string): ParsedAnchor[] {
   return anchors;
 }
 
-function findContextEnd(refText: string, beforeCtx: string, minPos: number): number {
-  if (!beforeCtx) return minPos;
-  const lengths = [22, 16, 12, 8, 5, 3, 2, 1];
+function findAllContextEnds(refText: string, beforeCtx: string, minPos: number): number[] {
+  if (!beforeCtx) return [minPos];
+  const minLen = beforeCtx.trim().length >= 8 ? 5 : 1;
+  const lengths = [36, 28, 22, 16, 12, 8, 5, 3, 2, 1].filter((l) => l >= minLen);
   for (const len of lengths) {
     if (beforeCtx.length < len) continue;
     const needle = beforeCtx.slice(-len);
     if (!needle.trim()) continue;
-    const idx = refText.indexOf(needle, minPos);
-    if (idx >= 0) {
-      return idx + needle.length;
+    const hits: number[] = [];
+    let pos = minPos;
+    while (pos <= refText.length) {
+      const idx = refText.indexOf(needle, pos);
+      if (idx < 0) break;
+      hits.push(idx + needle.length);
+      pos = idx + 1;
     }
+    if (hits.length > 0) return hits;
   }
   const lastWordMatch = beforeCtx.match(/([A-Za-z0-9]+)\W*$/);
   if (lastWordMatch) {
-    const w = lastWordMatch[1];
-    const idx = refText.toLowerCase().indexOf(w.toLowerCase(), minPos);
-    if (idx >= 0) {
+    const w = lastWordMatch[1].toLowerCase();
+    const refLower = refText.toLowerCase();
+    const tailPunct = beforeCtx.slice(beforeCtx.lastIndexOf(lastWordMatch[1]) + lastWordMatch[1].length);
+    const hits: number[] = [];
+    let pos = minPos;
+    while (pos <= refLower.length) {
+      const idx = refLower.indexOf(w, pos);
+      if (idx < 0) break;
       let end = idx + w.length;
-      const tailPunct = beforeCtx.slice(beforeCtx.lastIndexOf(w) + w.length);
       if (tailPunct && refText.slice(end, end + tailPunct.length) === tailPunct) {
         end += tailPunct.length;
       }
-      return end;
+      hits.push(end);
+      pos = idx + 1;
     }
+    if (hits.length > 0) return hits;
   }
-  return -1;
+  return [];
 }
 
 function findContextStart(refText: string, afterCtx: string, minPos: number): number {
   if (!afterCtx) return refText.length;
+  // When afterCtx is pure short trailing punctuation at the very end of the block (e.g. ".", ")."),
+  // match the block's trailing punctuation rather than an internal abbreviation dot like "Fig." or decimal "5.1"
+  if (afterCtx.length <= 3 && /^[^A-Za-z0-9\s]+$/.test(afterCtx) && refText.endsWith(afterCtx)) {
+    const endIdx = refText.length - afterCtx.length;
+    if (endIdx > minPos && endIdx - minPos <= 140) {
+      return endIdx;
+    }
+  }
   const searchFrom = Math.min(refText.length, minPos + 1);
-  const lengths = [22, 16, 12, 8, 5, 3, 2, 1];
+  // If refText already begins with afterCtx right at minPos (0-char gap, e.g. pre-R1D dropped math), abort so enVariants can match!
+  if (afterCtx.length >= 6 && refText.slice(minPos, minPos + 6) === afterCtx.slice(0, 6)) {
+    return -1;
+  }
+  const minLen = afterCtx.trim().length >= 8 ? 5 : 1;
+  const lengths = [36, 28, 22, 16, 12, 8, 5, 3, 2, 1].filter((l) => l >= minLen);
   for (const len of lengths) {
     if (afterCtx.length < len) continue;
     const needle = afterCtx.slice(0, len);
     if (!needle.trim()) continue;
-    const idx = refText.indexOf(needle, searchFrom);
-    if (idx >= 0 && idx - minPos <= 140) {
+    let pos = searchFrom;
+    while (pos <= refText.length) {
+      const idx = refText.indexOf(needle, pos);
+      if (idx < 0 || idx - minPos > 140) break;
+      // Never mistake a decimal point inside a number (e.g. "5.1σ") for a trailing sentence period "."
+      if (
+        needle.startsWith('.') &&
+        idx > 0 &&
+        idx + 1 < refText.length &&
+        /\d/.test(refText[idx - 1]) &&
+        /\d/.test(refText[idx + 1])
+      ) {
+        pos = idx + 1;
+        continue;
+      }
       return idx;
     }
   }
@@ -486,7 +524,11 @@ function splitAdjacentGroupSpan(group: ParsedAnchor[], combinedSpan: string): vo
   }
 }
 
-function populateReplacedTexts(anchors: ParsedAnchor[], refEn: string): void {
+function populateReplacedTexts(
+  anchors: ParsedAnchor[],
+  refEn: string,
+  anchorSourceLen = 1,
+): void {
   if (!refEn || anchors.length === 0) return;
 
   // Group anchors that are separated solely by whitespace (e.g. "[[M1]] [[C0]]")
@@ -504,12 +546,29 @@ function populateReplacedTexts(anchors: ParsedAnchor[], refEn: string): void {
   for (const group of groups) {
     const first = group[0];
     const last = group[group.length - 1];
-    const spanStart = findContextEnd(refEn, first.beforeCtx, cursor);
-    if (spanStart < 0) continue;
-    const spanEnd = findContextStart(refEn, last.afterCtx, spanStart);
-    if (spanEnd > spanStart && spanEnd - spanStart <= 160) {
-      splitAdjacentGroupSpan(group, refEn.slice(spanStart, spanEnd));
-      cursor = spanEnd;
+    const candidateStarts = findAllContextEnds(refEn, first.beforeCtx, cursor);
+    if (candidateStarts.length === 0) continue;
+
+    const expectedPos = Math.round((first.start / Math.max(1, anchorSourceLen)) * refEn.length);
+    let bestStart = -1;
+    let bestEnd = -1;
+    let bestScore = Infinity;
+
+    for (const spanStart of candidateStarts) {
+      const spanEnd = findContextStart(refEn, last.afterCtx, spanStart);
+      if (spanEnd > spanStart && spanEnd - spanStart <= 160) {
+        const dist = Math.abs(spanStart - expectedPos);
+        if (dist < bestScore) {
+          bestScore = dist;
+          bestStart = spanStart;
+          bestEnd = spanEnd;
+        }
+      }
+    }
+
+    if (bestStart >= 0 && bestEnd > bestStart) {
+      splitAdjacentGroupSpan(group, refEn.slice(bestStart, bestEnd));
+      cursor = bestEnd;
     }
   }
 }
@@ -552,6 +611,12 @@ function buildAnchorMatchRegexes(anchor: ParsedAnchor): RegExp[] {
     if (eqMatch) {
       const num = escapeRegExp(eqMatch[1]);
       patterns.push(new RegExp(`(?:公式|方程|式|Eq(?:n|uation)?\\.?)\\s*[（(]?\\s*${num}\\s*[）)]?`, 'i'));
+      // Allow section-local match (e.g. "Eq. (3.1)" -> "式 (1)" on ResNet p4/p6)
+      const secLocal = eqMatch[1].match(/^\d+\.(\d+)$/);
+      if (secLocal) {
+        const localNum = escapeRegExp(secLocal[1]);
+        patterns.push(new RegExp(`(?:公式|方程|式|Eq(?:n|uation)?\\.?)\\s*[（(]\\s*${localNum}\\s*[）)]`, 'i'));
+      }
       return patterns;
     }
 
@@ -583,78 +648,103 @@ function buildAnchorMatchRegexes(anchor: ParsedAnchor): RegExp[] {
   }
 
   // anchor.kind === 'M'
-  // Exact and whitespace-tolerant math span
-  patterns.push(new RegExp(escapeRegExp(raw)));
-  const flexMath = escapeRegExp(raw)
+  // Strip incidental leading English preposition captured from variant alignment (e.g. "of 1/√d_k" -> "1/√d_k")
+  const mathRaw = raw.replace(/^(?:of|by)\s+/i, '').trim() || raw;
+  // Word-boundary-guarded exact & whitespace-tolerant math span (NEVER splice e.g. '5' inside 'GW150914')
+  const leadGuard = /^[A-Za-z0-9]/.test(mathRaw) ? '(?<![A-Za-z0-9._])' : '';
+  const tailGuard = /[A-Za-z0-9]$/.test(mathRaw) ? '(?![A-Za-z0-9._])' : '';
+  patterns.push(new RegExp(`${leadGuard}${escapeRegExp(mathRaw)}${tailGuard}`));
+  const flexMath = escapeRegExp(mathRaw)
     .replace(/\\\s+/g, '\\s*')
     .replace(/([=<>≤≥≈≠×·])/g, '\\s*$1\\s*');
-  if (flexMath !== escapeRegExp(raw)) {
-    patterns.push(new RegExp(flexMath));
+  if (flexMath !== escapeRegExp(mathRaw)) {
+    patterns.push(new RegExp(`${leadGuard}${flexMath}${tailGuard}`));
+  }
+
+  // Generic single-letter ASCII subscript <-> Unicode subscript mapping (x_1 <-> x₁, x_n <-> xₙ, m_1 <-> m₁, z_i <-> zᵢ)
+  const ASCII_SUB_TO_UNI: Record<string, string> = {
+    '0': '₀',
+    '1': '₁',
+    '2': '₂',
+    '3': '₃',
+    '4': '₄',
+    '5': '₅',
+    '6': '₆',
+    '7': '₇',
+    '8': '₈',
+    '9': '₉',
+    n: 'ₙ',
+    i: 'ᵢ',
+    j: 'ⱼ',
+    k: 'ₖ',
+    m: 'ₘ',
+    t: 'ₜ',
+  };
+  const singleSub = mathRaw.match(/^([A-Za-z])_\{?([0-9nijkmt])\}?$/);
+  if (singleSub && ASCII_SUB_TO_UNI[singleSub[2]]) {
+    const uniSub = `${singleSub[1]}${ASCII_SUB_TO_UNI[singleSub[2]]}`;
+    patterns.push(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(uniSub)}(?![A-Za-z0-9_])`));
   }
 
   // Common math symbol normalizations between raw PDF text and clean Chinese typography
-  if (/^1\/√d_?k$/i.test(raw)) {
+  if (/^1\/√d_?k$/i.test(mathRaw)) {
     patterns.push(/1\s*\/\s*√d_?\{?k\}?/i);
-  } else if (raw === '√1') {
+  } else if (mathRaw === '√1') {
     patterns.push(/1\s*\/\s*√/);
-  } else if (/^√d_?([kv])$/i.test(raw)) {
-    const sub = raw.slice(-1).toLowerCase();
+  } else if (/^√d_?([kv])$/i.test(mathRaw)) {
+    const sub = mathRaw.slice(-1).toLowerCase();
     patterns.push(new RegExp(`√d_?\\{?${sub}\\}?`, 'i'));
-  } else if (/^d_?([kv])$/i.test(raw)) {
-    const sub = raw.slice(-1).toLowerCase();
+  } else if (/^d_?([kv])$/i.test(mathRaw)) {
+    const sub = mathRaw.slice(-1).toLowerCase();
     patterns.push(new RegExp(`(?<![A-Za-z0-9_])d_?\\{?${sub}\\}?(?![A-Za-z0-9_])`, 'i'));
-  } else if (/^d_?\{?model\}?$/i.test(raw)) {
+  } else if (/^d_?\{?model\}?$/i.test(mathRaw)) {
     patterns.push(/(?<![A-Za-z0-9_])d_?\{?model\}?(?![A-Za-z0-9_])/i);
-  } else if (/^8×\s*deeper$/i.test(raw)) {
+  } else if (/^d_?\{?ff\}?\s*=\s*2048$/i.test(mathRaw) || /^f\s*=\s*2048$/i.test(mathRaw)) {
+    patterns.push(/d_?\{?ff\}?\s*=\s*2048/i);
+  } else if (/^PE_?\{?pos\s*\+\s*k\}?$/i.test(mathRaw)) {
+    patterns.push(/PE_?\{?pos\s*\+\s*k\}?/i);
+  } else if (/^PE_?\{?pos\}?$/i.test(mathRaw)) {
+    patterns.push(/PE_?\{?pos\}?(?!\s*\+)/i);
+  } else if (/^8×\s*deeper$/i.test(mathRaw)) {
     patterns.push(/深\s*8\s*倍|8\s*×/);
-  } else if (/^3×$/i.test(raw)) {
+  } else if (/^3×$/i.test(mathRaw)) {
     patterns.push(/3\s*倍|3\s*×/);
-  } else if (/^×\s*104$/.test(raw)) {
+  } else if (/^×\s*104$/.test(mathRaw)) {
     patterns.push(/×\s*10(?:⁴|\^4|4)/);
-  } else if (/^×\s*10-([0-9]+)$/.test(raw)) {
-    const exp = raw.slice(raw.indexOf('-') + 1);
+  } else if (/^×\s*10-([0-9]+)$/.test(mathRaw)) {
+    const exp = mathRaw.slice(mathRaw.indexOf('-') + 1);
     const sup = exp
       .split('')
       .map((d) => SUPERSCRIPT_DIGIT_MAP[d] ?? d)
       .join('');
     patterns.push(new RegExp(`×\\s*10(?:⁻${sup}|\\^-${exp}|-${exp})`));
-  } else if (/^εls\s*=\s*0\.1$/i.test(raw)) {
+  } else if (/^ε_?\{?ls\}?\s*=\s*0\.1$/i.test(mathRaw)) {
     patterns.push(/ε_?\{?ls\}?\s*=\s*0\.1/i);
-  } else if (/^εnoise\s*=\s*0\.015$/i.test(raw)) {
+  } else if (/^ε_?\{?noise\}?\s*=\s*0\.015$/i.test(mathRaw)) {
     patterns.push(/ε_?\{?noise\}?\s*=\s*0\.015/i);
-  } else if (/^f\s*=\s*2048$/i.test(raw)) {
-    patterns.push(/d_?\{?ff\}?\s*=\s*2048/i);
-  } else if (/^ηc\s*1$/i.test(raw)) {
-    patterns.push(/η_?c\s*=/);
-  } else if (/^ηc\s*≥\s*32\.1$/i.test(raw)) {
+  } else if (/^η_?c\s*≥\s*32\.1$/i.test(mathRaw)) {
     patterns.push(/η_?c\s*≥\s*32\.1/);
-  } else if (/^δLx\s*-\s*δLy\s*1$/i.test(raw)) {
-    patterns.push(/δL_?x\s*[-−]\s*δL_?y\s*=/);
-  } else if (/^v=c$/i.test(raw)) {
+  } else if (/^v=c$/i.test(mathRaw)) {
     patterns.push(/v\s*\/\s*c/);
-  } else if (/^f=c$/i.test(raw)) {
+  } else if (/^f=c$/i.test(mathRaw)) {
     patterns.push(/f\s*\/\s*c/);
-  } else if (/^χ2r$/i.test(raw)) {
+  } else if (/^χ2r$/i.test(mathRaw)) {
     patterns.push(/χ²_?r|χ_?r²|χ2r/);
-  } else if (/^χ2$/i.test(raw)) {
+  } else if (/^χ2$/i.test(mathRaw)) {
     patterns.push(/χ²|χ2/);
-  } else if (/^β1$/i.test(raw)) {
+  } else if (/^β_?1$/i.test(mathRaw)) {
     patterns.push(/β₁|β_?1/);
-  } else if (/^Πint$/i.test(raw)) {
+  } else if (/^Π_?int$/i.test(mathRaw)) {
     patterns.push(/Π_?int/);
-  } else if (/^Πint\s*=\s*∑i$/i.test(raw)) {
+  } else if (/^Π_?int\s*=\s*∑_?i$/i.test(mathRaw)) {
     patterns.push(/Π_?int\s*=\s*∑_?i/);
-  } else if (/^ΛNL$/i.test(raw)) {
+  } else if (/^Λ_?NL$/i.test(mathRaw)) {
     patterns.push(/Λ_?NL/);
-  } else if (/^λt$/i.test(raw)) {
+  } else if (/^λ_?t$/i.test(mathRaw)) {
     patterns.push(/λ_?t/);
-  } else if (/^∈\s*Rdmodel×dk$/i.test(raw)) {
-    patterns.push(/∈\s*[ℝR]\^?\{?d_?\{?model\}?\s*×\s*d_?k\}?/);
-  } else if (/^O\s*∈\s*Rhdv×dmodel$/i.test(raw)) {
-    patterns.push(/\^?O\s*∈\s*[ℝR]\^?\{?h\s*d_?v\s*×\s*d_?\{?model\}?\}?/);
-  } else if (/^q\s*·\s*k\s*=$/.test(raw)) {
+  } else if (/^q\s*·\s*k\s*=$/.test(mathRaw)) {
     patterns.push(/q\s*·\s*k\s*=/);
-  } else if (raw.startsWith('$') && raw.endsWith('$')) {
+  } else if (mathRaw.startsWith('$') && mathRaw.endsWith('$')) {
     // Currency $...$ accidentally tokenized as math span: locate the opening dollar amount (or Chinese 亿/万美元 form)
     const numMatch = raw.match(/^\$([\d,.]+)/);
     if (numMatch) {
@@ -782,12 +872,13 @@ function projectAnchorsIntoTranslation(
   // Recover the English text each anchor replaced
   const refEn =
     sourceText && !/\[\[(?:C|G|M)\d+\]\]/.test(sourceText) ? sourceText : entry.en;
-  populateReplacedTexts(anchors, refEn);
+  populateReplacedTexts(anchors, refEn, anchorSource.length);
   if (entry.enVariants && anchors.some((a) => !a.replacedText)) {
     for (const variant of entry.enVariants) {
       populateReplacedTexts(
         anchors.filter((a) => !a.replacedText),
         variant,
+        anchorSource.length,
       );
     }
   }
@@ -816,6 +907,9 @@ function projectAnchorsIntoTranslation(
 
   unplaced.sort((a, b) => a.start - b.start);
   for (const anchor of unplaced) {
+    // Never blindly dump unplaced [[M]] math tokens into curated Chinese prose that already formats the math cleanly;
+    // keep Stage-3 proportional fallback strictly for interactive citations ('C') and glossary links ('G').
+    if (anchor.kind === 'M') continue;
     const ratio = anchor.start / Math.max(1, anchorSource.length);
     insertAtProportionalBoundary(chunks, anchor.token, ratio);
   }
@@ -1095,6 +1189,16 @@ const ATTENTION_ENTRIES: readonly ShowcaseTranslationEntry[] = [
     en: 'and W O ∈ Rhdv×dmodel .',
     enVariants: ['and W^O ∈ ℝ^{h d_v×d_{model}}.', 'and W [[M0]] .'],
     zh: '及 W^O ∈ ℝ^{h d_v×d_model}。',
+  },
+  {
+    id: 'att-p5-3-full',
+    paper: 'attention',
+    page: 5,
+    en: 'Where the projections are parameter matrices W_iQ ∈ Rdmodel×d_k , W_iK ∈ Rdmodel×d_k , W_iV ∈ Rdmodel×d_v',
+    enVariants: [
+      'Where the projections are parameter matrices W_i^Q ∈ ℝ^{d_{model}×d_k}, W_i^K ∈ ℝ^{d_{model}×d_k}, W_i^V ∈ ℝ^{d_{model}×d_v}',
+    ],
+    zh: '其中线性投影对应的参数矩阵分别为 W_i^Q ∈ ℝ^{d_{model}×d_k}、W_i^K ∈ ℝ^{d_{model}×d_k}、W_i^V ∈ ℝ^{d_{model}×d_v}',
   },
   {
     id: 'att-p5-3-merged',
@@ -2118,6 +2222,26 @@ const LIGO_ENTRIES: readonly ShowcaseTranslationEntry[] = [
     zh: '其中 f 与 ḟ 分别为观测频率及其时间导数，G 与 c 为万有引力常数与光速。由图 1 数据估算 f 与 ḟ，可得啁啾质量 M ≃ 30 M⊙，由此推知双星总质量',
   },
   {
+    id: 'ligo-p3-5-full',
+    paper: 'ligo-gw150914',
+    page: 3,
+    en: 'where f and f_ are the observed frequency and its time derivative and G and c are the gravitational constant and speed of light. Estimating f and f_ from the data in Fig. 1, we obtain a chirp mass of M ≃ 30M , implying that the total mass M 1⁄4 m þ m is ≳70M ⊙ in the detector frame.',
+    enVariants: [
+      'where f and f_ are the observed frequency and its time derivative and G and c are the gravitational constant and speed of light. Estimating f and f_ from the data in Fig. 1, we obtain a chirp mass of M ≃ 30M⊙, implying that the total mass M = m_1 + m_2 is ≳70M⊙ in the detector frame.',
+    ],
+    zh: '其中 f 与 ḟ 分别为观测频率及其时间导数，G 与 c 为万有引力常数与光速。由图 1 数据估算 f 与 ḟ，可得啁啾质量 M ≃ 30 M⊙，由此推知探测器参考系下的双星总质量 M = m₁ + m₂ ≳ 70 M⊙。',
+  },
+  {
+    id: 'ligo-p3-5b',
+    paper: 'ligo-gw150914',
+    page: 3,
+    en: 'total mass M 1⁄4 m þ m is ≳70M ⊙ in the detector frame.',
+    enVariants: [
+      'total mass M = m_1 + m_2 is ≳70M⊙ in the detector frame.',
+    ],
+    zh: '探测器参考系下的总质量 M = m₁ + m₂ ≳ 70 M⊙。',
+  },
+  {
     id: 'ligo-p3-6',
     paper: 'ligo-gw150914',
     page: 3,
@@ -2544,6 +2668,30 @@ const TOPOLOGICAL_PK_ENTRIES: readonly ShowcaseTranslationEntry[] = [
     page: 7,
     en: 'is the persistence of the second-most-persistent H0 bar relative to the dominant bar (0 if no second bar survives; → 1 for co-dominant peaks). The integrated persistence Πint = ∑i prominences of all threshold-surviving bars, and the persistent entropy',
     zh: '表示次强 H₀ 条形相对于主条形的持续度比值（无次峰存活时为 0，双峰等强时 → 1）。积分持续度 Π_int = ∑_i 汇总了全部过阈条形的显著度之和，而持续熵',
+  },
+  {
+    id: 'tpk-p7-5a',
+    paper: 'topological-pk',
+    page: 7,
+    en: 'is the persistence of the second-most-persistent H0 bar relative to the dominant bar (0 if no second bar',
+    zh: '表示次强 H₀ 条形相对于主条形的持续度比值（若无次峰则取 0，',
+  },
+  {
+    id: 'tpk-p7-5b',
+    paper: 'topological-pk',
+    page: 7,
+    en: 'survives; → 1 for co-dominant peaks). The integrated persistence Π_int = ∑i promi/C_max sums the',
+    enVariants: [
+      'survives; → 1 for co-dominant peaks). The integrated persistence Πint = ∑i promi/Cmax sums the',
+    ],
+    zh: '双峰等强时 → 1）。积分持续度 Π_int = ∑_i prom_i / C_max 对以下各项求和：',
+  },
+  {
+    id: 'tpk-p7-5c',
+    paper: 'topological-pk',
+    page: 7,
+    en: 'prominences of all threshold-surviving bars, and the persistent entropy',
+    zh: '全部过阈存活条形的显著度之和，而持续熵',
   },
   {
     id: 'tpk-p7-6',

@@ -1426,13 +1426,23 @@ function detectEquationZones(
     const bandCenter = (bandL + bandR) / 2;
     const lineCenter = line.rect.x + line.rect.width / 2;
 
-    const isIndented = line.rect.x - colLeft >= 0.028;
+    const hasSameRowLeftSibling = lines.some(
+      (other) =>
+        other !== line &&
+        other.rect.x >= bandL - 0.01 &&
+        other.rect.x + other.rect.width <= line.rect.x + 0.015 &&
+        other.rect.x < line.rect.x - 0.015 &&
+        Math.abs(other.rect.y - line.rect.y) <= 0.006 &&
+        other.rect.width >= 0.06,
+    );
+    const isIndented = !hasSameRowLeftSibling && line.rect.x - colLeft >= 0.028;
     const isCentered =
+      !hasSameRowLeftSibling &&
       line.rect.x - colLeft >= 0.018 &&
       Math.abs(lineCenter - bandCenter) <= 0.14 &&
       line.rect.width < (bandR - bandL) * 0.78 &&
       !/\b[a-z]{4,}\s+to\b.*[.]$/.test(line.text.trim());
-    const hasMathBar = mathBars.some((mb) => rectsOverlap(mb, line.rect, 0.015, 0.018));
+    const hasMathBar = !hasSameRowLeftSibling && mathBars.some((mb) => rectsOverlap(mb, line.rect, 0.015, 0.018));
 
     if (!isIndented && !isCentered && !hasMathBar) continue;
 

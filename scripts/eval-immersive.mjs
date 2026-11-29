@@ -785,28 +785,37 @@ try {
         let stressTranslations;
         if (supportsEngineDeterministicEval && tokenizedList.length > 0) {
           const texts = tokenizedList.map((x) => x.tok.tokenizedText);
-          normalTranslations = await translatorMod.translateBatchViaLlm(texts, {
-            providerKind: 'deterministic_eval',
-            apiBaseUrl: 'http://127.0.0.1/eval',
-            apiKey: '',
-            model: 'deterministic-eval-v1',
-            targetLang: 'zh-CN',
-            concurrency: 1,
-            useGlossaryPrompt: true,
-            rubyTermMode: rubyMode,
-            stressFactor: 1.08,
-          });
-          stressTranslations = await translatorMod.translateBatchViaLlm(texts, {
-            providerKind: 'deterministic_eval',
-            apiBaseUrl: 'http://127.0.0.1/eval',
-            apiKey: '',
-            model: 'deterministic-eval-v1',
-            targetLang: 'zh-CN',
-            concurrency: 1,
-            useGlossaryPrompt: true,
-            rubyTermMode: rubyMode,
-            stressFactor,
-          });
+          const sourceTexts = tokenizedList.map((x) => x.block.text);
+          normalTranslations = await translatorMod.translateBatchViaLlm(
+            texts,
+            {
+              providerKind: 'deterministic_eval',
+              apiBaseUrl: 'http://127.0.0.1/eval',
+              apiKey: '',
+              model: 'deterministic-eval-v1',
+              targetLang: 'zh-CN',
+              concurrency: 1,
+              useGlossaryPrompt: true,
+              rubyTermMode: rubyMode,
+              stressFactor: 1.08,
+            },
+            { sourceTexts },
+          );
+          stressTranslations = await translatorMod.translateBatchViaLlm(
+            texts,
+            {
+              providerKind: 'deterministic_eval',
+              apiBaseUrl: 'http://127.0.0.1/eval',
+              apiKey: '',
+              model: 'deterministic-eval-v1',
+              targetLang: 'zh-CN',
+              concurrency: 1,
+              useGlossaryPrompt: true,
+              rubyTermMode: rubyMode,
+              stressFactor,
+            },
+            { sourceTexts },
+          );
         } else {
           normalTranslations = tokenizedList.map((x) =>
             deterministicTranslateText(x.tok.tokenizedText, 1.08),

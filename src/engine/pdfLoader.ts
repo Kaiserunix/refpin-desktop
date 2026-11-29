@@ -647,9 +647,11 @@ export function textLinesFromRow(boxes: TextBox[], pageNumber: number, twoColumn
       current.height < prev.height * 0.8 &&
       current.baseline < prev.baseline - prev.height * 0.12;
 
-    // 拆分非上标坐标轴刻度粘连（如 "detectors-0.4"、"price0.25"）
+    // 拆分非上标坐标轴刻度粘连（如 "detectors-0.4"、"price0.25"），但绝不拆分行内数学运算符（如 W_i^K ∈ ℝ）
+    const isAxisTickToken = /^[-+−]?\d/.test(current.text.trim());
     const axisTickSplit =
       !raisedNumber &&
+      isAxisTickToken &&
       ((fontRatio < 0.85 && gap > Math.max(0.008, prev.height * 0.65)) ||
         (baselineDiff > 0.28 * maxH && gap > 0.006));
 
