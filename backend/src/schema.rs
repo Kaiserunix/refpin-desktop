@@ -1,0 +1,172 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutEngineKind {
+    Builtin,
+    LocalOnnx,
+    ExternalApi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalParserPreset {
+    Mineru,
+    Babeldoc,
+    Docling,
+    Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutParserConfigDto {
+    pub engine: LayoutEngineKind,
+    pub onnx_model_ready: bool,
+    pub external_preset: ExternalParserPreset,
+    pub external_endpoint: String,
+    pub auto_suggest_complex_pages: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudSyncMode {
+    Off,
+    Folder,
+    Webdav,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncConfigDto {
+    pub mode: CloudSyncMode,
+    pub folder_path: String,
+    pub webdav_url: String,
+    pub webdav_username: String,
+    pub encrypt_e2e: bool,
+    pub sync_notes: bool,
+    pub sync_translations: bool,
+    pub sync_pdf_cache: bool,
+    pub last_synced_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedRectDto {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualZoneKind {
+    Figure,
+    Chart,
+    Table,
+    Equation,
+    Algorithm,
+    Heading,
+    Body,
+    Caption,
+    Footnote,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedLayoutZoneDto {
+    pub kind: VisualZoneKind,
+    pub rect: NormalizedRectDto,
+    pub confidence: f32,
+    pub label: Option<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedPageLayoutDto {
+    pub paper_hash: String,
+    pub page_number: u32,
+    pub engine: LayoutEngineKind,
+    pub engine_version: String,
+    pub zones: Vec<ParsedLayoutZoneDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaperTermRecordDto {
+    pub paper_hash: String,
+    pub term: String,
+    pub translation: String,
+    pub locked: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FullTextSearchHitDto {
+    pub paper_hash: String,
+    pub file_name: String,
+    pub source_kind: String,
+    pub page_number: Option<u32>,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReportDto {
+    pub mode: CloudSyncMode,
+    pub synced_at: i64,
+    pub papers_merged: usize,
+    pub terms_merged: usize,
+    pub translations_merged: usize,
+    pub conflicts_resolved: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfCacheStatsDto {
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub max_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dto_camel_case_roundtrip_matches_frontend_contract() {
+        let cfg = LayoutParserConfigDto {
+            engine: LayoutEngineKind::ExternalApi,
+            onnx_model_ready: false,
+            external_preset: ExternalParserPreset::Babeldoc,
+            external_endpoint: "http://127.0.0.1:8080".to_string(),
+            auto_suggest_complex_pages: true,
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize layout cfg");
+        assert!(json.contains("\"engine\":\"external_api\""));
+        assert!(json.contains("\"externalPreset\":\"babeldoc\""));
+        assert!(json.contains("\"autoSuggestComplexPages\":true"));
+        let decoded: LayoutParserConfigDto = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded, cfg);
+    }
+
+    #[test]
+    fn sync_config_never_serializes_secret_password_field() {
+        let cfg = CloudSyncConfigDto {
+            mode: CloudSyncMode::Webdav,
+            folder_path: String::new(),
+            webdav_url: "https://dav.example.com/refpin/".to_string(),
+            webdav_username: "reader".to_string(),
+            encrypt_e2e: true,
+            sync_notes: true,
+            sync_translations: true,
+            sync_pdf_cache: false,
+            last_synced_at: Some(1_735_000_000_000),
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize sync cfg");
+        assert!(!json.contains("password"));
+        assert!(json.contains("\"encryptE2e\":true"));
+    }
+}

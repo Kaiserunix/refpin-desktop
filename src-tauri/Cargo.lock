@@ -3076,10 +3076,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "refpin-backend"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "refpin-desktop"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "refpin-backend",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
