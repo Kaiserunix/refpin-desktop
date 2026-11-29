@@ -107,6 +107,159 @@ function rectContainsOrOverlaps(blockRect: NormalizedRect, itemRect: NormalizedR
   return interX > 0 && interY > 0;
 }
 
+function rectArea(r: NormalizedRect): number {
+  return Math.max(0, r.width) * Math.max(0, r.height);
+}
+
+function rectIntersectionArea(a: NormalizedRect, b: NormalizedRect): number {
+  const ix = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+  const iy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+  return ix * iy;
+}
+
+function rectIoU(a: NormalizedRect, b: NormalizedRect): number {
+  const inter = rectIntersectionArea(a, b);
+  if (inter <= 0) return 0;
+  const union = rectArea(a) + rectArea(b) - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function rectContainment(a: NormalizedRect, b: NormalizedRect): number {
+  const inter = rectIntersectionArea(a, b);
+  if (inter <= 0) return 0;
+  const minArea = Math.min(rectArea(a), rectArea(b));
+  return minArea > 0 ? inter / minArea : 0;
+}
+
+function normalizeMatchText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function textOverlapRatio(a: string, b: string): number {
+  const na = normalizeMatchText(a);
+  const nb = normalizeMatchText(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const shorter = na.length <= nb.length ? na : nb;
+  const longer = na.length <= nb.length ? nb : na;
+  if (longer.includes(shorter)) return shorter.length / longer.length;
+  const tokensA = new Set(na.toLowerCase().split(/\s+/).filter((tok) => tok.length >= 2));
+  const tokensB = new Set(nb.toLowerCase().split(/\s+/).filter((tok) => tok.length >= 2));
+  if (tokensA.size === 0 || tokensB.size === 0) return 0;
+  let common = 0;
+  for (const tok of tokensA) {
+    if (tokensB.has(tok)) common += 1;
+  }
+  return common / Math.min(tokensA.size, tokensB.size);
+}
+
+/**
+ * Preserves existing translated content and segments across parseSig reconciliation when
+ * layoutZones slightly alter block boundaries/hashes on already-translated pages.
+ */
+export function reconcileTranslatedBlocks(
+  nextBlocks: TranslatedBlock[],
+  prevBlocks: TranslatedBlock[] | undefined,
+): TranslatedBlock[] {
+  if (!prevBlocks?.length || nextBlocks.length === 0) return nextBlocks;
+
+  const candidates = prevBlocks
+    .map((block, index) => ({
+      block,
+      index,
+      plainHash: hashBlockText(block.text),
+      normText: normalizeMatchText(block.text),
+    }))
+    .filter((entry) => Boolean(entry.block.translated) && !entry.block.error);
+
+  if (candidates.length === 0) return nextBlocks;
+
+  const used = new Set<number>();
+
+  // Reserve candidates that correspond to blocks already satisfied by SQLite cache hits
+  for (const block of nextBlocks) {
+    if (!block.translated) continue;
+    const bHash = hashBlockText(block.text);
+    const bNorm = normalizeMatchText(block.text);
+    let bestIdx = -1;
+    let bestScore = -1;
+    for (const cand of candidates) {
+      if (used.has(cand.index)) continue;
+      if (cand.plainHash === bHash || (bNorm.length > 0 && cand.normText === bNorm)) {
+        const score = (cand.block.id === block.id ? 2 : 0) + rectIoU(cand.block.rect, block.rect);
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = cand.index;
+        }
+      }
+    }
+    if (bestIdx >= 0) used.add(bestIdx);
+  }
+
+  return nextBlocks.map((block) => {
+    if (block.translated) return block;
+
+    const bHash = hashBlockText(block.text);
+    const bNorm = normalizeMatchText(block.text);
+
+    // 1. Exact plainHash / normalized sourceText match
+    let matched: (typeof candidates)[number] | null = null;
+    let bestScore = -1;
+    for (const cand of candidates) {
+      if (used.has(cand.index)) continue;
+      if (cand.plainHash === bHash || (bNorm.length > 0 && cand.normText === bNorm)) {
+        const score = (cand.block.id === block.id ? 2 : 0) + rectIoU(cand.block.rect, block.rect);
+        if (score > bestScore) {
+          bestScore = score;
+          matched = cand;
+        }
+      }
+    }
+
+    // 2. Exact block ID match with overlapping rect or matching source text
+    if (!matched) {
+      for (const cand of candidates) {
+        if (used.has(cand.index)) continue;
+        if (cand.block.id !== block.id) continue;
+        const iou = rectIoU(cand.block.rect, block.rect);
+        const contain = rectContainment(cand.block.rect, block.rect);
+        const textSim = textOverlapRatio(cand.block.text, block.text);
+        if (iou >= 0.35 || contain >= 0.5 || textSim >= 0.45) {
+          matched = cand;
+          break;
+        }
+      }
+    }
+
+    // 3. High-IoU overlapping rect match (or strong containment + text overlap)
+    if (!matched) {
+      let bestGeoScore = 0;
+      for (const cand of candidates) {
+        if (used.has(cand.index)) continue;
+        const iou = rectIoU(cand.block.rect, block.rect);
+        const contain = rectContainment(cand.block.rect, block.rect);
+        const textSim = textOverlapRatio(cand.block.text, block.text);
+        const qualified = iou >= 0.45 || (contain >= 0.7 && textSim >= 0.35);
+        if (!qualified) continue;
+        const score = iou * 2 + contain * 0.5 + textSim * 0.5;
+        if (score > bestGeoScore) {
+          bestGeoScore = score;
+          matched = cand;
+        }
+      }
+    }
+
+    if (!matched) return block;
+    used.add(matched.index);
+    return {
+      ...block,
+      translated: matched.block.translated,
+      segments: matched.block.segments,
+      error: undefined,
+    };
+  });
+}
+
 function sortReadingOrder<T extends { rect: NormalizedRect }>(items: T[]): T[] {
   return [...items].sort((a, b) => {
     const dy = a.rect.y - b.rect.y;
@@ -667,7 +820,13 @@ export function useDesktopTranslation(
           if (cancelled) return;
 
           const prepared = extracted.map((rawBlock) => prepareBlock(rawBlock, pageNumber));
-          const blocks = prepared.map((p) => p.block);
+          const latestPrevBlocks =
+            useTranslationStore.getState().getTabState(resolvedTabId).blocksByPage[pageNumber] ??
+            existing.blocksByPage[pageNumber];
+          const blocks = reconcileTranslatedBlocks(
+            prepared.map((p) => p.block),
+            latestPrevBlocks,
+          );
           useTranslationStore.getState().setPageBlocks(resolvedTabId, pageNumber, blocks);
 
           if (blocks.some((b) => !b.translated)) {

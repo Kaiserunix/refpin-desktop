@@ -800,16 +800,16 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     expect(titleLeft).toBeCloseTo(168, 0);
     expect(titleWidth).toBeCloseTo(408, 0);
     expect(titleLeft + titleWidth / 2).toBeCloseTo(pageWidth / 2, 1);
-    // Vertical height still preserves safeSlotRect height (34 + 1 + 2.5 = 37.5px)
-    expect(parseFloat(titleEl.style.height)).toBeCloseTo(37.5, 1);
+    // Vertical height still preserves safeSlotRect height (34 + 1 + 3 = 38px)
+    expect(parseFloat(titleEl.style.height)).toBeCloseTo(38, 1);
 
     // Dual-column ruby + citation block activates compact ruby/citation clearance guard; plain ruby block does not
     const rcEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p2-col-1"]')!;
     const plainEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p2-col-2"]')!;
     expect(rcEl.getAttribute('data-ruby-citation-guard')).toBe('true');
     expect(rcEl.className).toContain('[&_.overlay-citation-chip]:leading-none');
-    expect(rcEl.className).toContain('[&_.overlay-citation-chip]:align-[0.12em]');
-    expect(rcEl.className).toContain('[&_.overlay-ruby-rt]:top-[0.22em]');
+    expect(rcEl.className).toContain('[&_.overlay-citation-chip]:align-[0.16em]');
+    expect(rcEl.className).toContain('[&_.overlay-ruby-rt]:top-[0.26em]');
     expect(plainEl.getAttribute('data-ruby-citation-guard')).toBeNull();
   });
 
@@ -877,11 +877,11 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     const peekBtn = controls.querySelector<HTMLButtonElement>('button')!;
     expect(peekBtn.className).toContain('whitespace-nowrap');
 
-    // Unclamped p5-all-3 uses padTop=1 + padBottom=2.5 -> 15.9 + 3.5 = 19.4px, covering full 18.4px rect bottom
+    // Unclamped p5-all-3 uses padTop=1 + padBottom=3 -> 15.9 + 4 = 19.9px, covering full 18.4px rect bottom + anti-aliased comma tails
     const p5El = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p5-all-3"]')!;
     const p5Top = parseFloat(p5El.style.top);
     const p5Height = parseFloat(p5El.style.height);
-    expect(p5Height).toBeCloseTo(19.4, 1);
+    expect(p5Height).toBeCloseTo(19.9, 1);
     expect(p5Top + p5Height).toBeGreaterThanOrEqual((0.2545 + 0.0184) * pageHeight - 1e-6);
 
     // Clamped block strictly respects maxBottom = 271 without overlapping next block's slotTop
@@ -946,6 +946,115 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
 
     expect(contextCalls.length).toBeGreaterThanOrEqual(1);
     expect(contextCalls[0]).toEqual({ type: '2d', options: { willReadFrequently: true } });
+
+    // Corner page watermark uses full AA text-paper-muted (never /70 sub-AA opacity)
+    const watermark = Array.from(document.querySelectorAll('span')).find(
+      (el) => el.textContent === '1' && el.className.includes('bottom-2 right-3'),
+    );
+    expect(watermark).toBeTruthy();
+    expect(watermark?.className).toContain('text-paper-muted');
+    expect(watermark?.className).not.toContain('text-paper-muted/70');
     getContextSpy.mockRestore();
+  });
+
+  it('(k) suppresses ruby in ultra-tight slots (<20px) when fitting <rt> would crush fontSize below 0.78x canonical body size (LIGO p3-left-5)', () => {
+    const pageWidth = 744;
+    const pageHeight = 1000;
+
+    // Simulate LIGO p.3 p3-left-5: single-line tight slot (~17.7px) alongside normal 11px body blocks
+    const p3Left5: TranslatedBlock = {
+      id: 'p3-left-5',
+      pageNumber: 3,
+      text: 'Total mass in the detector frame is about 70 solar masses.',
+      translated: '探测器参考系下的总质量约为 70 倍太阳质量。',
+      segments: [
+        { kind: 'ruby', text: '探测器', ruby: 'detector', termId: 'detector', displayStyle: 'ruby' },
+        { kind: 'text', text: '参考系下的总质量约为 70 倍太阳质量。' },
+      ],
+      rect: { x: 0.08, y: 0.42, width: 0.4, height: 0.0137 },
+      lineCount: 1,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const pageTypoScale = {
+      bodyFs: 11.01,
+      bodyLh: 1.38,
+      headingFs: 13.5,
+      headingLh: 1.28,
+      captionFs: 9.8,
+      captionLh: 1.32,
+      footnoteFs: 9.0,
+      footnoteLh: 1.28,
+      medianBodyLinePx: 14.5,
+    };
+
+    // Mock layout box metrics so Stage 2 DOM refinement sees ruby pushing height > 17.7px until fs drops to ~6.8px
+    // (where overflow stops, yet fs < 11.01 * 0.78), while suppressing ruby fits cleanly at canonical 11.01px.
+    const clientHeightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('data-overlay-block-id') === 'p3-left-5') {
+          return parseFloat(this.style.height) || 17.7;
+        }
+        return 0;
+      });
+    const clientWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('data-overlay-block-id') === 'p3-left-5') {
+          return parseFloat(this.style.width) || 302;
+        }
+        return 0;
+      });
+    const scrollWidthSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('data-overlay-block-id') === 'p3-left-5') {
+          return parseFloat(this.style.width) || 302;
+        }
+        return 0;
+      });
+    const scrollHeightSpy = vi
+      .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('data-overlay-block-id') === 'p3-left-5') {
+          const fs = parseFloat(this.style.fontSize) || 11;
+          const lh = parseFloat(this.style.lineHeight) || 1.38;
+          const padTop = parseFloat(this.style.paddingTop) || 0;
+          const suppressed = this.getAttribute('data-ruby-suppressed') === 'true';
+          // With ruby visible, <rt> + padTop requires ~fs*lh + padTop + 5px; when suppressed, fits in fs*lh
+          return suppressed ? Math.ceil(fs * lh) : Math.ceil(padTop + fs * lh + 5.5);
+        }
+        return 0;
+      });
+
+    try {
+      const view = renderIntoDom(
+        <OverlayBlockView
+          block={p3Left5}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+          pageTypoScale={pageTypoScale}
+          rubyTermMode="smart"
+        />,
+      );
+
+      const el = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p3-left-5"]')!;
+      expect(el).toBeTruthy();
+      // slotH = 13.7 + 1 + 3 = 17.7 (< ULTRA_TIGHT_RUBY_SLOT_H=20)
+      expect(parseFloat(el.style.height)).toBeCloseTo(17.7, 1);
+      // Ruby must be suppressed rather than crushing prose to 6.8px micro-text
+      expect(el.getAttribute('data-ruby-suppressed')).toBe('true');
+      expect(el.getAttribute('data-overlay-overflow')).toBe('false');
+      expect(parseFloat(el.style.fontSize)).toBeGreaterThanOrEqual(10.5);
+      expect(parseFloat(el.style.paddingTop || '0')).toBe(0);
+    } finally {
+      clientHeightSpy.mockRestore();
+      clientWidthSpy.mockRestore();
+      scrollWidthSpy.mockRestore();
+      scrollHeightSpy.mockRestore();
+    }
   });
 });

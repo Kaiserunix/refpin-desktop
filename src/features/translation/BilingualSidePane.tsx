@@ -41,6 +41,7 @@ export interface BilingualSidePaneProps {
   currentPage: number;
   numPages: number;
   width?: number;
+  className?: string;
   translation: DesktopTranslationController & {
     clearCacheAndRetranslate?: () => Promise<void> | void;
   };
@@ -112,6 +113,7 @@ export function BilingualSidePane({
   currentPage,
   numPages,
   width,
+  className,
   translation,
   onJumpToRect,
   onOpenSettings,
@@ -257,7 +259,10 @@ export function BilingualSidePane({
     }
 
     const onMove = (e: PointerEvent) => {
-      latestW = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(startW + (startX - e.clientX))));
+      const parentW = asideRef.current?.parentElement?.clientWidth ?? 0;
+      const maxAllowed =
+        parentW > 0 ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.floor(parentW * 0.48))) : MAX_WIDTH;
+      latestW = Math.min(maxAllowed, Math.max(MIN_WIDTH, Math.round(startW + (startX - e.clientX))));
       if (asideRef.current) {
         asideRef.current.style.width = `${latestW}px`;
       }
@@ -286,7 +291,10 @@ export function BilingualSidePane({
     event.preventDefault();
     const delta = event.key === 'ArrowLeft' ? 24 : -24;
     const current = asideRef.current?.offsetWidth ?? resolvedWidth;
-    const next = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(current + delta)));
+    const parentW = asideRef.current?.parentElement?.clientWidth ?? 0;
+    const maxAllowed =
+      parentW > 0 ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.floor(parentW * 0.48))) : MAX_WIDTH;
+    const next = Math.min(maxAllowed, Math.max(MIN_WIDTH, Math.round(current + delta)));
     if (asideRef.current) {
       asideRef.current.style.width = `${next}px`;
     }
@@ -390,8 +398,12 @@ export function BilingualSidePane({
   return (
     <aside
       ref={asideRef}
-      style={{ width: resolvedWidth }}
-      className="relative flex h-full min-h-0 shrink-0 flex-col border-l border-[var(--hairline)] bg-paper-bg"
+      data-bilingual-pane="true"
+      style={{ width: `min(${resolvedWidth}px, 48%)` }}
+      className={clsx(
+        'relative flex h-full min-h-0 max-w-[48%] shrink-0 flex-col border-l border-[var(--hairline)] bg-paper-bg',
+        className,
+      )}
     >
       {/* Left-edge Direct-DOM drag resize handle */}
       <div
@@ -695,7 +707,7 @@ export function BilingualSidePane({
                   setHoveredBlockId((prev) => (prev === block.id ? null : prev))
                 }
                 className={clsx(
-                  'group rounded-[10px] border px-3.5 py-3 transition-all',
+                  'group min-w-0 rounded-[10px] border px-3.5 py-3 transition-all',
                   isFocused
                     ? 'border-[var(--amber-line)] bg-paper-card shadow-[var(--card-shadow)] ring-1 ring-[var(--amber-soft)]'
                     : isHovered
@@ -720,7 +732,7 @@ export function BilingualSidePane({
                     }
                   }}
                   className={clsx(
-                    'cursor-pointer text-left text-paper-ink outline-none',
+                    'min-w-0 cursor-pointer break-words text-left text-paper-ink outline-none',
                     block.isHeading
                       ? hasRuby
                         ? 'font-sans text-[13.5px] font-semibold leading-[1.85]'

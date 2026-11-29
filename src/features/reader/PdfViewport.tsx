@@ -355,7 +355,8 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
         const w = scrollRef.current?.clientWidth ?? 0;
         if (!dims?.length || w <= 0) return undefined;
         const widest = Math.max(1, ...dims.map((d) => d.width));
-        return clampScale(Math.floor(((w - 56) / widest) * 100) / 100);
+        const horizontalGutter = w <= 420 ? 24 : 56;
+        return clampScale(Math.floor(((w - horizontalGutter) / widest) * 100) / 100);
       },
     }),
     [scrollToPosition, dims, captureScrollAnchor],
@@ -478,7 +479,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
   const effectivePeekOriginal = Boolean(peekOriginal || (showTranslationOverlay && altPeeking));
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-paper-bg">
+    <div className="pdf-viewport-shell relative h-full w-full overflow-hidden bg-paper-bg">
       <div
         ref={scrollRef}
         data-pdf-viewer
@@ -490,7 +491,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
             {t('reader.renderingPages')}
           </div>
         ) : (
-          <div data-page-list className="flex w-max min-w-full flex-col items-center gap-6 px-6 py-7">
+          <div data-page-list className="pdf-page-list flex w-max min-w-full flex-col items-center gap-6 py-7">
             {dims.map((dim, idx) => {
               const pageNumber = idx + 1;
               return (

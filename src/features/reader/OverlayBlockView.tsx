@@ -361,7 +361,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   const padLeft = 2;
   const padRight = isCenteredHeading ? 2 : 3;
   const padTop = block.isCaption ? 0 : 1;
-  const padBottom = block.isCaption ? 1 : 2.5;
+  const padBottom = block.isCaption ? 1 : 3;
   const slotLeft = Math.max(0, horizRect.x * pageWidth - padLeft);
   const slotTop = Math.max(0, slot.y * pageHeight - padTop);
   const slotW = Math.max(
@@ -625,8 +625,13 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     let topClipped = hasRuby ? measureRubyTopDeficit(el) > 1.0 : false;
     let overflowAny = el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1;
 
-    // Ultra-tight slot emergency fallback: only if slotH < 20 and still clipped at emergency min fs
-    if (hasRuby && slotH < ULTRA_TIGHT_RUBY_SLOT_H && (overflowAny || topClipped)) {
+    // Ultra-tight slot emergency fallback: suppress ruby when slotH < 20 and either still clipped
+    // or fitting ruby crushed fontSize well below canonical body typography (e.g. LIGO p.3 p3-left-5).
+    if (
+      hasRuby &&
+      slotH < ULTRA_TIGHT_RUBY_SLOT_H &&
+      (overflowAny || topClipped || fs < canonicalTarget.fontSize * 0.78)
+    ) {
       rubySuppressed = true;
       el.setAttribute('data-ruby-suppressed', 'true');
       internalPadTop = 0;
@@ -850,7 +855,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         overlayKind === 'caption' && 'text-paper-ink/90',
         overlayKind === 'footnote' && 'text-paper-ink/85',
         hasRubyWithCitations &&
-          '[&_.overlay-citation-chip]:text-[0.78em] [&_.overlay-citation-chip]:leading-none [&_.overlay-citation-chip]:align-[0.12em] [&_.overlay-citation-chip]:py-0 [&_.overlay-ruby-rt]:text-[max(6px,0.44em)] [&_.overlay-ruby-rt]:relative [&_.overlay-ruby-rt]:top-[0.22em]',
+          '[&_.overlay-citation-chip]:text-[0.78em] [&_.overlay-citation-chip]:leading-none [&_.overlay-citation-chip]:align-[0.16em] [&_.overlay-citation-chip]:py-0 [&_.overlay-ruby-rt]:text-[max(6px,0.44em)] [&_.overlay-ruby-rt]:relative [&_.overlay-ruby-rt]:top-[0.26em]',
       )}
     >
       <span

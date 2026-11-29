@@ -29,7 +29,7 @@ import type {
 import { useTranslationStore } from './translationStore';
 
 export const clampScale = (scale: number) =>
-  Math.min(3.0, Math.max(0.5, Number(scale.toFixed(2))));
+  Math.min(3.0, Math.max(0.3, Number(scale.toFixed(2))));
 
 export const clampCanvasScale = (scale: number) =>
   Math.min(2.4, Math.max(0.25, Number(scale.toFixed(3))));

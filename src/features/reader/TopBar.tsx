@@ -43,7 +43,7 @@ const NEXT_RUBY_MODE: Record<RubyTermMode, RubyTermMode> = {
 };
 
 const whisperModeBtn =
-  'relative inline-flex shrink-0 items-center whitespace-nowrap py-0.5 text-[11.5px] transition-colors';
+  'relative inline-flex shrink-0 items-center whitespace-nowrap py-0.5 transition-colors';
 
 function hasOpenExternalPopover(): boolean {
   if (typeof document === 'undefined') return false;
@@ -193,7 +193,7 @@ export function TopBar({
         ref={scrollRowRef}
         style={progressStyle}
         className={clsx(
-          'paper-whisper-progress paper-whisper-scroll mx-auto flex w-full max-w-[656px] items-center justify-between gap-2 overflow-x-auto px-4 text-[11.5px] text-paper-muted [scrollbar-width:none] sm:px-6',
+          'paper-whisper-progress paper-whisper-scroll mx-auto flex w-full max-w-[656px] items-center justify-between overflow-x-auto text-paper-muted [scrollbar-width:none]',
           showBottomHairline ? 'h-full' : 'pb-2 pt-3',
         )}
       >
@@ -345,9 +345,23 @@ export function TopBar({
                 if (e.detail > 0) e.currentTarget.blur();
               }}
               title={t('stage.jumpBackHint')}
-              className="inline-flex shrink-0 items-center whitespace-nowrap text-[11px] font-medium text-paper-goldtext transition-colors hover:underline"
+              aria-label={
+                jumpBackPage ? t('stage.jumpBack', { page: jumpBackPage }) : t('reader.backToLine')
+              }
+              className="inline-flex shrink-0 items-center whitespace-nowrap font-medium text-paper-goldtext transition-colors hover:underline"
             >
-              {jumpBackPage ? t('stage.jumpBack', { page: jumpBackPage }) : t('reader.backToLine')}
+              {jumpBackPage ? (
+                <>
+                  <span className="paper-whisper-jump-full">
+                    {t('stage.jumpBack', { page: jumpBackPage })}
+                  </span>
+                  <span className="paper-whisper-jump-compact" aria-hidden="true">
+                    ← p.{jumpBackPage}
+                  </span>
+                </>
+              ) : (
+                t('reader.backToLine')
+              )}
             </button>
           )}
         </div>

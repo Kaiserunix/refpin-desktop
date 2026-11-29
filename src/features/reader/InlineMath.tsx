@@ -1130,6 +1130,7 @@ function renderNode(
       const hasSup = Boolean(node.sup && node.sup.length > 0);
       const nextDepth = scriptDepth + 1;
       const singleScriptSize = scriptDepth === 0 ? '0.72em' : '0.8em';
+      const isItalicBase = node.base.type === 'var';
 
       return (
         <span
@@ -1153,7 +1154,7 @@ function renderNode(
                 top: '-0.04em',
                 fontSize: scriptDepth === 0 ? '0.62em' : '0.72em',
                 lineHeight: 0.88,
-                marginLeft: '0.04em',
+                marginLeft: isItalicBase ? '0.12em' : '0.04em',
                 rowGap: 0,
               }}
             >

@@ -771,7 +771,7 @@ export const PdfPageSheet = memo(function PdfPageSheet({
         />
       )}
 
-      <span className="pointer-events-none absolute bottom-2 right-3 z-20 select-none font-mono text-[11px] tracking-wider text-paper-muted/70">
+      <span className="pointer-events-none absolute bottom-2 right-3 z-20 select-none font-mono text-[11px] tracking-wider text-paper-muted">
         {pageNumber}
       </span>
     </div>

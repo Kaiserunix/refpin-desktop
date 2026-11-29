@@ -2544,6 +2544,7 @@ export function PaperWorkspace({
     currentPage: tab.currentPage,
     numPages: tab.numPages,
     width: bilingualWidth,
+    className: 'max-w-[48%]',
     translation,
     paperHash: tab.paperHash ?? undefined,
     onJumpToRect: (p: number, r: NormalizedRect) => handleJump(p, r),
@@ -2685,8 +2686,12 @@ export function PaperWorkspace({
             <main ref={mainRef} className="relative min-h-0 min-w-0 flex-1">
               {tab.isImageOnly &&
                 layoutParserConfig.autoSuggestComplexPages &&
-                !complexBannerDismissed && (
-                  <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[color:var(--amber-line)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]">
+                !complexBannerDismissed &&
+                !snipMode && (
+                  <div
+                    data-complex-page-banner="true"
+                    className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-[color:var(--amber-line)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]"
+                  >
                     <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
                     <span className="whitespace-nowrap text-paper-ink">
                       {t('layout.complexBanner')}

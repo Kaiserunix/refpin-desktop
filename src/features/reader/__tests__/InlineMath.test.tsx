@@ -404,13 +404,14 @@ describe('InlineMath React component rendering & interaction', () => {
     expect(stacked?.querySelector('sup')?.textContent).toBe('Q');
 
     const { container: sumContainer } = renderIntoDom(<InlineMath text="∑_{i=1}^{d_k} q_i k_i" />);
-    const sumStacked = sumContainer.querySelector('[data-math-part="stacked-scripts"]');
+    const sumStacked = sumContainer.querySelector<HTMLElement>('[data-math-part="stacked-scripts"]');
     expect(sumStacked).not.toBeNull();
+    expect(sumStacked?.style.marginLeft).toBe('0.04em');
     expect(sumStacked?.querySelector('sub')?.textContent).toBe('i=1');
     expect(sumStacked?.querySelector('sup')?.textContent).toBe('dk');
     expect(sumStacked?.querySelector('sup sub')?.textContent).toBe('k');
 
-    // Verify stacked sub+sup (W_i^Q / W_i^K / W_i^V) aligns via verticalAlign: middle rather than -0.25em baseline drop
+    // Verify stacked sub+sup (W_i^Q / W_i^K / W_i^V) aligns via verticalAlign: middle and gives italic base 0.12em breathing room
     for (const expr of ['W_i^Q', 'W_i^K', 'W_i^V']) {
       const { container: wContainer, unmount } = renderIntoDom(<InlineMath text={expr} />);
       const stackEl = wContainer.querySelector<HTMLElement>('[data-math-part="stacked-scripts"]')!;
@@ -418,6 +419,7 @@ describe('InlineMath React component rendering & interaction', () => {
       expect(stackEl.style.flexDirection).toBe('column-reverse');
       expect(stackEl.style.verticalAlign).toBe('middle');
       expect(stackEl.style.position).toBe('relative');
+      expect(stackEl.style.marginLeft).toBe('0.12em');
       expect(parseFloat(stackEl.style.lineHeight)).toBeLessThanOrEqual(0.92);
       expect(stackEl.querySelector('sub')?.textContent).toBe('i');
       expect(stackEl.querySelector('sup')?.textContent).toBe(expr.slice(-1));
