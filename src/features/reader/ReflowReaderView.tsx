@@ -64,6 +64,7 @@ export interface ReflowReaderViewProps {
   tab: PaperTabSession;
   translation: DesktopTranslationController;
   rubyTermMode: RubyTermMode;
+  hideStickyHeader?: boolean;
   onPageChange: (page: number) => void;
   onLocateInPdf: (page: number, rect?: NormalizedRect) => void;
   onPinAsset: (asset: PaperAsset) => void;
@@ -482,7 +483,7 @@ const ReaderPageSection = memo(function ReaderPageSection({
             {t('readerMode.pageBadge', { page: pageNumber })}
           </span>
           {totalPages > 1 && (
-            <span className="font-mono text-[10.5px] opacity-65">/ {totalPages}</span>
+            <span className="font-mono text-[10.5px] text-paper-muted">/ {totalPages}</span>
           )}
           <span aria-hidden="true" className="text-[var(--paper-faint)]">
             ·
@@ -572,6 +573,7 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
       tab,
       translation,
       rubyTermMode,
+      hideStickyHeader,
       onPageChange,
       onLocateInPdf,
       onPinAsset,
@@ -641,6 +643,17 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
     const [expandedOriginalIds, setExpandedOriginalIds] = useState<Record<string, boolean>>({});
     const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
     const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
+    const [hasExternalHeader, setHasExternalHeader] = useState(false);
+
+    // Suppress the standalone sticky header whenever PaperWorkspace's TopBar already hosts Reader controls
+    useLayoutEffect(() => {
+      if (hideStickyHeader !== undefined) return;
+      const pane = scrollRef.current?.closest('[data-paper-pane="true"]');
+      setHasExternalHeader(Boolean(pane?.querySelector('[data-paper-whisper-header="true"]')));
+    }, [hideStickyHeader]);
+
+    const showStandaloneHeader =
+      hideStickyHeader !== undefined ? !hideStickyHeader : !hasExternalHeader;
 
     const initialPageRef = useRef(clampedInitialPage);
     initialPageRef.current = clampedInitialPage;
@@ -1060,135 +1073,140 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
         onScroll={handleScroll}
         className="relative flex h-full w-full flex-col overflow-y-auto bg-paper-bg"
       >
-        {/* Whisper-light borderless inline editorial strip (zero double-stacked header) */}
-        <header className="sticky top-0 z-20 shrink-0 bg-paper-bg/88 backdrop-blur-md">
-          <div
-            style={whisperProgressStyle}
-            className="paper-whisper-progress mx-auto flex h-8 w-full max-w-[760px] items-center justify-between gap-2 px-4 text-[11.5px] text-paper-muted sm:px-6"
+        {/* Standalone fallback header only when rendered outside PaperWorkspace's TopBar */}
+        {showStandaloneHeader && (
+          <header
+            data-reader-standalone-header="true"
+            className="sticky top-0 z-20 shrink-0 bg-paper-bg/88 backdrop-blur-md"
           >
-            {/* Left: Borderless Translated / Bilingual Switch + Quiet Streaming Status */}
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div
-                role="group"
-                aria-label={t('translate.modeReader')}
-                className="inline-flex shrink-0 items-center gap-2.5"
-              >
-                {(
-                  [
-                    ['translated', t('readerMode.translatedOnly')],
-                    ['bilingual', t('readerMode.bilingual')],
-                  ] as const
-                ).map(([modeValue, label]) => {
-                  const active = readerSourceMode === modeValue;
-                  return (
-                    <button
-                      key={modeValue}
-                      type="button"
-                      data-reader-source-btn={modeValue}
-                      aria-pressed={active}
-                      onClick={() => setReaderSourceMode(modeValue)}
-                      className={clsx(
-                        'relative whitespace-nowrap py-0.5 text-[11.5px] transition-colors',
-                        active
-                          ? 'font-medium text-paper-ink'
-                          : 'text-paper-muted hover:text-paper-ink',
-                      )}
-                    >
-                      <span>{label}</span>
-                      {active && (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute -bottom-[3px] left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-paper-gold"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
+            <div
+              style={whisperProgressStyle}
+              className="paper-whisper-progress mx-auto flex h-8 w-full max-w-[760px] items-center justify-between gap-2 px-4 text-[11.5px] text-paper-muted sm:px-6"
+            >
+              {/* Left: Borderless Translated / Bilingual Switch + Quiet Streaming Status */}
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div
+                  role="group"
+                  aria-label={t('translate.modeReader')}
+                  className="inline-flex shrink-0 items-center gap-2.5"
+                >
+                  {(
+                    [
+                      ['translated', t('readerMode.translatedOnly')],
+                      ['bilingual', t('readerMode.bilingual')],
+                    ] as const
+                  ).map(([modeValue, label]) => {
+                    const active = readerSourceMode === modeValue;
+                    return (
+                      <button
+                        key={modeValue}
+                        type="button"
+                        data-reader-source-btn={modeValue}
+                        aria-pressed={active}
+                        onClick={() => setReaderSourceMode(modeValue)}
+                        className={clsx(
+                          'relative whitespace-nowrap py-0.5 text-[11.5px] transition-colors',
+                          active
+                            ? 'font-medium text-paper-ink'
+                            : 'text-paper-muted hover:text-paper-ink',
+                        )}
+                      >
+                        <span>{label}</span>
+                        {active && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute -bottom-[3px] left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-paper-gold"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {isStreaming && (
+                  <div className="hidden items-center gap-1.5 text-[11px] text-paper-muted sm:inline-flex">
+                    <span aria-hidden="true" className="text-[var(--paper-faint)]">
+                      ·
+                    </span>
+                    {translation.running ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
+                        <span className="truncate font-mono text-[10.5px]">
+                          {t('translate.done', {
+                            done: translation.donePages,
+                            total: totalPages,
+                          })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={translation.stop}
+                          title={t('translate.pause')}
+                          aria-label={t('translate.pause')}
+                          className="rounded p-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+                        >
+                          <Square className="h-2.5 w-2.5 fill-current" />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="truncate font-mono text-[10.5px]">
+                          {t('translate.done', {
+                            done: translation.donePages,
+                            total: totalPages,
+                          })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={translation.resume}
+                          title={t('translate.resume')}
+                          className="inline-flex items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] font-medium text-paper-goldtext transition-colors hover:bg-[var(--amber-soft)]"
+                        >
+                          <Play className="h-2.5 w-2.5 fill-current" />
+                          <span>{t('translate.resume')}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {isStreaming && (
-                <div className="hidden items-center gap-1.5 text-[11px] text-paper-muted sm:inline-flex">
-                  <span aria-hidden="true" className="text-[var(--paper-faint)]">
-                    ·
-                  </span>
-                  {translation.running ? (
-                    <>
-                      <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
-                      <span className="truncate font-mono text-[10.5px]">
-                        {t('translate.done', {
-                          done: translation.donePages,
-                          total: totalPages,
-                        })}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={translation.stop}
-                        title={t('translate.pause')}
-                        aria-label={t('translate.pause')}
-                        className="rounded p-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
-                      >
-                        <Square className="h-2.5 w-2.5 fill-current" />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span className="truncate font-mono text-[10.5px]">
-                        {t('translate.done', {
-                          done: translation.donePages,
-                          total: totalPages,
-                        })}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={translation.resume}
-                        title={t('translate.resume')}
-                        className="inline-flex items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] font-medium text-paper-gold transition-colors hover:bg-[var(--amber-soft)]"
-                      >
-                        <Play className="h-2.5 w-2.5 fill-current" />
-                        <span>{t('translate.resume')}</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
+              {/* Right: Quiet Page Indicator + Locate Original PDF + Settings */}
+              <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+                <span
+                  data-reader-current-page={visiblePage}
+                  className="font-mono text-[11px] text-paper-muted"
+                >
+                  {t('readerMode.pageBadge', { page: visiblePage })}
+                </span>
+
+                <span aria-hidden="true" className="text-[var(--paper-faint)]">
+                  ·
+                </span>
+
+                <button
+                  type="button"
+                  data-reader-locate-pdf="toolbar"
+                  onClick={() => onLocateInPdf(visiblePage)}
+                  title={t('readerMode.locatePdf', { page: visiblePage })}
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
+                >
+                  <Crosshair className="h-3 w-3 text-paper-gold/80" />
+                  <span>{t('readerMode.locatePdf', { page: visiblePage })}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  title={t('translate.overlaySettings')}
+                  aria-label={t('translate.overlaySettings')}
+                  className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-
-            {/* Right: Quiet Page Indicator + Locate Original PDF + Settings */}
-            <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
-              <span
-                data-reader-current-page={visiblePage}
-                className="font-mono text-[11px] text-paper-muted"
-              >
-                {t('readerMode.pageBadge', { page: visiblePage })}
-              </span>
-
-              <span aria-hidden="true" className="text-[var(--paper-faint)]">
-                ·
-              </span>
-
-              <button
-                type="button"
-                data-reader-locate-pdf="toolbar"
-                onClick={() => onLocateInPdf(visiblePage)}
-                title={t('readerMode.locatePdf', { page: visiblePage })}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
-              >
-                <Crosshair className="h-3 w-3 text-paper-gold/80" />
-                <span>{t('readerMode.locatePdf', { page: visiblePage })}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                title={t('translate.overlaySettings')}
-                aria-label={t('translate.overlaySettings')}
-                className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
-              >
-                <Settings className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        </header>
+          </header>
+        )}
 
         {/* Centered Editorial Reading Sheet */}
         <div className="mx-auto w-full max-w-[760px] flex-1 px-3 py-4 sm:px-6 sm:py-6">
@@ -1207,7 +1225,7 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
                   <button
                     type="button"
                     onClick={onOpenSettings}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-paper-ink px-2.5 py-1 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--amber-line)] bg-[var(--amber-soft)] px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft"
                   >
                     <Settings className="h-3 w-3" />
                     <span>{t('translate.settings')}</span>

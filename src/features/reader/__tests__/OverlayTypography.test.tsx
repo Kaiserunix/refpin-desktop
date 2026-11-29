@@ -614,4 +614,44 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     expect(bridgeEl.querySelector('.overlay-math-span')?.className).toContain('whitespace-nowrap');
     expect(proseEl.getAttribute('data-align-left')).toBeNull();
   });
+
+  it('(g) floats hover peek controls above the top-right corner with overflow-visible so line-1 text is never covered', () => {
+    const pageWidth = 820;
+    const pageHeight = 1060;
+    const block: TranslatedBlock = {
+      id: 'p4-hover-check',
+      pageNumber: 4,
+      text: 'The attention weights are computed by softmax over scaled dot products.',
+      translated: '注意力权重通过对缩放点积应用归一化指数计算得到。',
+      rect: { x: 0.12, y: 0.25, width: 0.76, height: 0.06 },
+      lineCount: 2,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const view = renderIntoDom(
+      <OverlayBlockView
+        block={block}
+        pageWidth={pageWidth}
+        pageHeight={pageHeight}
+        citations={[]}
+      />,
+    );
+
+    const blockEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p4-hover-check"]',
+    )!;
+    expect(blockEl.className).toContain('overflow-hidden');
+    expect(blockEl.querySelector('[data-overlay-controls]')).toBeNull();
+
+    act(() => {
+      blockEl.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    });
+
+    const controls = blockEl.querySelector<HTMLElement>('[data-overlay-controls]');
+    expect(controls).not.toBeNull();
+    expect(controls?.className).toContain('bottom-full');
+    expect(controls?.className).not.toContain('top-0.5');
+    expect(blockEl.className).toContain('overflow-visible');
+  });
 });

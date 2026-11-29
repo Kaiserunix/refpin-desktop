@@ -11,7 +11,7 @@ export function ToastViewport() {
     <div
       role="status"
       className={clsx(
-        'fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full bg-paper-ink px-4 py-2 text-xs text-paper-card shadow-float',
+        'fixed top-12 left-1/2 z-50 flex max-w-[min(92vw,520px)] -translate-x-1/2 items-center gap-3 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3.5 py-2 text-xs text-paper-ink shadow-[var(--card-shadow-hover)] backdrop-blur-md',
         !toast.action && 'pointer-events-none',
       )}
     >
@@ -20,7 +20,7 @@ export function ToastViewport() {
         <button
           type="button"
           onClick={toast.action.run}
-          className="rounded-full px-2 py-0.5 font-medium text-paper-gold hover:bg-paper-card/10"
+          className="shrink-0 rounded-md px-1.5 py-0.5 font-medium text-paper-goldtext transition-colors hover:bg-[var(--hover-wash)] hover:underline"
         >
           {formatMessage(toast.action.label)}
         </button>

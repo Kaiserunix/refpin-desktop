@@ -481,8 +481,8 @@ export function LandingView({
         <RefPinGhostPaper label={ghostLabel} />
       </div>
 
-      {/* Whisper-light top-right utility row aligned with v3 quiet shell */}
-      <header className="mx-auto flex h-10 w-full max-w-4xl items-center justify-end gap-3 px-6 pt-3 text-[11.5px] text-paper-muted">
+      {/* Whisper-light top-right utility row aligned flush with the 40px top shell axis */}
+      <header className="flex h-10 w-full shrink-0 items-center justify-end gap-3 px-3.5 text-[11.5px] text-paper-muted">
         <div
           role="group"
           aria-label={t('theme.choose')}
@@ -607,7 +607,7 @@ export function LandingView({
           {isUrlOrArxivInput ? (
             <Globe className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
           ) : (
-            <Search className="h-3.5 w-3.5 shrink-0 text-paper-muted/80" />
+            <Search className="h-3.5 w-3.5 shrink-0 text-paper-muted" />
           )}
           <input
             ref={spotlightInputRef}
@@ -618,7 +618,7 @@ export function LandingView({
             }}
             placeholder={t('landing.spotlightPlaceholder')}
             aria-label={t('landing.spotlightPlaceholder')}
-            className="min-w-0 flex-1 bg-transparent text-xs text-paper-ink outline-none placeholder:text-paper-muted/75"
+            className="min-w-0 flex-1 bg-transparent text-xs text-paper-ink outline-none placeholder:text-paper-muted"
           />
           {remoteInput.trim() && isUrlOrArxivInput ? (
             <button
@@ -654,7 +654,7 @@ export function LandingView({
             >
               <FolderOpen className="h-3 w-3 text-paper-gold" />
               <span>{t('landing.openLocalShort')}</span>
-              <kbd className="hidden font-mono text-[10px] opacity-65 sm:inline">Ctrl+O</kbd>
+              <kbd className="hidden font-mono text-[10px] text-paper-muted sm:inline">Ctrl+O</kbd>
             </button>
           )}
         </form>
@@ -675,35 +675,42 @@ export function LandingView({
               </span>
             </div>
             {!searchingLibrary && libraryHits.length === 0 ? (
-              <p className="px-2 py-2 text-xs text-paper-muted/85">{t('landing.libraryNoHits')}</p>
+              <p className="px-2 py-2 text-xs text-paper-muted">{t('landing.libraryNoHits')}</p>
             ) : (
               <ul className="max-h-60 divide-y divide-paper-border/50 overflow-y-auto">
-                {libraryHits.map((hit, idx) => (
-                  <li key={`${hit.paperHash}-${hit.sourceKind}-${hit.pageNumber ?? 'p'}-${idx}`}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenLibraryHit?.(hit)}
-                      className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-paper-bg/85"
-                    >
-                      <span className="mt-0.5 shrink-0 rounded bg-paper-goldbg px-1.5 py-0.5 text-[10px] font-medium text-paper-goldtext">
-                        {t(ftsSourceLabelKey(hit.sourceKind))}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1.5 text-xs font-medium text-paper-ink">
-                          <span className="truncate">{hit.fileName}</span>
-                          {hit.pageNumber ? (
-                            <span className="shrink-0 font-mono text-[10.5px] text-paper-muted">
-                              p.{hit.pageNumber}
+                {libraryHits.map((hit, idx) => {
+                  const trimmedSnippet = hit.snippet.trim();
+                  const showSnippet =
+                    trimmedSnippet.length > 0 && trimmedSnippet !== hit.fileName.trim();
+                  return (
+                    <li key={`${hit.paperHash}-${hit.sourceKind}-${hit.pageNumber ?? 'p'}-${idx}`}>
+                      <button
+                        type="button"
+                        onClick={() => onOpenLibraryHit?.(hit)}
+                        className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-paper-bg/85"
+                      >
+                        <span className="mt-0.5 shrink-0 rounded bg-paper-goldbg px-1.5 py-0.5 text-[10px] font-medium text-paper-goldtext">
+                          {t(ftsSourceLabelKey(hit.sourceKind))}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5 text-xs font-medium text-paper-ink">
+                            <span className="truncate">{hit.fileName}</span>
+                            {hit.pageNumber ? (
+                              <span className="shrink-0 font-mono text-[10.5px] text-paper-muted">
+                                p.{hit.pageNumber}
+                              </span>
+                            ) : null}
+                          </span>
+                          {showSnippet && (
+                            <span className="mt-0.5 block line-clamp-2 text-[11px] leading-relaxed text-paper-muted">
+                              {renderFtsSnippet(hit.snippet)}
                             </span>
-                          ) : null}
+                          )}
                         </span>
-                        <span className="mt-0.5 block line-clamp-2 text-[11px] leading-relaxed text-paper-muted">
-                          {renderFtsSnippet(hit.snippet)}
-                        </span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
@@ -721,7 +728,7 @@ export function LandingView({
         {/* Quiet Editorial Deck: Samples & Recent Papers (lightweight, borderless breathing room) */}
         <div className="mt-10 w-full max-w-xl space-y-6">
           <section>
-            <h2 className="mb-2 px-1 text-[11px] font-medium tracking-wide text-paper-muted/80">
+            <h2 className="mb-2 px-1 text-[11px] font-medium tracking-wide text-paper-muted">
               {t('landing.samplesCompact')}
             </h2>
             <div className="grid gap-1.5 sm:grid-cols-2">
@@ -737,7 +744,7 @@ export function LandingView({
                     <span className="block truncate text-xs font-medium text-paper-ink/90 group-hover:text-paper-ink">
                       {sample.title}
                     </span>
-                    <span className="block truncate text-[11px] text-paper-muted/75">
+                    <span className="block truncate text-[11px] text-paper-muted">
                       {sample.subtitle}
                     </span>
                   </span>
@@ -749,7 +756,7 @@ export function LandingView({
 
           {recent.length > 0 && (
             <section>
-              <h2 className="mb-2 px-1 text-[11px] font-medium tracking-wide text-paper-muted/80">
+              <h2 className="mb-2 px-1 text-[11px] font-medium tracking-wide text-paper-muted">
                 {t('landing.recentCompact')}
               </h2>
               <ul className="divide-y divide-paper-border/50">
@@ -764,7 +771,7 @@ export function LandingView({
                       <span className="min-w-0 flex-1 truncate text-xs font-medium text-paper-ink/90">
                         {entry.fileName}
                       </span>
-                      <span className="flex shrink-0 items-center gap-2 text-[11px] text-paper-muted/75">
+                      <span className="flex shrink-0 items-center gap-2 text-[11px] text-paper-muted">
                         <span className="font-mono">
                           {t('reader.pageOf', { page: entry.lastPage, total: entry.numPages })}
                         </span>

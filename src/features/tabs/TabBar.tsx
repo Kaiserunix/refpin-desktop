@@ -83,6 +83,7 @@ export function TabBar({
   const readingRulerEnabled = usePreferencesStore((s) => s.readingRulerEnabled);
   const setReadingRulerEnabled = usePreferencesStore((s) => s.setReadingRulerEnabled);
 
+  const tabListRef = useRef<HTMLElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const moreMenuId = useId();
@@ -176,6 +177,17 @@ export function TabBar({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [nativePopover, moreOpen]);
+
+  // Keep active tab scrolled cleanly into view when switching tabs on narrow viewports
+  useEffect(() => {
+    if (!activeTabId) return;
+    const activeEl = tabListRef.current?.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    );
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [activeTabId, tabs.length]);
 
   // Close overflow menu cleanly if switching back to LandingView
   useEffect(() => {
@@ -308,6 +320,7 @@ export function TabBar({
 
         <div className="flex min-w-0 flex-1 items-center gap-1 border-l border-[var(--hairline)] pl-3">
           <nav
+            ref={tabListRef}
             role="tablist"
             aria-label={t('tabs.openPapers')}
             className={clsx(
@@ -330,7 +343,7 @@ export function TabBar({
                     }
                   }}
                   className={clsx(
-                    'group relative inline-flex h-10 max-w-[156px] shrink-0 items-center gap-1 text-[12px] transition-colors',
+                    'group relative inline-flex h-10 max-w-[156px] shrink-0 scroll-mr-5 items-center gap-1 text-[12px] transition-colors',
                     active
                       ? 'font-medium text-paper-ink'
                       : 'text-paper-muted hover:text-[var(--paper-ink-2)]',

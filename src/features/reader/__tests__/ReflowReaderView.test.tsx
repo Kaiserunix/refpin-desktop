@@ -965,4 +965,21 @@ describe('ReflowReaderView component', () => {
     expect(figImg?.className).not.toContain('pdf-image');
     expect(eqImg?.className).toContain('pdf-image');
   });
+
+  it('suppresses its redundant sticky header when embedded inside a PaperWorkspace pane that already renders TopBar', () => {
+    const props = makeProps({
+      tab: makeTab({ numPages: 1 }),
+      translation: makeTranslation({ 1: [makeBlock({ id: 'p1-b1', pageNumber: 1 })] }),
+    });
+
+    const { container } = renderIntoDom(
+      <section data-paper-pane="true">
+        <header data-paper-whisper-header="true" />
+        <ReflowReaderView {...props} />
+      </section>,
+    );
+
+    expect(container.querySelector('[data-reader-standalone-header="true"]')).toBeNull();
+    expect(container.querySelector('[data-reader-block-id="p1-b1"]')).not.toBeNull();
+  });
 });

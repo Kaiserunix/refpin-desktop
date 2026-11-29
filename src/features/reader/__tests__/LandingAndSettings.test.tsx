@@ -5,7 +5,10 @@ import { act } from 'react';
 import { LandingView } from '../LandingView';
 import { TopBar } from '../TopBar';
 import { TabBar } from '../../tabs/TabBar';
+import { BilingualSidePane } from '../../translation/BilingualSidePane';
 import { TranslateSettingsDialog } from '../../translation/TranslateSettingsDialog';
+import { ToastViewport } from '../../../ui/ToastViewport';
+import { desktopAdapter } from '../../../platform/desktopAdapter';
 import { useLayoutStore } from '../../../state/layoutStore';
 import { useOverlayStore } from '../../../state/overlayStore';
 import { usePreferencesStore } from '../../../state/preferencesStore';
@@ -355,6 +358,180 @@ describe('LandingView & Unified Settings UI', () => {
     expect(usePreferencesStore.getState().translateViewMode).toBe('reader');
     expect(container.querySelector('[data-snip-toggle="true"]')).toBeNull();
 
+    // Reader mode renders inline Translated / Bilingual switch directly in TopBar
+    const bilingualReaderBtn = container.querySelector<HTMLButtonElement>(
+      '[data-reader-source-btn="bilingual"]',
+    );
+    expect(bilingualReaderBtn).toBeTruthy();
+    act(() => {
+      bilingualReaderBtn?.click();
+    });
+    expect(useLayoutStore.getState().readerSourceMode).toBe('bilingual');
+
+    // AA contrast guards: jump-back uses text-paper-goldtext and asset count avoids opacity-60
+    expect(jumpBackBtn?.className).toContain('text-paper-goldtext');
+    expect(container.querySelector('[data-paper-index-toggle="true"] .opacity-60')).toBeNull();
+
     unmount();
+  });
+
+  it('renders quiet top-12 frosted ToastViewport with AA goldtext action, scrolls active TabBar tab into view, deduplicates Spotlight snippets, and polishes BilingualSidePane', async () => {
+    // 1. ToastViewport: top-12 quiet optical surface + text-paper-goldtext action
+    const undoSpy = vi.fn();
+    useOverlayStore.setState({
+      toast: {
+        id: 1,
+        notice: '已钉住 Figure 2',
+        action: { label: '撤销', run: undoSpy },
+      },
+    });
+    const toastView = render(<ToastViewport />);
+    const statusEl = toastView.container.querySelector('[role="status"]') as HTMLElement;
+    expect(statusEl).toBeTruthy();
+    expect(statusEl.className).toContain('top-12');
+    expect(statusEl.className).not.toContain('bottom-5');
+    expect(statusEl.className).toContain('bg-[var(--surface-elevated)]');
+    expect(statusEl.className).not.toContain('bg-paper-ink');
+    const actionBtn = statusEl.querySelector('button') as HTMLButtonElement;
+    expect(actionBtn.className).toContain('text-paper-goldtext');
+    act(() => {
+      actionBtn.click();
+    });
+    expect(undoSpy).toHaveBeenCalledTimes(1);
+    toastView.unmount();
+
+    // 2. TabBar: active tab scrollIntoView on activeTabId change
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoViewSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    try {
+      useTabsStore.setState({ tabs: [], activeTabId: null });
+      const t1 = useTabsStore.getState().createTab({ fileName: 'Paper1.pdf', persist: false });
+      const t2 = useTabsStore.getState().createTab({ fileName: 'Paper2.pdf', persist: false });
+      const tabBarView = render(<TabBar onOpenLocalPicker={vi.fn()} />);
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      scrollIntoViewSpy.mockClear();
+      act(() => {
+        useTabsStore.getState().activateTab(t1);
+      });
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      expect(t2).toBeTruthy();
+      tabBarView.unmount();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+
+    // 3. LandingView: removes muted opacity modifiers & omits duplicate filename snippet
+    vi.useFakeTimers();
+    const searchSpy = vi.spyOn(desktopAdapter, 'searchLibrary').mockResolvedValue([
+      {
+        paperHash: 'hash-dup',
+        fileName: 'Attention Is All You Need.pdf',
+        sourceKind: 'paper',
+        pageNumber: null,
+        snippet: 'Attention Is All You Need.pdf',
+      },
+    ]);
+    const landingView = render(
+      <LandingView
+        recent={[
+          {
+            paperHash: 'hash-dup',
+            filePath: null,
+            fileName: 'Attention Is All You Need.pdf',
+            sampleId: 'attention',
+            numPages: 15,
+            lastPage: 4,
+            lastScrollTop: 0,
+            scale: 1,
+            lastOpenedAt: Date.now(),
+            pinCount: 1,
+          },
+        ]}
+        onPickLocal={vi.fn()}
+        onDropFile={vi.fn()}
+        onOpenSample={vi.fn()}
+        onOpenRecent={vi.fn()}
+        onDeleteRecent={vi.fn()}
+        onOpenRemote={vi.fn().mockResolvedValue(undefined)}
+        onOpenTranslateSettings={vi.fn()}
+        onOpenBackup={vi.fn()}
+      />,
+    );
+    expect(landingView.container.innerHTML).not.toContain('text-paper-muted/75');
+    expect(landingView.container.innerHTML).not.toContain('text-paper-muted/80');
+
+    const input = landingView.container.querySelector('input') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    act(() => {
+      setter?.call(input, 'Attention');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(220);
+      await Promise.resolve();
+    });
+    const hitBtn = landingView.container.querySelector(
+      '[data-library-search-results="true"] li button',
+    );
+    const filenameMatches = (hitBtn?.textContent ?? '').match(/Attention Is All You Need\.pdf/g);
+    expect(filenameMatches).toHaveLength(1);
+    searchSpy.mockRestore();
+    landingView.unmount();
+    vi.useRealTimers();
+
+    // 4. BilingualSidePane: calm amber cold-start CTA & no leaked 1.08× QA factor
+    const getJsonSpy = vi
+      .spyOn(desktopAdapter, 'getJson')
+      .mockResolvedValue({ status: 0, ok: false, data: null, body: '' });
+    usePreferencesStore.setState({
+      translateProfile: { ...DEFAULT_TRANSLATE_PROFILE, providerKind: 'openai_compat', apiKey: '' },
+    });
+    const mockTranslation = {
+      blocksByPage: {},
+      donePages: 0,
+      running: false,
+      error: null,
+      retryBlock: vi.fn(async () => {}),
+      clearCacheAndRetranslate: vi.fn(async () => {}),
+      resume: vi.fn(),
+      stop: vi.fn(),
+    };
+    const bilingualCold = render(
+      <BilingualSidePane
+        currentPage={1}
+        numPages={5}
+        translation={mockTranslation}
+        onJumpToRect={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const previewCta = Array.from(bilingualCold.container.querySelectorAll('button')).find((b) =>
+      /离线预览|offline preview/i.test(b.textContent ?? ''),
+    );
+    expect(previewCta).toBeTruthy();
+    expect(previewCta?.className).toContain('bg-[var(--amber-soft)]');
+    expect(previewCta?.className).not.toContain('bg-paper-ink');
+    bilingualCold.unmount();
+
+    usePreferencesStore.setState({
+      translateProfile: {
+        ...DEFAULT_TRANSLATE_PROFILE,
+        providerKind: 'deterministic_eval',
+        stressFactor: 1.08,
+      },
+    });
+    const bilingualEval = render(
+      <BilingualSidePane
+        currentPage={1}
+        numPages={5}
+        translation={mockTranslation}
+        onJumpToRect={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(bilingualEval.container.textContent).not.toContain('1.08×');
+    bilingualEval.unmount();
+    getJsonSpy.mockRestore();
   });
 });

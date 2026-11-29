@@ -1,6 +1,6 @@
-import { useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import clsx from 'clsx';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Settings } from 'lucide-react';
 import type { RubyTermMode, TranslateViewMode } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
 import { useLayoutStore } from '../../state/layoutStore';
@@ -69,12 +69,15 @@ export function TopBar({
   onZoom,
   onFitWidth,
   onChangeTranslateMode,
+  onOpenTranslateSettings,
 }: TopBarProps) {
   const { t } = useI18n();
   const drawerOpen = useLayoutStore((s) => s.drawerOpen);
   const setDrawerOpen = useLayoutStore((s) => s.setDrawerOpen);
   const snipMode = useLayoutStore((s) => s.snipMode);
   const toggleSnipMode = useLayoutStore((s) => s.toggleSnipMode);
+  const readerSourceMode = useLayoutStore((s) => s.readerSourceMode);
+  const setReaderSourceMode = useLayoutStore((s) => s.setReaderSourceMode);
 
   const translateMode = usePreferencesStore((s) => s.translateViewMode);
   const setTranslateMode = usePreferencesStore((s) => s.setTranslateViewMode);
@@ -82,6 +85,36 @@ export function TopBar({
   const setRubyTermMode = usePreferencesStore((s) => s.setRubyTermMode);
 
   const [pageDraft, setPageDraft] = useState<string | null>(null);
+  const scrollRowRef = useRef<HTMLDivElement>(null);
+
+  // Direct-DOM scroll-edge fade cue when narrow split pane overflows (AGENTS.md Rule #1)
+  const syncOverflowEdges = useCallback(() => {
+    const el = scrollRowRef.current;
+    if (!el) return;
+    const overflowLeft = el.scrollLeft > 2;
+    const overflowRight = el.scrollWidth - el.clientWidth - el.scrollLeft > 2;
+    if (overflowLeft) el.dataset.overflowLeft = 'true';
+    else delete el.dataset.overflowLeft;
+    if (overflowRight) el.dataset.overflowRight = 'true';
+    else delete el.dataset.overflowRight;
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRowRef.current;
+    if (!el) return;
+    syncOverflowEdges();
+    const onScroll = () => syncOverflowEdges();
+    el.addEventListener('scroll', onScroll, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => syncOverflowEdges());
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+    };
+  }, [syncOverflowEdges, translateMode, canJumpBack, translating, assetCount, readerSourceMode]);
 
   const rubyActive = rubyTermMode !== 'off';
   const rubyModeLabel =
@@ -134,14 +167,15 @@ export function TopBar({
     <header
       data-paper-whisper-header="true"
       data-translate-error={translateError ? 'true' : undefined}
-      className="group/paper-header relative z-20 shrink-0 bg-paper-bg"
+      className="paper-whisper-header group/paper-header relative z-20 shrink-0 bg-paper-bg"
     >
       <div
+        ref={scrollRowRef}
         style={progressStyle}
-        className="paper-whisper-progress mx-auto flex w-full max-w-[656px] items-center justify-between gap-2 overflow-x-auto px-4 pb-2 pt-3 text-[11.5px] text-paper-muted [scrollbar-width:none] sm:px-6"
+        className="paper-whisper-progress paper-whisper-scroll mx-auto flex w-full max-w-[656px] items-center justify-between gap-2 overflow-x-auto px-4 pb-2 pt-3 text-[11.5px] text-paper-muted [scrollbar-width:none] sm:px-6"
       >
-        {/* Left: Quiet Index Toggle + Inline Page Input + Hover-Revealed Zoom + Jump-Back */}
-        <div className="flex shrink-0 items-center gap-2.5 whitespace-nowrap">
+        {/* Left: Quiet Index Toggle + Inline Page Input + Hover-Revealed Zoom / Reader Toggle + Jump-Back */}
+        <div className="paper-whisper-group flex shrink-0 items-center gap-2.5 whitespace-nowrap">
           <button
             type="button"
             data-paper-index-toggle="true"
@@ -155,7 +189,7 @@ export function TopBar({
           >
             <span>{t('stage.index')}</span>
             {assetCount > 0 && (
-              <span className="ml-1 font-mono text-[10.5px] opacity-60">{assetCount}</span>
+              <span className="ml-1 font-mono text-[10.5px] text-paper-muted">{assetCount}</span>
             )}
             {drawerOpen && <ActiveMicroDot />}
           </button>
@@ -190,7 +224,43 @@ export function TopBar({
             <span>/ {numPages}</span>
           </span>
 
-          {translateMode !== 'reader' && (
+          {translateMode === 'reader' ? (
+            <>
+              <span aria-hidden="true" className="h-3 w-px shrink-0 bg-[var(--hairline-strong)]" />
+              <div
+                role="group"
+                aria-label={t('translate.modeReader')}
+                className="paper-whisper-group inline-flex shrink-0 items-center gap-2.5"
+              >
+                {(
+                  [
+                    ['translated', t('readerMode.translatedOnly')],
+                    ['bilingual', t('readerMode.bilingual')],
+                  ] as const
+                ).map(([modeValue, label]) => {
+                  const active = readerSourceMode === modeValue;
+                  return (
+                    <button
+                      key={modeValue}
+                      type="button"
+                      data-reader-source-btn={modeValue}
+                      aria-pressed={active}
+                      onClick={() => setReaderSourceMode(modeValue)}
+                      className={clsx(
+                        whisperModeBtn,
+                        active
+                          ? 'font-medium text-paper-ink'
+                          : 'text-paper-muted hover:text-paper-ink',
+                      )}
+                    >
+                      <span>{label}</span>
+                      {active && <ActiveMicroDot />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
             <span
               data-pdf-zoom-whisper="true"
               aria-label={t('reader.fitWidth')}
@@ -231,19 +301,19 @@ export function TopBar({
               data-jump-back-btn="true"
               onClick={onJumpBack}
               title={t('stage.jumpBackHint')}
-              className="inline-flex shrink-0 items-center whitespace-nowrap text-[11px] font-medium text-paper-gold transition-colors hover:underline"
+              className="inline-flex shrink-0 items-center whitespace-nowrap text-[11px] font-medium text-paper-goldtext transition-colors hover:underline"
             >
               {jumpBackPage ? t('stage.jumpBack', { page: jumpBackPage }) : t('reader.backToLine')}
             </button>
           )}
         </div>
 
-        {/* Right: Pure-Text Reading Mode Switch + Subtle Dot + Ruby + Active Progress + Snip */}
-        <div className="flex shrink-0 items-center gap-2.5 whitespace-nowrap">
+        {/* Right: Pure-Text Reading Mode Switch + Subtle Dot + Ruby + Active Progress + Snip / Settings */}
+        <div className="paper-whisper-group flex shrink-0 items-center gap-2.5 whitespace-nowrap">
           <div
             role="group"
             aria-label={t('stage.readingModeGroup')}
-            className="inline-flex items-center gap-2.5"
+            className="paper-whisper-group inline-flex items-center gap-2.5"
           >
             {translateModes.map(([mode, label]) => {
               const active = translateMode === mode;
@@ -303,7 +373,7 @@ export function TopBar({
             </span>
           )}
 
-          {translateMode !== 'reader' && (
+          {translateMode !== 'reader' ? (
             <button
               type="button"
               data-snip-toggle="true"
@@ -321,6 +391,19 @@ export function TopBar({
               <span>{t('stage.snip')}</span>
               {snipMode && <ActiveMicroDot />}
             </button>
+          ) : (
+            onOpenTranslateSettings && (
+              <button
+                type="button"
+                data-reader-settings-btn="true"
+                onClick={onOpenTranslateSettings}
+                title={t('translate.overlaySettings')}
+                aria-label={t('translate.overlaySettings')}
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <Settings className="h-3 w-3" />
+              </button>
+            )
           )}
         </div>
       </div>

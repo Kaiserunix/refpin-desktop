@@ -36,8 +36,8 @@
   --amber-line: rgb(194 109 10 / 36%);
   --teal: #0f766e;
   --teal-soft: rgb(15 118 110 / 10%);
-  --card-shadow: 0 0 0 1px rgb(28 25 23 / 5%), 0 10px 26px rgb(28 25 23 / 5.5%);
-  --card-shadow-hover: 0 0 0 1px rgb(28 25 23 / 8%), 0 16px 36px rgb(28 25 23 / 9%);
+  --card-shadow: 0 0 0 1px rgb(28 25 23 / 9%), 0 10px 26px rgb(28 25 23 / 6%);
+  --card-shadow-hover: 0 0 0 1px rgb(28 25 23 / 12%), 0 16px 36px rgb(28 25 23 / 9%);
   --paper-shadow: 0 0 0 1px rgb(28 25 23 / 5%), 0 14px 36px rgb(28 25 23 / 6%);
   --fig-filter: none;
   /* Exact calibrated post-filter pure-white PDF paper surface (ΔE < 0.5) */
@@ -117,7 +117,7 @@
   color-scheme: dark;
   /* v3 Quiet Optical Restraint palette — Dark (>= 4.8:1 muted AA) */
   --paper-bg-rgb: 20 19 18;
-  --paper-card-rgb: 29 28 26;
+  --paper-card-rgb: 33 31 29;
   --paper-border-rgb: 47 45 42;
   --paper-ink-rgb: 236 232 224;
   --paper-muted-rgb: 152 145 136;
@@ -278,6 +278,8 @@
   color: inherit;
   font: inherit;
   line-height: inherit;
+  text-justify: none;
+  word-spacing: normal;
   vertical-align: baseline;
   cursor: pointer;
   transition:
@@ -299,6 +301,8 @@
   ruby-align: center;
   margin-inline: 0.02em;
   border-bottom: 1px dotted rgb(var(--paper-muted-rgb) / 36%);
+  text-justify: none;
+  word-spacing: normal;
 }
 
 .overlay-ruby-term rp {
@@ -317,6 +321,8 @@
   color: inherit;
   font: inherit;
   line-height: inherit;
+  text-justify: none;
+  word-spacing: normal;
   vertical-align: baseline;
   cursor: pointer;
   transition:
@@ -343,6 +349,8 @@
   color: inherit;
   font: inherit;
   line-height: inherit;
+  text-justify: none;
+  word-spacing: normal;
   vertical-align: baseline;
   cursor: pointer;
   transition:
@@ -819,6 +827,11 @@ select:focus-visible,
     var(--card-shadow-hover);
 }
 
+/* Keep note cards clearly separated from the dark canvas background (specificity > scoped canvas CSS) */
+.pin-card-surface.refpin-note-card {
+  background: rgb(var(--paper-card-rgb));
+}
+
 .quiet-tab-mask {
   overflow-x: auto;
   scrollbar-width: none;
@@ -832,8 +845,59 @@ select:focus-visible,
   }
 }
 
+.paper-whisper-header {
+  container-type: inline-size;
+}
+
 .paper-whisper-progress {
   position: relative;
+}
+
+.paper-whisper-scroll[data-overflow-right='true']:not([data-overflow-left='true']) {
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 22px), transparent 100%);
+}
+
+.paper-whisper-scroll[data-overflow-left='true']:not([data-overflow-right='true']) {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 22px, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 22px, #000 100%);
+}
+
+.paper-whisper-scroll[data-overflow-left='true'][data-overflow-right='true'] {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    #000 22px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    #000 22px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+}
+
+@container (max-width: 560px) {
+  .paper-whisper-scroll {
+    padding-inline: 12px;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .paper-whisper-group {
+    gap: 6px;
+  }
+  .paper-whisper-progress::after {
+    inset-inline: 12px;
+  }
+}
+
+@container (max-width: 530px) {
+  .paper-whisper-header [data-pdf-zoom-whisper='true'] {
+    display: none;
+  }
 }
 
 .paper-whisper-progress::after {

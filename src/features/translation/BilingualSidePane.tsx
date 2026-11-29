@@ -94,8 +94,7 @@ function formatProviderBadge(
   t: ReturnType<typeof useI18n>['t'],
 ): string {
   if (profile.providerKind === 'deterministic_eval') {
-    const factor = (profile.stressFactor ?? 1.08).toFixed(2);
-    return `${t('translate.providerEval')} · ${factor}×`;
+    return t('translate.providerEval');
   }
   const model = profile.model.trim();
   if (profile.providerKind === 'ollama') {
@@ -170,7 +169,7 @@ export function BilingualSidePane({
   useEffect(() => {
     if (!activeBlockId) {
       setFocusedBlockId(null);
-      listRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      listRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
     }
   }, [currentPage, activeBlockId]);
 
@@ -412,7 +411,7 @@ export function BilingualSidePane({
                 type="button"
                 onClick={resume}
                 title={t('translate.resume')}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium text-paper-gold transition-colors hover:bg-[var(--amber-soft)]"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[var(--amber-soft)]"
               >
                 <Play className="h-2.5 w-2.5 fill-current" />
                 {t('translate.resume')}
@@ -566,9 +565,9 @@ export function BilingualSidePane({
               <button
                 type="button"
                 onClick={handleEnableOfflinePreview}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-paper-ink px-3 py-2 text-xs font-medium text-paper-card transition hover:opacity-90"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-soft)] px-3 py-2 text-xs font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft"
               >
-                <Sparkles className="h-3.5 w-3.5 text-paper-gold" />
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
                 {t('translate.evalPreviewEnable')}
               </button>
 

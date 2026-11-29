@@ -795,6 +795,12 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   };
 
   const showControls = !peekOriginal && (hovered || localPeek || Boolean(block.error));
+  const controlsPositionClass =
+    slotTop >= 20
+      ? 'bottom-full right-0 pb-0.5'
+      : pageWidth - (slotLeft + slotW) >= 28
+        ? 'left-full top-0 pl-0.5'
+        : 'top-full right-0 pt-0.5';
 
   return (
     <div
@@ -816,8 +822,9 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         isPeeking ? 'pointer-events-none select-none' : 'pointer-events-auto select-text',
         isExpanded
           ? 'overlay-block-elevated z-30 overflow-visible rounded-md py-0.5 ring-1 ring-paper-border/90'
-          : 'overflow-hidden',
-        !isExpanded && hovered && 'z-20',
+          : showControls
+            ? 'z-20 overflow-visible'
+            : 'overflow-hidden',
         isPeeking && 'rounded-[2px] ring-1 ring-dashed ring-paper-gold/60',
         overlayKind === 'heading'
           ? 'text-left font-semibold tracking-tight'
@@ -870,7 +877,10 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       {showControls && (
         <div
           data-overlay-controls
-          className="pointer-events-auto absolute right-0.5 top-0.5 z-10 flex items-center gap-0.5"
+          className={clsx(
+            'pointer-events-auto absolute z-30 flex items-center gap-0.5',
+            controlsPositionClass,
+          )}
         >
           {block.error && onRetry && (
             <button
@@ -898,8 +908,8 @@ export const OverlayBlockView = memo(function OverlayBlockView({
             className={clsx(
               'inline-flex h-4 items-center justify-center rounded border px-1 font-sans text-[9px] font-medium leading-none shadow-sm transition',
               localPeek
-                ? 'border-paper-gold bg-paper-gold text-paper-card'
-                : 'border-paper-border/80 bg-paper-card/90 text-paper-muted hover:border-paper-goldborder hover:bg-paper-goldbg hover:text-paper-goldtext',
+                ? 'border-[var(--amber-line)] bg-paper-goldbg text-paper-goldtext'
+                : 'border-[var(--hairline-strong)] bg-[var(--surface-elevated)] text-paper-muted backdrop-blur-sm hover:border-[var(--amber-line)] hover:bg-paper-goldbg hover:text-paper-goldtext',
             )}
           >
             {t('translate.peekButton')}

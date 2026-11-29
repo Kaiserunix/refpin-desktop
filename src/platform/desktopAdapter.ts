@@ -1057,7 +1057,7 @@ export const desktopAdapter = {
         fileName: r.fileName,
         sourceKind: 'paper',
         pageNumber: null,
-        snippet: r.fileName,
+        snippet: '',
       }));
   },
 
