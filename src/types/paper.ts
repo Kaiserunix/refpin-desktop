@@ -107,10 +107,47 @@ export interface ReferenceEntry {
 export type DockEdge = 'right' | 'left' | 'top' | 'bottom';
 export type DockPosition = DockEdge | 'popout';
 
-/** 对照钉板中的一项 */
+/** 无极画布连接端口方位 */
+export type CanvasPortSide = 't' | 'r' | 'b' | 'l';
+
+/** 无极画布卡片之间的语义连线 */
+export interface CanvasEdge {
+  id: string;
+  fromId: string;
+  fromPort: CanvasPortSide;
+  toId: string;
+  toPort: CanvasPortSide;
+  label?: string;
+  cross?: boolean;
+}
+
+/** 无极画布卡片分组框 */
+export interface CanvasGroup {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 无极画布视口平移与缩放状态 */
+export interface CanvasViewportState {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+/** 三态工作区形态：纯读 / 分屏 / 全屏画布 */
+export type WorkspaceStage = 'pure' | 'split' | 'full';
+
+/** 画布作用域：本篇画布 / 跨篇对比桌 */
+export type CanvasScope = 'paper' | 'cross';
+
+/** 对照钉板 / 无极画布中的一项 */
 export interface PinnedItem {
   id: string;
-  kind: CitationKind | 'snip' | 'glossary';
+  kind: CitationKind | 'snip' | 'glossary' | 'note';
   title: string;
   automaticTitle?: boolean;
   subtitle?: string;
@@ -126,11 +163,46 @@ export interface PinnedItem {
   reference?: ReferenceEntry;
   collapsed?: boolean;
   createdAt: number;
+  /** 规范资产键（如 figure:2），用于去重与“已钉”状态标记 */
+  assetKey?: string;
+  canvasX?: number;
+  canvasY?: number;
+  canvasWidth?: number;
+  canvasZ?: number;
+  /** 是否贴屏常驻在画布右上角（平移画布时不跑动） */
+  sticky?: boolean;
+  groupId?: string;
+  /** 画布自由便签正文 */
+  noteText?: string;
+  /** 跨篇对比时的来源论文标识与标题 */
+  paperHash?: string;
+  paperTitle?: string;
 }
 
-export type PersistedPinnedItem = Pick<PinnedItem,
-  'id' | 'kind' | 'title' | 'automaticTitle' | 'subtitle' | 'textPreview' | 'pageNumber' | 'cropRect' |
-  'originalCropRect' | 'collapsed' | 'reference' | 'createdAt'
+export type PersistedPinnedItem = Pick<
+  PinnedItem,
+  | 'id'
+  | 'kind'
+  | 'title'
+  | 'automaticTitle'
+  | 'subtitle'
+  | 'textPreview'
+  | 'pageNumber'
+  | 'cropRect'
+  | 'originalCropRect'
+  | 'collapsed'
+  | 'reference'
+  | 'createdAt'
+  | 'assetKey'
+  | 'canvasX'
+  | 'canvasY'
+  | 'canvasWidth'
+  | 'canvasZ'
+  | 'sticky'
+  | 'groupId'
+  | 'noteText'
+  | 'paperHash'
+  | 'paperTitle'
 >;
 
 export interface PaperArchive {

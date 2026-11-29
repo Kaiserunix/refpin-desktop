@@ -4,27 +4,48 @@
 
 :root {
   color-scheme: light;
+  /* v3 Quiet Optical Restraint palette — Light (95% neutral + 5% amber, >= 4.8:1 muted AA) */
   --paper-bg-rgb: 247 246 243;
   --paper-card-rgb: 255 255 255;
-  --paper-border-rgb: 231 229 228;
+  --paper-border-rgb: 229 227 223;
   --paper-ink-rgb: 28 25 23;
-  --paper-muted-rgb: 120 113 108;
-  --paper-gold-rgb: 217 119 6;
-  --paper-goldsoft-rgb: 254 243 199;
-  --paper-goldbg-rgb: 255 251 235;
-  --paper-goldborder-rgb: 253 230 138;
-  --paper-goldtext-rgb: 180 83 9;
+  --paper-muted-rgb: 108 101 94;
+  --paper-gold-rgb: 194 109 10;
+  --paper-goldsoft-rgb: 248 237 220;
+  --paper-goldbg-rgb: 253 247 238;
+  --paper-goldborder-rgb: 235 206 168;
+  --paper-goldtext-rgb: 168 92 8;
   --paper-bg: rgb(var(--paper-bg-rgb));
   --paper-ink: rgb(var(--paper-ink-rgb));
+  --paper-ink-2: #48433e;
+  --paper-faint: #b8b1a9;
   --paper-gold: rgb(var(--paper-gold-rgb));
-  --scrollbar-thumb: rgb(var(--paper-muted-rgb) / 48%);
+  --scrollbar-thumb: rgb(var(--paper-muted-rgb) / 42%);
   --scrollbar-track: transparent;
+  /* v3 Optical surface & Infinite Canvas tokens (Light) */
+  --canvas-bg: #f2f1ed;
+  --canvas-dot: rgb(28 25 23 / 12.5%);
+  --canvas-edge: rgb(110 102 95 / 38%);
+  --canvas-group-fill: rgb(28 25 23 / 2.6%);
+  --surface-elevated: rgb(255 255 255 / 94%);
+  --surface-ghost: rgb(255 255 255 / 84%);
+  --hairline: rgb(28 25 23 / 9%);
+  --hairline-strong: rgb(28 25 23 / 15%);
+  --hover-wash: rgb(28 25 23 / 4.5%);
+  --amber-soft: rgb(194 109 10 / 10%);
+  --amber-line: rgb(194 109 10 / 36%);
+  --teal: #0f766e;
+  --teal-soft: rgb(15 118 110 / 10%);
+  --card-shadow: 0 0 0 1px rgb(28 25 23 / 5%), 0 10px 26px rgb(28 25 23 / 5.5%);
+  --card-shadow-hover: 0 0 0 1px rgb(28 25 23 / 8%), 0 16px 36px rgb(28 25 23 / 9%);
+  --paper-shadow: 0 0 0 1px rgb(28 25 23 / 5%), 0 14px 36px rgb(28 25 23 / 6%);
+  --fig-filter: none;
   /* Exact calibrated post-filter pure-white PDF paper surface (ΔE < 0.5) */
   --pdf-filter: none;
   --pdf-page-surface: #ffffff;
   --ruler-scrim: rgb(28 25 23 / 4.5%);
-  --ruler-band: rgb(217 119 6 / 5%);
-  --ruler-border: rgb(217 119 6 / 42%);
+  --ruler-band: rgb(194 109 10 / 5%);
+  --ruler-border: rgb(194 109 10 / 42%);
   /* Logo D optical glass tokens (Light) */
   --logo-ivory-hi: rgb(58 54 48 / 72%);
   --logo-ivory-mid: rgb(92 84 74 / 22%);
@@ -41,22 +62,43 @@
 
 :root[data-theme='sepia'] {
   color-scheme: light;
-  --paper-bg-rgb: 241 236 225;
-  --paper-card-rgb: 251 247 238;
-  --paper-border-rgb: 223 214 197;
-  --paper-ink-rgb: 41 35 30;
-  --paper-muted-rgb: 110 100 89;
-  --paper-gold-rgb: 194 106 5;
-  --paper-goldsoft-rgb: 242 226 189;
-  --paper-goldbg-rgb: 248 238 216;
-  --paper-goldborder-rgb: 223 198 147;
-  --paper-goldtext-rgb: 133 76 20;
+  /* v3 Quiet Optical Restraint palette — Sepia (>= 4.8:1 muted AA) */
+  --paper-bg-rgb: 243 237 226;
+  --paper-card-rgb: 253 250 243;
+  --paper-border-rgb: 226 218 204;
+  --paper-ink-rgb: 39 33 27;
+  --paper-muted-rgb: 110 99 87;
+  --paper-gold-rgb: 184 105 12;
+  --paper-goldsoft-rgb: 241 227 202;
+  --paper-goldbg-rgb: 248 239 222;
+  --paper-goldborder-rgb: 224 198 158;
+  --paper-goldtext-rgb: 145 81 12;
+  --paper-ink-2: #4b4239;
+  --paper-faint: #aba092;
+  /* v3 Optical surface & Infinite Canvas tokens (Sepia) */
+  --canvas-bg: #eee7da;
+  --canvas-dot: rgb(88 72 52 / 13.5%);
+  --canvas-edge: rgb(110 95 78 / 42%);
+  --canvas-group-fill: rgb(88 72 52 / 3.2%);
+  --surface-elevated: rgb(251 247 239 / 92%);
+  --surface-ghost: rgb(252 248 240 / 82%);
+  --hairline: rgb(56 44 30 / 8.5%);
+  --hairline-strong: rgb(56 44 30 / 15%);
+  --hover-wash: rgb(56 44 30 / 5%);
+  --amber-soft: rgb(184 105 12 / 11%);
+  --amber-line: rgb(184 105 12 / 40%);
+  --teal: #1d7067;
+  --teal-soft: rgb(29 112 103 / 11%);
+  --card-shadow: 0 1px 2px rgb(42 32 20 / 5%), 0 10px 26px rgb(42 32 20 / 6.5%);
+  --card-shadow-hover: 0 2px 6px rgb(42 32 20 / 8%), 0 16px 36px rgb(42 32 20 / 10%);
+  --paper-shadow: 0 1px 3px rgb(42 32 20 / 5%), 0 14px 36px rgb(42 32 20 / 7%);
+  --fig-filter: brightness(0.98) sepia(0.04);
   /* Brightness before sepia avoids R/G clipping: white (255,255,255) -> rgb(248, 243, 233), ΔE < 0.4 */
   --pdf-filter: brightness(0.94) sepia(0.16) contrast(0.96);
   --pdf-page-surface: rgb(248, 243, 232);
-  --ruler-scrim: rgb(41 35 30 / 6%);
-  --ruler-band: rgb(194 106 5 / 6%);
-  --ruler-border: rgb(194 106 5 / 44%);
+  --ruler-scrim: rgb(39 33 27 / 6%);
+  --ruler-band: rgb(184 105 12 / 6%);
+  --ruler-border: rgb(184 105 12 / 44%);
   /* Logo D optical glass tokens (Sepia) */
   --logo-ivory-hi: rgb(82 66 48 / 76%);
   --logo-ivory-mid: rgb(120 100 76 / 24%);
@@ -73,22 +115,43 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --paper-bg-rgb: 20 20 19;
-  --paper-card-rgb: 30 29 27;
-  --paper-border-rgb: 46 44 41;
-  --paper-ink-rgb: 236 233 226;
-  --paper-muted-rgb: 156 150 142;
-  --paper-gold-rgb: 245 158 11;
-  --paper-goldsoft-rgb: 73 53 30;
-  --paper-goldbg-rgb: 48 39 28;
-  --paper-goldborder-rgb: 96 70 37;
-  --paper-goldtext-rgb: 241 189 114;
+  /* v3 Quiet Optical Restraint palette — Dark (>= 4.8:1 muted AA) */
+  --paper-bg-rgb: 20 19 18;
+  --paper-card-rgb: 29 28 26;
+  --paper-border-rgb: 47 45 42;
+  --paper-ink-rgb: 236 232 224;
+  --paper-muted-rgb: 152 145 136;
+  --paper-gold-rgb: 230 162 69;
+  --paper-goldsoft-rgb: 68 51 30;
+  --paper-goldbg-rgb: 46 37 26;
+  --paper-goldborder-rgb: 98 73 41;
+  --paper-goldtext-rgb: 238 186 112;
+  --paper-ink-2: #bbb4a8;
+  --paper-faint: #57524b;
+  /* v3 Optical surface & Infinite Canvas tokens (Dark) */
+  --canvas-bg: #100f0e;
+  --canvas-dot: rgb(255 245 232 / 9.5%);
+  --canvas-edge: rgb(206 194 178 / 34%);
+  --canvas-group-fill: rgb(255 245 232 / 2.6%);
+  --surface-elevated: rgb(26 25 23 / 92%);
+  --surface-ghost: rgb(28 27 25 / 80%);
+  --hairline: rgb(255 248 238 / 9%);
+  --hairline-strong: rgb(255 248 238 / 15%);
+  --hover-wash: rgb(255 248 238 / 5.5%);
+  --amber-soft: rgb(230 162 69 / 13%);
+  --amber-line: rgb(230 162 69 / 38%);
+  --teal: #62bfb4;
+  --teal-soft: rgb(98 191 180 / 12%);
+  --card-shadow: inset 0 1px 0 rgb(255 250 242 / 6%), 0 10px 30px rgb(0 0 0 / 40%);
+  --card-shadow-hover: inset 0 1px 0 rgb(255 250 242 / 11%), 0 16px 40px rgb(0 0 0 / 50%);
+  --paper-shadow: inset 0 1px 0 rgb(255 250 242 / 5%), 0 16px 44px rgb(0 0 0 / 42%);
+  --fig-filter: brightness(0.90) contrast(0.96);
   /* White (255,255,255) -> invert(0.88)=0.12 -> contrast(0.95)=0.139 -> rgb(35, 35, 35), ΔE < 0.3 */
   --pdf-filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
   --pdf-page-surface: rgb(35, 35, 35);
   --ruler-scrim: rgb(0 0 0 / 24%);
-  --ruler-band: rgb(245 158 11 / 7%);
-  --ruler-border: rgb(245 158 11 / 46%);
+  --ruler-band: rgb(230 162 69 / 7%);
+  --ruler-border: rgb(230 162 69 / 46%);
   /* Logo D optical glass tokens (Dark) */
   --logo-ivory-hi: rgb(252 248 240 / 90%);
   --logo-ivory-mid: rgb(236 229 218 / 30%);
@@ -709,6 +772,84 @@ select:focus-visible,
   inset-block-end: 0;
   border-block-end: 2px solid rgb(var(--paper-gold-rgb));
   border-radius: 999px;
+}
+
+/* =====================================================================
+   v3 Quiet Optical Utility Surfaces & Infinite Canvas Primitives
+   ===================================================================== */
+.quiet-popover {
+  margin: 0;
+  padding: 5px;
+  min-width: 214px;
+  border-radius: 12px;
+  background: var(--surface-elevated);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--card-shadow-hover);
+  color: var(--paper-ink);
+}
+
+.canvas-dot-grid {
+  background-color: var(--canvas-bg);
+  background-image: radial-gradient(circle, var(--canvas-dot) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+
+.pin-card-surface {
+  border-radius: 12px;
+  background: rgb(var(--paper-card-rgb));
+  border: 1px solid var(--hairline);
+  box-shadow: var(--card-shadow);
+  transition:
+    box-shadow 160ms ease,
+    border-color 150ms ease;
+}
+
+.pin-card-surface:hover {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--card-shadow-hover);
+}
+
+.pin-card-surface[data-selected='true'],
+.pin-card-surface.selected {
+  border-color: var(--amber-line);
+  box-shadow:
+    0 0 0 1px var(--amber-soft),
+    var(--card-shadow-hover);
+}
+
+.quiet-tab-mask {
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 18px), transparent 100%);
+}
+
+@supports not (scrollbar-width: none) {
+  .quiet-tab-mask::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.paper-whisper-progress {
+  position: relative;
+}
+
+.paper-whisper-progress::after {
+  content: '';
+  position: absolute;
+  inset-inline: 24px;
+  inset-block-end: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgb(var(--paper-gold-rgb)) var(--trans-pct, 0%),
+    transparent var(--trans-pct, 0%)
+  );
+  opacity: var(--trans-active, 0);
+  transition: opacity 250ms ease;
 }
 
 /* PDF.js transparent text selection layer */

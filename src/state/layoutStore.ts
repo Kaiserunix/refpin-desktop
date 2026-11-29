@@ -1,5 +1,11 @@
 import { create } from 'zustand';
-import type { DrawerSection, ReaderSourceMode, RightSidebarTab } from '../domain/desktop';
+import type {
+  CanvasScope,
+  DrawerSection,
+  ReaderSourceMode,
+  RightSidebarTab,
+  WorkspaceStage,
+} from '../domain/desktop';
 
 interface LayoutState {
   drawerOpen: boolean;
@@ -10,6 +16,13 @@ interface LayoutState {
   snipMode: boolean;
   rightSidebarTab: RightSidebarTab;
   readerSourceMode: ReaderSourceMode;
+
+  workspaceStage: WorkspaceStage;
+  canvasScope: CanvasScope;
+  termSheetOpen: boolean;
+  followCamera: boolean;
+  returnToCompare: boolean;
+  canvasHintsLearned: boolean;
 
   setDrawerOpen: (open: boolean) => void;
   toggleDrawer: () => void;
@@ -23,7 +36,17 @@ interface LayoutState {
   toggleSnipMode: () => void;
   setRightSidebarTab: (tab: RightSidebarTab) => void;
   openTermSidebar: () => void;
+  openPinSidebar: () => void;
   setReaderSourceMode: (mode: ReaderSourceMode) => void;
+
+  setWorkspaceStage: (stage: WorkspaceStage) => void;
+  setCanvasScope: (scope: CanvasScope) => void;
+  setTermSheetOpen: (open: boolean) => void;
+  toggleTermSheet: () => void;
+  setFollowCamera: (on: boolean) => void;
+  toggleFollowCamera: () => void;
+  setReturnToCompare: (show: boolean) => void;
+  markCanvasHintsLearned: () => void;
 }
 
 interface PersistedLayout {
@@ -32,6 +55,7 @@ interface PersistedLayout {
   dockCollapsed: boolean;
   rightSidebarTab: RightSidebarTab;
   readerSourceMode: ReaderSourceMode;
+  canvasHintsLearned: boolean;
 }
 
 const LAYOUT_KEY = 'refpin.desktop.layout.v1';
@@ -43,6 +67,7 @@ function loadLayout(): PersistedLayout {
     dockCollapsed: false,
     rightSidebarTab: 'pins',
     readerSourceMode: 'translated',
+    canvasHintsLearned: false,
   };
   if (typeof window === 'undefined') return defaults;
   try {
@@ -58,6 +83,7 @@ function loadLayout(): PersistedLayout {
       dockCollapsed: parsed.dockCollapsed === true,
       rightSidebarTab: parsed.rightSidebarTab === 'terms' ? 'terms' : 'pins',
       readerSourceMode: parsed.readerSourceMode === 'bilingual' ? 'bilingual' : 'translated',
+      canvasHintsLearned: parsed.canvasHintsLearned === true,
     };
   } catch {
     return defaults;
@@ -80,6 +106,7 @@ function persistState(state: LayoutState) {
     dockCollapsed: state.dockCollapsed,
     rightSidebarTab: state.rightSidebarTab,
     readerSourceMode: state.readerSourceMode,
+    canvasHintsLearned: state.canvasHintsLearned,
   });
 }
 
@@ -95,6 +122,13 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   rightSidebarTab: initial.rightSidebarTab,
   readerSourceMode: initial.readerSourceMode,
 
+  workspaceStage: 'pure',
+  canvasScope: 'paper',
+  termSheetOpen: false,
+  followCamera: false,
+  returnToCompare: false,
+  canvasHintsLearned: initial.canvasHintsLearned,
+
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   toggleDrawer: () => set((state) => ({ drawerOpen: !state.drawerOpen })),
   setDrawerSection: (drawerSection) => set({ drawerSection }),
@@ -105,13 +139,18 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
         : { drawerOpen: true, drawerSection: section },
     ),
   setDockCollapsed: (dockCollapsed) => {
-    set({ dockCollapsed });
+    set((state) => ({
+      dockCollapsed,
+      workspaceStage: dockCollapsed
+        ? 'pure'
+        : state.workspaceStage === 'pure'
+          ? 'split'
+          : state.workspaceStage,
+    }));
     persistState(get());
   },
   toggleDockCollapsed: () => {
-    const next = !get().dockCollapsed;
-    set({ dockCollapsed: next });
-    persistState(get());
+    get().setDockCollapsed(!get().dockCollapsed);
   },
   commitDockWidth: (width) => {
     const clamped = Math.min(620, Math.max(240, Math.round(width)));
@@ -130,11 +169,38 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     persistState(get());
   },
   openTermSidebar: () => {
-    set({ dockCollapsed: false, rightSidebarTab: 'terms' });
+    set({ dockCollapsed: false, rightSidebarTab: 'terms', termSheetOpen: true });
+    persistState(get());
+  },
+  openPinSidebar: () => {
+    set((state) => ({
+      dockCollapsed: false,
+      rightSidebarTab: 'pins',
+      workspaceStage: state.workspaceStage === 'pure' ? 'split' : state.workspaceStage,
+    }));
     persistState(get());
   },
   setReaderSourceMode: (readerSourceMode) => {
     set({ readerSourceMode });
+    persistState(get());
+  },
+
+  setWorkspaceStage: (workspaceStage) => {
+    set({
+      workspaceStage,
+      dockCollapsed: workspaceStage === 'pure',
+    });
+    persistState(get());
+  },
+  setCanvasScope: (canvasScope) => set({ canvasScope }),
+  setTermSheetOpen: (termSheetOpen) => set({ termSheetOpen }),
+  toggleTermSheet: () => set((state) => ({ termSheetOpen: !state.termSheetOpen })),
+  setFollowCamera: (followCamera) => set({ followCamera }),
+  toggleFollowCamera: () => set((state) => ({ followCamera: !state.followCamera })),
+  setReturnToCompare: (returnToCompare) => set({ returnToCompare }),
+  markCanvasHintsLearned: () => {
+    if (get().canvasHintsLearned) return;
+    set({ canvasHintsLearned: true });
     persistState(get());
   },
 }));

@@ -1,5 +1,10 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type {
+  CanvasEdge,
+  CanvasGroup,
+  CanvasPortSide,
+  CanvasScope,
+  CanvasViewportState,
   CitationBacklink,
   GlossaryEntry,
   GlossaryMention,
@@ -14,7 +19,17 @@ import type {
   PinnedItem,
   ReferenceEntry,
   RefRange,
+  WorkspaceStage,
 } from '../types/paper';
+
+export type {
+  CanvasEdge,
+  CanvasGroup,
+  CanvasPortSide,
+  CanvasScope,
+  CanvasViewportState,
+  WorkspaceStage,
+};
 
 export type Theme = 'light' | 'sepia' | 'dark';
 export type DrawerSection = 'assets' | 'outline' | 'glossary' | 'highlights';
@@ -297,6 +312,12 @@ export interface PaperTabSession {
   activeTermLookup: TermLookupPayload | null;
   termHistory: TermLookupPayload[];
   paperTerms?: PaperTermRecord[];
+
+  canvasStage?: WorkspaceStage;
+  canvasRevealed?: boolean;
+  canvasViewport?: CanvasViewportState;
+  canvasEdges?: CanvasEdge[];
+  canvasGroups?: CanvasGroup[];
 }
 
 export interface ExplainTargetRequest {

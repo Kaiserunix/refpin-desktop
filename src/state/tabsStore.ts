@@ -4,10 +4,14 @@ import { buildBacklinksMap, glossaryPinId } from '../engine/backlinks';
 import type { ParsePaperResult } from '../engine/parsePaper';
 import { t } from '../i18n/core';
 import type {
+  CanvasEdge,
+  CanvasGroup,
+  CanvasViewportState,
   PaperTabSession,
   PaperTermRecord,
   PersistedTabDescriptor,
   TermLookupPayload,
+  WorkspaceStage,
 } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
 import type {
@@ -27,7 +31,37 @@ import { useTranslationStore } from './translationStore';
 export const clampScale = (scale: number) =>
   Math.min(3.0, Math.max(0.5, Number(scale.toFixed(2))));
 
+export const clampCanvasScale = (scale: number) =>
+  Math.min(2.4, Math.max(0.3, Number(scale.toFixed(3))));
+
+export const DEFAULT_CANVAS_VIEWPORT: CanvasViewportState = { x: 48, y: 80, scale: 0.92 };
+export const DEFAULT_CANVAS_CARD_WIDTH = 256;
+export const DEFAULT_CANVAS_NOTE_WIDTH = 236;
+export const MAX_CANVAS_UNDO_STEPS = 30;
+
 const OPEN_TABS_KV_KEY = 'session.openTabs.v1';
+
+export type PinCanvasPatch = Partial<
+  Pick<
+    PinnedItem,
+    | 'canvasX'
+    | 'canvasY'
+    | 'canvasWidth'
+    | 'canvasZ'
+    | 'sticky'
+    | 'groupId'
+    | 'noteText'
+    | 'title'
+    | 'collapsed'
+  >
+>;
+
+export interface CanvasUndoSnapshot {
+  label: string;
+  pinnedItems: PinnedItem[];
+  canvasEdges: CanvasEdge[];
+  canvasGroups: CanvasGroup[];
+}
 
 export function reorderPins(items: PinnedItem[], id: string, delta: number): PinnedItem[] {
   const index = items.findIndex((item) => item.id === id);
@@ -36,6 +70,52 @@ export function reorderPins(items: PinnedItem[], id: string, delta: number): Pin
   const next = [...items];
   [next[index], next[target]] = [next[target], next[index]];
   return next;
+}
+
+export function findNextCanvasSlot(
+  existingPins: ReadonlyArray<Pick<PinnedItem, 'canvasX' | 'canvasY' | 'sticky'>>,
+  viewport?: CanvasViewportState,
+): { x: number; y: number } {
+  const vp = viewport ?? DEFAULT_CANVAS_VIEWPORT;
+  const scale = vp.scale > 0 ? vp.scale : 1;
+  const baseX = Math.round((320 - vp.x) / scale - 128);
+  const baseY = Math.round((260 - vp.y) / scale - 70);
+  const placed = existingPins.filter(
+    (p) => !p.sticky && typeof p.canvasX === 'number' && typeof p.canvasY === 'number',
+  );
+  for (let ring = 0; ring < 36; ring++) {
+    const angle = ring * 1.15;
+    const dist = ring * 68;
+    const tx = Math.round(baseX + Math.cos(angle) * dist);
+    const ty = Math.round(baseY + Math.sin(angle) * dist);
+    const overlaps = placed.some(
+      (c) => Math.abs((c.canvasX ?? 0) - tx) < 180 && Math.abs((c.canvasY ?? 0) - ty) < 130,
+    );
+    if (!overlaps) return { x: tx, y: ty };
+  }
+  const offset = placed.length * 40;
+  return { x: baseX + offset, y: baseY + offset };
+}
+
+function nextCanvasZ(items: ReadonlyArray<Pick<PinnedItem, 'canvasZ'>>): number {
+  return items.reduce((max, item) => Math.max(max, item.canvasZ ?? 0), 0) + 1;
+}
+
+function clonePin(item: PinnedItem): PinnedItem {
+  return {
+    ...item,
+    cropRect: item.cropRect ? { ...item.cropRect } : undefined,
+    originalCropRect: item.originalCropRect ? { ...item.originalCropRect } : undefined,
+    reference: item.reference ? { ...item.reference } : undefined,
+  };
+}
+
+function cloneEdges(edges: CanvasEdge[] | undefined): CanvasEdge[] {
+  return (edges ?? []).map((edge) => ({ ...edge }));
+}
+
+function cloneGroups(groups: CanvasGroup[] | undefined): CanvasGroup[] {
+  return (groups ?? []).map((group) => ({ ...group }));
 }
 
 function createEmptyTab(init: {
@@ -78,6 +158,11 @@ function createEmptyTab(init: {
     activeTermLookup: null,
     termHistory: [],
     paperTerms: [],
+    canvasStage: 'pure',
+    canvasRevealed: false,
+    canvasViewport: { ...DEFAULT_CANVAS_VIEWPORT },
+    canvasEdges: [],
+    canvasGroups: [],
   };
 }
 
@@ -113,6 +198,7 @@ export interface HighlightPatch {
 interface TabsState {
   tabs: PaperTabSession[];
   activeTabId: string | null;
+  canvasUndoStacks: Record<string, CanvasUndoSnapshot[]>;
 
   createTab: (init: CreateTabOptions) => string;
   activateTab: (tabId: string | null) => void;
@@ -142,12 +228,20 @@ interface TabsState {
 
   setTabViewport: (tabId: string, patch: { currentPage?: number; scale?: number; scrollTop?: number }) => void;
 
-  pinAsset: (tabId: string, asset: PaperAsset) => boolean;
-  pinReference: (tabId: string, reference: ReferenceEntry) => boolean;
-  pinGlossary: (tabId: string, entry: GlossaryEntry) => boolean;
+  pinItem: (tabId: string, item: Omit<PinnedItem, 'createdAt'> & { createdAt?: number }) => boolean;
+  pinAsset: (tabId: string, asset: PaperAsset, pos?: { x: number; y: number }) => boolean;
+  pinReference: (tabId: string, reference: ReferenceEntry, pos?: { x: number; y: number }) => boolean;
+  pinGlossary: (tabId: string, entry: GlossaryEntry, pos?: { x: number; y: number }) => boolean;
   pinSnip: (
     tabId: string,
-    input: { pageNumber: number; cropRect: NormalizedRect; imageUrl: string; title?: string },
+    input: {
+      pageNumber: number;
+      cropRect: NormalizedRect;
+      imageUrl: string;
+      title?: string;
+      canvasX?: number;
+      canvasY?: number;
+    },
   ) => void;
   unpinItem: (tabId: string, id: string) => void;
   updatePinnedCrop: (tabId: string, id: string, cropRect: NormalizedRect, imageUrl: string) => void;
@@ -157,6 +251,33 @@ interface TabsState {
   movePinnedItem: (tabId: string, id: string, delta: -1 | 1) => void;
   clearPinnedItems: (tabId: string) => PinnedItem[];
   restorePinnedItems: (tabId: string, items: PinnedItem[]) => void;
+
+  setTabCanvasStage: (tabId: string, stage: WorkspaceStage, revealed?: boolean) => void;
+  setCanvasViewport: (tabId: string, vp: CanvasViewportState) => void;
+  updatePinCanvas: (tabId: string, pinId: string, patch: PinCanvasPatch) => void;
+  addCanvasNote: (
+    tabId: string,
+    note: { x: number; y: number; pageNumber: number; title?: string; noteText?: string },
+  ) => string;
+  addCanvasEdge: (tabId: string, edge: Omit<CanvasEdge, 'id'>) => string;
+  updateCanvasEdge: (tabId: string, edgeId: string, label: string) => void;
+  deleteCanvasEdge: (tabId: string, edgeId: string) => void;
+  addCanvasGroup: (tabId: string, group: Omit<CanvasGroup, 'id'>) => string;
+  updateCanvasGroup: (
+    tabId: string,
+    groupId: string,
+    patch: Partial<Omit<CanvasGroup, 'id'>>,
+  ) => void;
+  ungroupCanvasGroup: (tabId: string, groupId: string) => void;
+  moveGroupWithCards: (
+    tabId: string,
+    groupId: string,
+    dx: number,
+    dy: number,
+    memberIds: string[],
+  ) => void;
+  pushCanvasUndo: (tabId: string, label: string) => void;
+  undoCanvasAction: (tabId: string) => string | null;
 
   addHighlights: (tabId: string, pages: HighlightSelection[], color: Highlight['color'], note?: string) => void;
   editHighlight: (tabId: string, id: string, color: Highlight['color'], note?: string) => void;
@@ -194,10 +315,12 @@ function updateTabInList(
 }
 
 let tabCounter = 0;
+let canvasEntityCounter = 0;
 
 export const useTabsStore = create<TabsState>((set, get) => ({
   tabs: [],
   activeTabId: null,
+  canvasUndoStacks: {},
 
   createTab: (init) => {
     const id = `tab-${Date.now()}-${++tabCounter}`;
@@ -226,7 +349,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   },
 
   closeTab: (tabId) => {
-    const { tabs, activeTabId } = get();
+    const { tabs, activeTabId, canvasUndoStacks } = get();
     const index = tabs.findIndex((item) => item.id === tabId);
     if (index < 0) return;
     const target = tabs[index];
@@ -239,12 +362,14 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     if (activeTabId === tabId) {
       nextActive = nextTabs[index]?.id ?? nextTabs[index - 1]?.id ?? null;
     }
-    set({ tabs: nextTabs, activeTabId: nextActive });
+    const nextUndo = { ...canvasUndoStacks };
+    delete nextUndo[tabId];
+    set({ tabs: nextTabs, activeTabId: nextActive, canvasUndoStacks: nextUndo });
     persistOpenTabList(nextTabs, nextActive);
   },
 
   closeOtherTabs: (keepTabId) => {
-    const { tabs } = get();
+    const { tabs, canvasUndoStacks } = get();
     const keep = tabs.find((item) => item.id === keepTabId);
     if (!keep) return;
     const translationStore = useTranslationStore.getState();
@@ -256,7 +381,10 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       translationStore.clearTabTranslation(tab.id);
     }
     const nextTabs = [keep];
-    set({ tabs: nextTabs, activeTabId: keepTabId });
+    const nextUndo = canvasUndoStacks[keepTabId]
+      ? { [keepTabId]: canvasUndoStacks[keepTabId] }
+      : {};
+    set({ tabs: nextTabs, activeTabId: keepTabId, canvasUndoStacks: nextUndo });
     persistOpenTabList(nextTabs, keepTabId);
   },
 
@@ -269,30 +397,56 @@ export const useTabsStore = create<TabsState>((set, get) => ({
 
   installDocument: (tabId, payload) => {
     set((state) => {
-      const tabs = updateTabInList(state.tabs, tabId, (tab) => ({
-        ...tab,
-        pdfDoc: payload.pdfDoc,
-        paperHash: payload.paperHash,
-        fileName: payload.fileName,
-        filePath: payload.filePath !== undefined ? payload.filePath : tab.filePath,
-        numPages: payload.pdfDoc.numPages,
-        currentPage: Math.min(
-          payload.pdfDoc.numPages,
-          Math.max(1, payload.initialPage ?? 1),
-        ),
-        scrollTop: payload.initialScrollTop ?? 0,
-        scale: payload.initialScale ? clampScale(payload.initialScale) : tab.scale,
-        isOpening: false,
-        error: null,
-        highlights: payload.highlights ?? [],
-        pinnedItems: (payload.pins ?? []).map((item) => ({
-          ...item,
-          previewStatus:
-            item.kind !== 'reference' && item.kind !== 'glossary' && item.cropRect
-              ? 'restoring'
-              : undefined,
-        })),
-      }));
+      const tabs = updateTabInList(state.tabs, tabId, (tab) => {
+        const vp = tab.canvasViewport ?? { ...DEFAULT_CANVAS_VIEWPORT };
+        const restoredPins: PinnedItem[] = [];
+        for (const item of payload.pins ?? []) {
+          const hasCoords = typeof item.canvasX === 'number' && typeof item.canvasY === 'number';
+          const slot = hasCoords ? null : findNextCanvasSlot(restoredPins, vp);
+          restoredPins.push({
+            ...item,
+            canvasX: item.canvasX ?? slot?.x,
+            canvasY: item.canvasY ?? slot?.y,
+            canvasWidth:
+              item.canvasWidth ??
+              (item.kind === 'note' ? DEFAULT_CANVAS_NOTE_WIDTH : DEFAULT_CANVAS_CARD_WIDTH),
+            canvasZ: item.canvasZ ?? restoredPins.length + 1,
+            paperHash: item.paperHash ?? payload.paperHash,
+            paperTitle: item.paperTitle ?? payload.fileName,
+            previewStatus:
+              item.kind !== 'reference' &&
+              item.kind !== 'glossary' &&
+              item.kind !== 'note' &&
+              item.cropRect
+                ? 'restoring'
+                : undefined,
+          });
+        }
+        const hasPins = restoredPins.length > 0;
+        return {
+          ...tab,
+          pdfDoc: payload.pdfDoc,
+          paperHash: payload.paperHash,
+          fileName: payload.fileName,
+          filePath: payload.filePath !== undefined ? payload.filePath : tab.filePath,
+          numPages: payload.pdfDoc.numPages,
+          currentPage: Math.min(
+            payload.pdfDoc.numPages,
+            Math.max(1, payload.initialPage ?? 1),
+          ),
+          scrollTop: payload.initialScrollTop ?? 0,
+          scale: payload.initialScale ? clampScale(payload.initialScale) : tab.scale,
+          isOpening: false,
+          error: null,
+          highlights: payload.highlights ?? [],
+          pinnedItems: restoredPins,
+          canvasStage: tab.canvasRevealed ? tab.canvasStage ?? 'split' : hasPins ? 'split' : 'pure',
+          canvasRevealed: tab.canvasRevealed || hasPins,
+          canvasViewport: vp,
+          canvasEdges: tab.canvasEdges ?? [],
+          canvasGroups: tab.canvasGroups ?? [],
+        };
+      });
       if (!payload.skipPersist) {
         persistOpenTabList(tabs, state.activeTabId);
       }
@@ -361,11 +515,54 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       })),
     })),
 
-  pinAsset: (tabId, asset) => {
+  pinItem: (tabId, input) => {
     const tab = get().tabs.find((item) => item.id === tabId);
-    if (!tab || tab.pinnedItems.some((item) => item.id === asset.key)) return false;
+    if (!tab) return false;
+    if (
+      tab.pinnedItems.some(
+        (existing) =>
+          existing.id === input.id ||
+          (input.assetKey !== undefined && existing.assetKey === input.assetKey),
+      )
+    ) {
+      return false;
+    }
+    const hasCoords = typeof input.canvasX === 'number' && typeof input.canvasY === 'number';
+    const slot = hasCoords ? null : findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport);
+    const item: PinnedItem = {
+      ...input,
+      createdAt: input.createdAt ?? Date.now(),
+      canvasX: input.canvasX ?? slot?.x,
+      canvasY: input.canvasY ?? slot?.y,
+      canvasWidth:
+        input.canvasWidth ??
+        (input.kind === 'note' ? DEFAULT_CANVAS_NOTE_WIDTH : DEFAULT_CANVAS_CARD_WIDTH),
+      canvasZ: input.canvasZ ?? nextCanvasZ(tab.pinnedItems),
+      paperHash: input.paperHash ?? tab.paperHash ?? undefined,
+      paperTitle: input.paperTitle ?? tab.fileName,
+    };
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const nextPins = [item, ...current.pinnedItems];
+        if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
+        return { ...current, pinnedItems: nextPins };
+      }),
+    }));
+    return true;
+  },
+
+  pinAsset: (tabId, asset, pos) => {
+    const tab = get().tabs.find((item) => item.id === tabId);
+    if (
+      !tab ||
+      tab.pinnedItems.some((item) => item.id === asset.key || item.assetKey === asset.key)
+    ) {
+      return false;
+    }
+    const slot = pos ?? findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport);
     const item: PinnedItem = {
       id: asset.key,
+      assetKey: asset.key,
       kind: asset.kind,
       title: asset.label,
       subtitle: asset.caption,
@@ -374,6 +571,12 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       cropRect: asset.cropRect,
       originalCropRect: asset.cropRect,
       originalImageUrl: asset.imageUrl,
+      canvasX: Math.round(slot.x),
+      canvasY: Math.round(slot.y),
+      canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+      canvasZ: nextCanvasZ(tab.pinnedItems),
+      paperHash: tab.paperHash ?? undefined,
+      paperTitle: tab.fileName,
       createdAt: Date.now(),
     };
     set((state) => ({
@@ -386,17 +589,30 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     return true;
   },
 
-  pinReference: (tabId, reference) => {
+  pinReference: (tabId, reference, pos) => {
     const tab = get().tabs.find((item) => item.id === tabId);
-    if (!tab || tab.pinnedItems.some((item) => item.id === reference.key)) return false;
+    if (
+      !tab ||
+      tab.pinnedItems.some((item) => item.id === reference.key || item.assetKey === reference.key)
+    ) {
+      return false;
+    }
+    const slot = pos ?? findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport);
     const item: PinnedItem = {
       id: reference.key,
+      assetKey: reference.key,
       kind: 'reference',
       automaticTitle: !reference.title,
       title: reference.title || t('reference.number', { index: reference.index }),
       subtitle: reference.authors,
       pageNumber: reference.pageNumber,
       reference,
+      canvasX: Math.round(slot.x),
+      canvasY: Math.round(slot.y),
+      canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+      canvasZ: nextCanvasZ(tab.pinnedItems),
+      paperHash: tab.paperHash ?? undefined,
+      paperTitle: tab.fileName,
       createdAt: Date.now(),
     };
     set((state) => ({
@@ -409,18 +625,28 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     return true;
   },
 
-  pinGlossary: (tabId, entry) => {
+  pinGlossary: (tabId, entry, pos) => {
     const id = glossaryPinId(entry.term);
     const tab = get().tabs.find((item) => item.id === tabId);
-    if (!tab || tab.pinnedItems.some((item) => item.id === id)) return false;
+    if (!tab || tab.pinnedItems.some((item) => item.id === id || item.assetKey === id)) {
+      return false;
+    }
+    const slot = pos ?? findNextCanvasSlot(tab.pinnedItems, tab.canvasViewport);
     const item: PinnedItem = {
       id,
+      assetKey: id,
       kind: 'glossary',
       title: entry.term,
       subtitle: entry.expansion,
       textPreview: entry.contextSentence,
       pageNumber: entry.definedPage,
       cropRect: entry.definedRect,
+      canvasX: Math.round(slot.x),
+      canvasY: Math.round(slot.y),
+      canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+      canvasZ: nextCanvasZ(tab.pinnedItems),
+      paperHash: tab.paperHash ?? undefined,
+      paperTitle: tab.fileName,
       createdAt: Date.now(),
     };
     set((state) => ({
@@ -433,21 +659,29 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     return true;
   },
 
-  pinSnip: (tabId, { pageNumber, cropRect, imageUrl, title }) => {
-    const item: PinnedItem = {
-      id: `snip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      kind: 'snip',
-      automaticTitle: !title,
-      title: title || t('snip.pageTitle', { page: pageNumber }),
-      pageNumber,
-      imageUrl,
-      cropRect,
-      originalCropRect: cropRect,
-      originalImageUrl: imageUrl,
-      createdAt: Date.now(),
-    };
+  pinSnip: (tabId, { pageNumber, cropRect, imageUrl, title, canvasX, canvasY }) => {
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const hasCoords = typeof canvasX === 'number' && typeof canvasY === 'number';
+        const slot = hasCoords ? null : findNextCanvasSlot(current.pinnedItems, current.canvasViewport);
+        const item: PinnedItem = {
+          id: `snip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'snip',
+          automaticTitle: !title,
+          title: title || t('snip.pageTitle', { page: pageNumber }),
+          pageNumber,
+          imageUrl,
+          cropRect,
+          originalCropRect: cropRect,
+          originalImageUrl: imageUrl,
+          canvasX: Math.round(canvasX ?? slot?.x ?? 0),
+          canvasY: Math.round(canvasY ?? slot?.y ?? 0),
+          canvasWidth: DEFAULT_CANVAS_CARD_WIDTH,
+          canvasZ: nextCanvasZ(current.pinnedItems),
+          paperHash: current.paperHash ?? undefined,
+          paperTitle: current.fileName,
+          createdAt: Date.now(),
+        };
         const nextPins = [item, ...current.pinnedItems];
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
         return { ...current, pinnedItems: nextPins };
@@ -459,8 +693,15 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
         const nextPins = current.pinnedItems.filter((item) => item.id !== id);
+        const nextEdges = (current.canvasEdges ?? []).filter(
+          (edge) => edge.fromId !== id && edge.toId !== id,
+        );
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
-        return { ...current, pinnedItems: nextPins };
+        return {
+          ...current,
+          pinnedItems: nextPins,
+          canvasEdges: nextEdges,
+        };
       }),
     })),
 
@@ -550,7 +791,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     set((state) => ({
       tabs: updateTabInList(state.tabs, tabId, (current) => {
         if (current.paperHash) void desktopAdapter.savePins(current.paperHash, []);
-        return { ...current, pinnedItems: [] };
+        return { ...current, pinnedItems: [], canvasEdges: [] };
       }),
     }));
     return previous;
@@ -567,6 +808,243 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         return { ...current, pinnedItems: merged };
       }),
     })),
+
+  setTabCanvasStage: (tabId, stage, revealed) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => ({
+        ...current,
+        canvasStage: stage,
+        canvasRevealed:
+          revealed !== undefined ? revealed : Boolean(current.canvasRevealed || stage !== 'pure'),
+      })),
+    })),
+
+  setCanvasViewport: (tabId, vp) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => ({
+        ...current,
+        canvasViewport: {
+          x: Number.isFinite(vp.x) ? vp.x : current.canvasViewport?.x ?? DEFAULT_CANVAS_VIEWPORT.x,
+          y: Number.isFinite(vp.y) ? vp.y : current.canvasViewport?.y ?? DEFAULT_CANVAS_VIEWPORT.y,
+          scale: Number.isFinite(vp.scale)
+            ? clampCanvasScale(vp.scale)
+            : current.canvasViewport?.scale ?? DEFAULT_CANVAS_VIEWPORT.scale,
+        },
+      })),
+    })),
+
+  updatePinCanvas: (tabId, pinId, patch) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        let matched = false;
+        const nextPins = current.pinnedItems.map((item) => {
+          if (item.id !== pinId) return item;
+          matched = true;
+          return {
+            ...item,
+            ...patch,
+            ...(patch.title !== undefined ? { automaticTitle: false } : {}),
+          };
+        });
+        if (!matched) return current;
+        if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
+        return { ...current, pinnedItems: nextPins };
+      }),
+    })),
+
+  addCanvasNote: (tabId, note) => {
+    const tab = get().tabs.find((item) => item.id === tabId);
+    if (!tab) return '';
+    const id = `note-${Date.now()}-${++canvasEntityCounter}`;
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const item: PinnedItem = {
+          id,
+          kind: 'note',
+          automaticTitle: !note.title,
+          title: note.title || t('canvas.noteDefaultTitle', { page: note.pageNumber }),
+          pageNumber: note.pageNumber,
+          noteText: note.noteText ?? '',
+          canvasX: Math.round(note.x),
+          canvasY: Math.round(note.y),
+          canvasWidth: DEFAULT_CANVAS_NOTE_WIDTH,
+          canvasZ: nextCanvasZ(current.pinnedItems),
+          paperHash: current.paperHash ?? undefined,
+          paperTitle: current.fileName,
+          createdAt: Date.now(),
+        };
+        const nextPins = [item, ...current.pinnedItems];
+        if (current.paperHash) void desktopAdapter.savePins(current.paperHash, nextPins);
+        return { ...current, pinnedItems: nextPins };
+      }),
+    }));
+    return id;
+  },
+
+  addCanvasEdge: (tabId, edge) => {
+    const tab = get().tabs.find((item) => item.id === tabId);
+    if (!tab || !edge.fromId || !edge.toId || edge.fromId === edge.toId) return '';
+    const id = `edge-${Date.now()}-${++canvasEntityCounter}`;
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => ({
+        ...current,
+        canvasEdges: [...(current.canvasEdges ?? []), { ...edge, id }],
+      })),
+    }));
+    return id;
+  },
+
+  updateCanvasEdge: (tabId, edgeId, label) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const edges = current.canvasEdges ?? [];
+        if (!edges.some((edge) => edge.id === edgeId)) return current;
+        const trimmed = label.trim();
+        return {
+          ...current,
+          canvasEdges: edges.map((edge) =>
+            edge.id === edgeId ? { ...edge, label: trimmed || undefined } : edge,
+          ),
+        };
+      }),
+    })),
+
+  deleteCanvasEdge: (tabId, edgeId) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const edges = current.canvasEdges ?? [];
+        const nextEdges = edges.filter((edge) => edge.id !== edgeId);
+        if (nextEdges.length === edges.length) return current;
+        return { ...current, canvasEdges: nextEdges };
+      }),
+    })),
+
+  addCanvasGroup: (tabId, group) => {
+    const tab = get().tabs.find((item) => item.id === tabId);
+    if (!tab) return '';
+    const id = `group-${Date.now()}-${++canvasEntityCounter}`;
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => ({
+        ...current,
+        canvasGroups: [...(current.canvasGroups ?? []), { ...group, id }],
+      })),
+    }));
+    return id;
+  },
+
+  updateCanvasGroup: (tabId, groupId, patch) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const groups = current.canvasGroups ?? [];
+        if (!groups.some((group) => group.id === groupId)) return current;
+        return {
+          ...current,
+          canvasGroups: groups.map((group) =>
+            group.id === groupId ? { ...group, ...patch } : group,
+          ),
+        };
+      }),
+    })),
+
+  ungroupCanvasGroup: (tabId, groupId) =>
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const groups = current.canvasGroups ?? [];
+        const nextGroups = groups.filter((group) => group.id !== groupId);
+        if (nextGroups.length === groups.length) return current;
+        let pinsChanged = false;
+        const nextPins = current.pinnedItems.map((item) => {
+          if (item.groupId !== groupId) return item;
+          pinsChanged = true;
+          const { groupId: _removed, ...rest } = item;
+          return rest;
+        });
+        if (pinsChanged && current.paperHash) {
+          void desktopAdapter.savePins(current.paperHash, nextPins);
+        }
+        return {
+          ...current,
+          canvasGroups: nextGroups,
+          pinnedItems: pinsChanged ? nextPins : current.pinnedItems,
+        };
+      }),
+    })),
+
+  moveGroupWithCards: (tabId, groupId, dx, dy, memberIds) => {
+    if (dx === 0 && dy === 0) return;
+    const memberSet = new Set(memberIds);
+    set((state) => ({
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const groups = current.canvasGroups ?? [];
+        if (!groups.some((group) => group.id === groupId)) return current;
+        const nextGroups = groups.map((group) =>
+          group.id === groupId ? { ...group, x: group.x + dx, y: group.y + dy } : group,
+        );
+        let pinsMoved = false;
+        const nextPins = current.pinnedItems.map((item) => {
+          if (item.sticky || !memberSet.has(item.id)) return item;
+          pinsMoved = true;
+          return {
+            ...item,
+            canvasX: (item.canvasX ?? 0) + dx,
+            canvasY: (item.canvasY ?? 0) + dy,
+          };
+        });
+        if (pinsMoved && current.paperHash) {
+          void desktopAdapter.savePins(current.paperHash, nextPins);
+        }
+        return {
+          ...current,
+          canvasGroups: nextGroups,
+          pinnedItems: pinsMoved ? nextPins : current.pinnedItems,
+        };
+      }),
+    }));
+  },
+
+  pushCanvasUndo: (tabId, label) =>
+    set((state) => {
+      const tab = state.tabs.find((item) => item.id === tabId);
+      if (!tab) return state;
+      const snapshot: CanvasUndoSnapshot = {
+        label,
+        pinnedItems: tab.pinnedItems.map(clonePin),
+        canvasEdges: cloneEdges(tab.canvasEdges),
+        canvasGroups: cloneGroups(tab.canvasGroups),
+      };
+      const prevStack = state.canvasUndoStacks[tabId] ?? [];
+      const nextStack = [...prevStack, snapshot].slice(-MAX_CANVAS_UNDO_STEPS);
+      return {
+        canvasUndoStacks: {
+          ...state.canvasUndoStacks,
+          [tabId]: nextStack,
+        },
+      };
+    }),
+
+  undoCanvasAction: (tabId) => {
+    const stack = get().canvasUndoStacks[tabId];
+    if (!stack || stack.length === 0) return null;
+    const snapshot = stack[stack.length - 1];
+    const remaining = stack.slice(0, -1);
+    set((state) => ({
+      canvasUndoStacks: {
+        ...state.canvasUndoStacks,
+        [tabId]: remaining,
+      },
+      tabs: updateTabInList(state.tabs, tabId, (current) => {
+        const restoredPins = snapshot.pinnedItems.map(clonePin);
+        if (current.paperHash) void desktopAdapter.savePins(current.paperHash, restoredPins);
+        return {
+          ...current,
+          pinnedItems: restoredPins,
+          canvasEdges: cloneEdges(snapshot.canvasEdges),
+          canvasGroups: cloneGroups(snapshot.canvasGroups),
+        };
+      }),
+    }));
+    return snapshot.label;
+  },
 
   addHighlights: (tabId, pages, color, note) =>
     set((state) => ({
