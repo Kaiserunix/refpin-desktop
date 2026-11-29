@@ -241,21 +241,24 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
       onClose={handleClose}
       titleId={titleId}
       ariaLabel={t('lightbox.title')}
-      className="flex h-[min(90vh,860px)] w-[min(92vw,1160px)] max-w-none flex-col overflow-hidden backdrop:bg-black/60"
+      className="flex h-[min(90vh,860px)] w-[min(92vw,1160px)] max-w-none flex-col overflow-hidden backdrop:bg-black/50"
     >
       {activeItem && (
         <>
           <header
             onDoubleClick={resetView}
-            className="flex shrink-0 items-center gap-2 border-b border-paper-border bg-paper-card px-4 py-2.5 select-none"
+            className="flex shrink-0 items-center gap-2 border-b border-[color:var(--hairline)] px-4 py-2.5 select-none"
           >
             <Maximize2 className="h-4 w-4 shrink-0 text-paper-gold" />
-            <h2 id={titleId} className="min-w-0 flex-1 truncate text-sm font-semibold text-paper-ink">
+            <h2
+              id={titleId}
+              className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-paper-ink"
+            >
               {activeItem.title || t('lightbox.title')}
             </h2>
 
             {activeItem.pageNumber > 0 && (
-              <span className="shrink-0 rounded-md border border-paper-border bg-paper-bg px-2 py-0.5 font-mono text-[11px] text-paper-muted">
+              <span className="shrink-0 rounded-md bg-[var(--hover-wash)] px-2 py-0.5 font-mono text-[11px] text-paper-muted">
                 {t('reader.page', { page: activeItem.pageNumber })}
               </span>
             )}
@@ -267,10 +270,10 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
                 title={t('theme.keepFigureColorHint')}
                 aria-pressed={keepFigureColor}
                 className={clsx(
-                  'inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition',
+                  'inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors',
                   keepFigureColor
-                    ? 'border-paper-goldborder bg-paper-goldbg text-paper-goldtext'
-                    : 'border-paper-border bg-paper-bg text-paper-muted hover:text-paper-ink',
+                    ? 'border-[color:var(--amber-line)] bg-[var(--amber-soft)] text-paper-goldtext'
+                    : 'border-[color:var(--hairline)] bg-transparent text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                 )}
               >
                 <Palette className="h-3.5 w-3.5" />
@@ -278,14 +281,14 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
               </button>
             )}
 
-            <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-paper-border bg-paper-bg p-0.5">
+            <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-0.5">
               <button
                 type="button"
                 onClick={zoomOut}
                 disabled={zoom <= MIN_ZOOM}
                 title={t('reader.zoomOut')}
                 aria-label={t('reader.zoomOut')}
-                className="rounded-md p-1 text-paper-ink transition hover:bg-paper-card disabled:opacity-35"
+                className="rounded-md p-1 text-paper-ink transition-colors hover:bg-paper-card/80 disabled:opacity-35"
               >
                 <ZoomOut className="h-3.5 w-3.5" />
               </button>
@@ -293,7 +296,7 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
                 type="button"
                 onClick={resetView}
                 title={t('reader.resetView')}
-                className="min-w-[46px] rounded-md px-1.5 py-0.5 text-center font-mono text-[11px] font-medium text-paper-ink hover:bg-paper-card"
+                className="min-w-[46px] rounded-md px-1.5 py-0.5 text-center font-mono text-[11px] font-medium text-paper-ink transition-colors hover:bg-paper-card/80"
               >
                 {t('lightbox.zoomPercent', { percent: zoomPercent })}
               </button>
@@ -303,7 +306,7 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
                 disabled={zoom >= MAX_ZOOM}
                 title={t('reader.zoomIn')}
                 aria-label={t('reader.zoomIn')}
-                className="rounded-md p-1 text-paper-ink transition hover:bg-paper-card disabled:opacity-35"
+                className="rounded-md p-1 text-paper-ink transition-colors hover:bg-paper-card/80 disabled:opacity-35"
               >
                 <ZoomIn className="h-3.5 w-3.5" />
               </button>
@@ -313,7 +316,7 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
               type="button"
               onClick={resetView}
               title={t('reader.resetView')}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-paper-border px-2 py-1 text-xs text-paper-ink hover:bg-paper-bg"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] px-2 py-1 text-xs text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               {t('lightbox.fit')}
@@ -324,7 +327,7 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
                 type="button"
                 onClick={() => void handleCopyImage()}
                 title={t('lightbox.copyImage')}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-paper-border px-2 py-1 text-xs text-paper-ink hover:bg-paper-bg"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] px-2 py-1 text-xs text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
               >
                 {copiedImage ? (
                   <Check className="h-3.5 w-3.5 text-paper-gold" />
@@ -340,7 +343,7 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
               onClick={handleClose}
               title={t('common.close')}
               aria-label={t('common.close')}
-              className="rounded-lg p-1.5 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+              className="rounded-lg p-1.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
               <X className="h-4 w-4" />
             </button>
@@ -351,7 +354,7 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
             onPointerDown={handleStagePointerDown}
             onDoubleClick={resetView}
             className={clsx(
-              'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-paper-bg/95 p-4 select-none touch-none',
+              'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--canvas-bg)] p-4 select-none touch-none',
               dragging ? 'cursor-grabbing' : 'cursor-grab',
             )}
           >
@@ -371,16 +374,16 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
                 alt={activeItem.title || t('lightbox.title')}
                 draggable={false}
                 className={clsx(
-                  'max-h-[calc(90vh-160px)] max-w-[calc(92vw-64px)] rounded-lg border border-paper-border object-contain shadow-paper',
+                  'max-h-[calc(90vh-160px)] max-w-[calc(92vw-64px)] rounded-lg border border-[color:var(--hairline)] object-contain shadow-[var(--paper-shadow)]',
                   keepFigureColor ? 'bg-white' : 'pdf-image bg-paper-card',
                 )}
               />
             </div>
           </div>
 
-          <footer className="flex shrink-0 flex-col gap-1 border-t border-paper-border bg-paper-card px-4 py-2">
+          <footer className="flex shrink-0 flex-col gap-1 border-t border-[color:var(--hairline)] px-4 py-2.5">
             {activeItem.subtitle && (
-              <p className="line-clamp-2 text-xs leading-relaxed text-paper-ink">
+              <p className="line-clamp-2 text-xs leading-relaxed text-[var(--paper-ink-2)]">
                 {activeItem.subtitle}
               </p>
             )}

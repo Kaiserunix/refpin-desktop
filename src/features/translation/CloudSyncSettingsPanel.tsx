@@ -31,7 +31,7 @@ interface CloudSyncSettingsPanelProps {
 }
 
 const fieldClass =
-  'mt-1 w-full rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-xs text-paper-ink outline-none transition-colors focus:border-paper-gold';
+  'mt-1 w-full rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/70 px-2.5 py-1.5 text-xs text-paper-ink outline-none transition-colors focus:border-[color:var(--amber-line)]';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -208,7 +208,7 @@ export function CloudSyncSettingsPanel({
   ];
 
   return (
-    <div className="mt-3.5 space-y-3">
+    <div className="mt-4 space-y-3.5">
       <p className="leading-relaxed text-paper-muted">{t('sync.sectionHint')}</p>
 
       <div role="radiogroup" aria-label={t('settings.tabSync')} className="space-y-2">
@@ -220,8 +220,8 @@ export function CloudSyncSettingsPanel({
               className={clsx(
                 'rounded-xl border transition-colors',
                 selected
-                  ? 'border-paper-goldborder bg-paper-goldbg/55'
-                  : 'border-paper-border/80 bg-paper-bg/55 hover:border-paper-gold/45',
+                  ? 'border-[color:var(--amber-line)] bg-[var(--amber-soft)]'
+                  : 'border-[color:var(--hairline)] bg-paper-card/40 hover:border-[color:var(--hairline-strong)] hover:bg-[var(--hover-wash)]',
               )}
             >
               <button
@@ -233,10 +233,10 @@ export function CloudSyncSettingsPanel({
               >
                 <span
                   className={clsx(
-                    'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors',
+                    'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors',
                     selected
-                      ? 'border-paper-goldborder bg-paper-goldbg text-paper-gold'
-                      : 'border-paper-border bg-paper-card text-paper-muted',
+                      ? 'bg-paper-card/85 text-paper-gold'
+                      : 'bg-[var(--hover-wash)] text-paper-muted',
                   )}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -252,8 +252,8 @@ export function CloudSyncSettingsPanel({
                   className={clsx(
                     'mt-1 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
                     selected
-                      ? 'border-paper-gold bg-paper-gold text-white'
-                      : 'border-paper-border bg-paper-card',
+                      ? 'border-amber-700 bg-amber-700 text-[#fffaf2]'
+                      : 'border-[color:var(--hairline-strong)] bg-transparent',
                   )}
                 >
                   {selected && <Check className="h-2.5 w-2.5" />}
@@ -261,7 +261,7 @@ export function CloudSyncSettingsPanel({
               </button>
 
               {selected && mode === 'folder' && (
-                <div className="border-t border-paper-goldborder/40 px-3 pb-3 pt-2.5">
+                <div className="border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -273,7 +273,7 @@ export function CloudSyncSettingsPanel({
                     <button
                       type="button"
                       onClick={() => void handleBrowseFolder()}
-                      className="shrink-0 rounded-lg border border-paper-border bg-paper-card px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold"
+                      className="shrink-0 rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/85 px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition-colors hover:border-[color:var(--amber-line)]"
                     >
                       {t('sync.chooseFolder')}
                     </button>
@@ -282,7 +282,7 @@ export function CloudSyncSettingsPanel({
               )}
 
               {selected && mode === 'webdav' && (
-                <div className="space-y-2 border-t border-paper-goldborder/40 px-3 pb-3 pt-2.5">
+                <div className="space-y-2 border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
                   <label className="block">
                     <span className="text-[11px] font-medium text-paper-muted">
                       {t('sync.webdavUrlLabel')}
@@ -343,7 +343,7 @@ export function CloudSyncSettingsPanel({
       </div>
 
       {draft.mode !== 'off' && (
-        <div className="space-y-2 rounded-xl border border-paper-border/80 bg-paper-bg/50 p-3">
+        <div className="space-y-2.5 border-t border-[color:var(--hairline)] pt-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-paper-muted">
               {t('sync.scopeHeading')}
@@ -353,7 +353,7 @@ export function CloudSyncSettingsPanel({
                 type="button"
                 disabled={probing || syncing}
                 onClick={() => void handleProbeSync()}
-                className="inline-flex items-center gap-1 rounded-lg border border-paper-border bg-paper-card px-2 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] bg-transparent px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)] disabled:opacity-50"
               >
                 {probing && <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />}
                 {t('sync.probeButton')}
@@ -362,7 +362,7 @@ export function CloudSyncSettingsPanel({
                 type="button"
                 disabled={syncing || probing}
                 onClick={() => void handleSyncNow()}
-                className="inline-flex items-center gap-1 rounded-lg border border-paper-goldborder bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:border-paper-gold disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)] disabled:opacity-50"
               >
                 {syncing ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -374,12 +374,12 @@ export function CloudSyncSettingsPanel({
             </div>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-paper-ink">
+          <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-paper-ink">
             <input
               type="checkbox"
               checked={draft.encryptE2e}
               onChange={(e) => onChange({ ...draft, encryptE2e: e.target.checked })}
-              className="h-3.5 w-3.5 accent-amber-600"
+              className="h-3.5 w-3.5 accent-paper-gold"
             />
             <Lock className="h-3 w-3 text-paper-gold" />
             <span>{t('sync.encryptE2e')}</span>
@@ -417,30 +417,30 @@ export function CloudSyncSettingsPanel({
             </label>
           )}
 
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-paper-ink">
+          <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-paper-ink">
             <input
               type="checkbox"
               checked={draft.syncNotes}
               onChange={(e) => onChange({ ...draft, syncNotes: e.target.checked })}
-              className="h-3.5 w-3.5 accent-amber-600"
+              className="h-3.5 w-3.5 accent-paper-gold"
             />
             <span>{t('sync.scopeNotes')}</span>
           </label>
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-paper-ink">
+          <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-paper-ink">
             <input
               type="checkbox"
               checked={draft.syncTranslations}
               onChange={(e) => onChange({ ...draft, syncTranslations: e.target.checked })}
-              className="h-3.5 w-3.5 accent-amber-600"
+              className="h-3.5 w-3.5 accent-paper-gold"
             />
             <span>{t('sync.scopeTranslations')}</span>
           </label>
-          <label className="flex cursor-pointer items-center gap-2 text-[11px] text-paper-ink">
+          <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-paper-ink">
             <input
               type="checkbox"
               checked={draft.syncPdfCache}
               onChange={(e) => onChange({ ...draft, syncPdfCache: e.target.checked })}
-              className="h-3.5 w-3.5 accent-amber-600"
+              className="h-3.5 w-3.5 accent-paper-gold"
             />
             <span>{t('sync.scopePdfCache')}</span>
           </label>
@@ -450,8 +450,8 @@ export function CloudSyncSettingsPanel({
               className={clsx(
                 'mt-1 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed',
                 syncNotice.ok
-                  ? 'border-paper-goldborder bg-paper-card text-paper-goldtext'
-                  : 'border-paper-border/70 bg-paper-card text-paper-muted',
+                  ? 'border-[color:var(--amber-line)] bg-[var(--amber-soft)] text-paper-goldtext'
+                  : 'border-[color:var(--hairline-strong)] bg-[var(--hover-wash)] text-paper-muted',
               )}
             >
               {syncNotice.text}
@@ -461,9 +461,9 @@ export function CloudSyncSettingsPanel({
       )}
 
       {isDesktop && (
-        <div className="space-y-2">
+        <div className="space-y-2 border-t border-[color:var(--hairline)] pt-3">
           {cacheStats && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-paper-border/75 bg-paper-bg/45 px-3 py-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
               <div className="min-w-0">
                 <span className="font-medium text-paper-ink">{t('sync.pdfCacheTitle')}</span>
                 <span className="ml-2 text-paper-muted">
@@ -478,7 +478,7 @@ export function CloudSyncSettingsPanel({
                 type="button"
                 disabled={clearingPdfCache || cacheStats.fileCount === 0}
                 onClick={() => void handleClearPdfCache()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-paper-border bg-paper-card px-2 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:border-paper-gold hover:text-paper-ink disabled:opacity-45"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] px-2 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink disabled:opacity-45"
               >
                 {clearingPdfCache ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -506,7 +506,7 @@ export function CloudSyncSettingsPanel({
                     }),
                   );
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border/80 bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:border-paper-gold hover:text-paper-ink"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
               <FolderOpen className="h-3 w-3 text-paper-gold" />
               {t('diagnostics.openDataDir')}

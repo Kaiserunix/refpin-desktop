@@ -29,6 +29,7 @@ import {
   Sigma,
   Sparkles,
   Square,
+  X,
 } from 'lucide-react';
 import type { ExplainTargetRequest, TermLookupPayload } from '../../domain/desktop';
 import { glossaryPinId } from '../../engine/backlinks';
@@ -67,7 +68,9 @@ export interface TermInspectorPaneProps {
   paperTitle?: string;
   onJump: (pageNumber: number, rect?: NormalizedRect) => void;
   onPinGlossary?: (entry: GlossaryEntry) => void;
+  onPinTerm?: (entry: GlossaryEntry) => void;
   onOpenSettings?: () => void;
+  onClose?: () => void;
 }
 
 export interface TermMentionItem {
@@ -568,7 +571,7 @@ function renderInlineTermMarkdown(text: string): ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="rounded border border-paper-border bg-paper-bg px-1 py-0.5 font-mono text-[0.9em] text-paper-ink"
+          className="rounded border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-1 py-0.5 font-mono text-[0.9em] text-paper-ink"
         >
           {token.slice(1, -1)}
         </code>,
@@ -586,7 +589,7 @@ function renderInlineTermMarkdown(text: string): ReactNode[] {
       nodes.push(
         <span
           key={key++}
-          className="mx-0.5 inline-block rounded bg-paper-goldbg/70 px-1 py-0.5 text-paper-goldtext"
+          className="mx-0.5 inline-block rounded bg-[var(--amber-soft)] px-1 py-0.5 text-paper-goldtext"
         >
           <InlineMath text={token.slice(1, -1)} />
         </span>,
@@ -688,7 +691,7 @@ function TermMarkdownView({ content }: { content: string }) {
   const blocks = useMemo(() => parseTermMarkdownBlocks(content), [content]);
 
   return (
-    <div className="space-y-2 text-xs leading-[1.68] text-paper-ink">
+    <div className="space-y-2 text-[12.5px] leading-[1.7] text-[var(--paper-ink-2)]">
       {blocks.map((block, idx) => {
         switch (block.kind) {
           case 'heading':
@@ -697,7 +700,7 @@ function TermMarkdownView({ content }: { content: string }) {
                 key={idx}
                 className={clsx(
                   'font-semibold tracking-tight text-paper-ink',
-                  block.level <= 2 ? 'pt-0.5 text-[12.5px]' : 'text-xs',
+                  block.level <= 2 ? 'pt-1 text-[13px]' : 'text-xs',
                 )}
               >
                 {renderInlineTermMarkdown(block.text)}
@@ -707,7 +710,7 @@ function TermMarkdownView({ content }: { content: string }) {
             return (
               <blockquote
                 key={idx}
-                className="rounded-r-md border-l-2 border-paper-gold bg-paper-goldbg/40 py-1 pl-2.5 pr-2 text-[11px] text-paper-ink/90"
+                className="border-l-2 border-paper-gold py-0.5 pl-3 text-[11.5px] leading-relaxed text-[var(--paper-ink-2)]"
               >
                 {block.lines.map((line, lIdx) => (
                   <p key={lIdx}>{renderInlineTermMarkdown(line)}</p>
@@ -779,7 +782,9 @@ export function TermInspectorPane({
   paperTitle,
   onJump,
   onPinGlossary,
+  onPinTerm,
   onOpenSettings,
+  onClose,
 }: TermInspectorPaneProps) {
   const { t, locale } = useI18n();
   const langShort: 'zh' | 'en' = locale === 'en' ? 'en' : 'zh';
@@ -1042,6 +1047,10 @@ export function TermInspectorPane({
 
   const handlePinTerm = useCallback(() => {
     if (!glossaryEntryForPin) return;
+    if (onPinTerm) {
+      onPinTerm(glossaryEntryForPin);
+      return;
+    }
     if (onPinGlossary) {
       onPinGlossary(glossaryEntryForPin);
       return;
@@ -1053,7 +1062,7 @@ export function TermInspectorPane({
         ? { key: 'dock.pinnedTerm', params: { term: glossaryEntryForPin.term } }
         : { key: 'dock.alreadyPinnedTerm', params: { term: glossaryEntryForPin.term } },
     );
-  }, [glossaryEntryForPin, onPinGlossary, resolvedTabId, showToast]);
+  }, [glossaryEntryForPin, onPinTerm, onPinGlossary, resolvedTabId, showToast]);
 
   const handleCopyTerm = useCallback(async () => {
     if (!activeTerm) return;
@@ -1251,7 +1260,7 @@ export function TermInspectorPane({
         data-term-layer="history"
         className="space-y-1.5"
       >
-        <div className="flex items-center gap-1 text-[10.5px] font-medium text-paper-muted">
+        <div className="flex items-center gap-1.5 text-[10.5px] font-medium tracking-[0.04em] text-paper-muted">
           <History className="h-3 w-3 shrink-0" />
           <span>{t('terms.historyLabel')}</span>
         </div>
@@ -1268,10 +1277,10 @@ export function TermInspectorPane({
                 aria-current={isCurrent ? 'true' : undefined}
                 onClick={() => handleSelectHistory(item)}
                 className={clsx(
-                  'shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] transition',
+                  'shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors',
                   isCurrent
-                    ? 'border-paper-gold bg-paper-goldbg font-semibold text-paper-goldtext'
-                    : 'border-paper-border bg-paper-card text-paper-ink hover:border-paper-goldborder hover:text-paper-goldtext',
+                    ? 'border-[color:var(--amber-line)] bg-[var(--amber-soft)] font-medium text-paper-goldtext'
+                    : 'border-[color:var(--hairline)] bg-transparent text-paper-muted hover:border-[color:var(--hairline-strong)] hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                 )}
               >
                 {item.sourceKind === 'math' ? <InlineMath text={mathLabel} /> : textLabel}
@@ -1289,26 +1298,42 @@ export function TermInspectorPane({
       <div
         data-term-inspector="true"
         data-term-state="empty"
-        className="flex h-full flex-col gap-3 p-3"
+        className="flex h-full flex-col gap-4 px-5 py-5 pb-9"
       >
+        {onClose && (
+          <div className="flex items-center justify-between text-[11px] text-paper-muted">
+            <span className="font-medium tracking-[0.04em]">{t('dock.tabTerms')}</span>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t('common.close')}
+              className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {renderHistoryBar()}
 
-        <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-paper-border bg-paper-card/80 px-5 py-7 text-center shadow-paper">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-paper-goldborder bg-paper-goldbg text-paper-gold">
-            <BookOpenText className="h-5 w-5" />
+        <div className="flex flex-1 flex-col items-center justify-center px-2 py-8 text-center">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--amber-soft)] text-paper-gold">
+            <BookOpenText className="h-[18px] w-[18px]" />
           </span>
-          <p className="mt-3 text-xs font-semibold text-paper-ink">{t('terms.emptyTitle')}</p>
-          <p className="mt-1.5 text-[11.5px] leading-relaxed text-paper-muted">
+          <p className="mt-3.5 text-[13px] font-semibold tracking-tight text-paper-ink">
+            {t('terms.emptyTitle')}
+          </p>
+          <p className="mt-1.5 max-w-[260px] text-[12px] leading-[1.68] text-paper-muted">
             {t('terms.emptyHint')}
           </p>
 
           {topGlossaryChips.length > 0 && (
-            <div className="mt-5 w-full border-t border-paper-border/80 pt-3.5 text-left">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[10.5px] font-semibold uppercase tracking-wide text-paper-muted">
+            <div className="mt-6 w-full border-t border-[color:var(--hairline)] pt-4 text-left">
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
                   {t('glossary.title')}
                 </span>
-                <span className="rounded bg-paper-bg px-1.5 py-0.5 font-mono text-[10px] text-paper-muted">
+                <span className="font-mono text-[10.5px] text-paper-muted">
                   {topGlossaryChips.length}
                 </span>
               </div>
@@ -1320,7 +1345,7 @@ export function TermInspectorPane({
                     data-glossary-quick-chip={entry.term}
                     onClick={() => handleSelectGlossaryChip(entry)}
                     title={`${entry.term}: ${entry.expansion}`}
-                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-paper-border bg-paper-bg px-2.5 py-1 text-[11px] font-medium text-paper-ink transition hover:border-paper-goldborder hover:bg-paper-goldbg hover:text-paper-goldtext"
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[color:var(--hairline)] bg-transparent px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-[color:var(--amber-line)] hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
                   >
                     {entry.kind === 'symbol' ? (
                       <InlineMath text={entry.term} />
@@ -1398,67 +1423,92 @@ export function TermInspectorPane({
       data-term-inspector="true"
       data-term-state="active"
       data-term-key={activeTerm.key}
-      className="space-y-3 p-3"
+      className="space-y-5 px-5 py-5 pb-10"
     >
       {/* History Trail */}
       {renderHistoryBar()}
 
-      {/* Layer 1 — Header Card */}
-      <section
-        data-term-layer="header"
-        className="rounded-xl border border-paper-border bg-paper-card p-3 shadow-paper"
-      >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span
-            data-term-domain={domain}
-            className="rounded-full border border-paper-goldborder bg-paper-goldbg px-2 py-0.5 text-[10.5px] font-medium text-paper-goldtext"
-          >
-            {domainLabel}
-          </span>
-          {symbolOrAcronymPill && (
-            <span className="rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-paper-ink">
-              {matchedGlossary?.kind === 'symbol' || offlineDef?.isSymbol ? (
-                <InlineMath text={symbolOrAcronymPill} />
-              ) : (
-                symbolOrAcronymPill
-              )}
+      {/* Layer 1 — Editorial Header + Inline Term Lock Row */}
+      <section data-term-layer="header">
+        {/* Top Meta: domain · p.X ↗ + optional close button */}
+        <div className="flex items-center justify-between gap-2 text-[11px] text-paper-muted">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span data-term-domain={domain} className="truncate font-medium text-paper-muted">
+              {domainLabel}
             </span>
-          )}
-          {activeTerm.sourcePage > 0 && (
+            {symbolOrAcronymPill && (
+              <>
+                <span aria-hidden="true" className="text-[var(--paper-faint)]">
+                  ·
+                </span>
+                <span className="font-mono text-[11px] text-paper-ink">
+                  {matchedGlossary?.kind === 'symbol' || offlineDef?.isSymbol ? (
+                    <InlineMath text={symbolOrAcronymPill} />
+                  ) : (
+                    symbolOrAcronymPill
+                  )}
+                </span>
+              </>
+            )}
+            {activeTerm.sourcePage > 0 && (
+              <>
+                <span aria-hidden="true" className="text-[var(--paper-faint)]">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onJump(activeTerm.sourcePage, activeTerm.sourceRect)}
+                  title={t('pin.jumpHint')}
+                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[11px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
+                >
+                  p.{activeTerm.sourcePage}
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </>
+            )}
+          </div>
+
+          {onClose && (
             <button
               type="button"
-              onClick={() => onJump(activeTerm.sourcePage, activeTerm.sourceRect)}
-              title={t('pin.jumpHint')}
-              className="ml-auto inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10.5px] text-paper-muted transition hover:bg-paper-bg hover:text-paper-gold"
+              onClick={onClose}
+              aria-label={t('common.close')}
+              className="shrink-0 rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
-              p.{activeTerm.sourcePage}
-              <ArrowUpRight className="h-3 w-3" />
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
 
-        <div className="mt-2">
-          <h3 className="text-[15px] font-semibold leading-snug text-paper-ink">
+        {/* Crisp 21px Editorial Term Title + Mono Subtitle */}
+        <div className="mt-2.5">
+          <h2 className="text-[21px] font-semibold leading-tight tracking-[-0.015em] text-paper-ink">
             {isMathTerm ? (
-              <InlineMath text={mathTitle} className="text-[17px] font-semibold text-paper-ink" />
+              <InlineMath
+                text={mathTitle}
+                className="text-[22px] font-semibold text-paper-ink"
+              />
             ) : (
               primaryZhTitle
             )}
-          </h3>
+          </h2>
           {secondaryEnSubtitle &&
             secondaryEnSubtitle.toLowerCase() !== displayedHeadingText.toLowerCase() && (
-              <p className="mt-0.5 text-xs font-medium text-paper-muted">{secondaryEnSubtitle}</p>
+              <p className="mt-1 font-mono text-xs leading-snug text-paper-muted">
+                {secondaryEnSubtitle}
+              </p>
             )}
           {mathEnglishHint && (
-            <p className="mt-0.5 text-[11px] text-paper-muted">{mathEnglishHint}</p>
+            <p className="mt-0.5 font-mono text-[11px] text-paper-muted">{mathEnglishHint}</p>
           )}
         </div>
 
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-paper-border/70 pt-2.5">
+        {/* Quiet Borderless Inline Actions */}
+        <div className="mt-3 flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => void handleCopyTerm()}
-            className="inline-flex items-center gap-1 rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1 text-[11px] font-medium text-paper-ink transition hover:border-paper-goldborder hover:text-paper-goldtext"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
           >
             {copiedTerm ? (
               <Check className="h-3 w-3 text-paper-gold" />
@@ -1472,133 +1522,152 @@ export function TermInspectorPane({
             type="button"
             onClick={handlePinTerm}
             className={clsx(
-              'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition',
+              'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
               isPinned
-                ? 'border-paper-goldborder bg-paper-goldbg text-paper-goldtext'
-                : 'border-paper-border bg-paper-bg text-paper-ink hover:border-paper-goldborder hover:bg-paper-goldbg hover:text-paper-goldtext',
+                ? 'bg-[var(--amber-soft)] text-paper-goldtext'
+                : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-goldtext',
             )}
           >
             <Pin className="h-3 w-3" />
             {isPinned ? t('pin.pinned') : t('terms.pinTerm')}
           </button>
-
-          {canonicalLockTerm && (
-            <button
-              type="button"
-              data-term-lock-toggle="true"
-              onClick={() => setLockEditorOpen((prev) => !prev)}
-              className={clsx(
-                'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition',
-                existingLockedTerm
-                  ? 'border-paper-goldborder bg-paper-goldbg text-paper-goldtext'
-                  : 'border-paper-border bg-paper-bg text-paper-ink hover:border-paper-goldborder hover:bg-paper-goldbg hover:text-paper-goldtext',
-              )}
-            >
-              <Lock className="h-3 w-3" />
-              {existingLockedTerm ? t('terms.lockedBadge') : t('terms.lockSave')}
-            </button>
-          )}
         </div>
 
-        {(existingLockedTerm || lockEditorOpen) && canonicalLockTerm && (
-          <div
-            data-term-lock-panel="true"
-            className="mt-2.5 rounded-lg border border-paper-goldborder/70 bg-paper-goldbg/35 p-2.5"
-          >
-            <div className="flex items-center justify-between gap-2 text-[10.5px]">
-              <span className="inline-flex items-center gap-1 font-medium text-paper-goldtext">
-                <Lock className="h-3 w-3" />
-                {t('terms.lockTitle')}
+        {/* Hairline-framed inline Per-Paper Term Translation Lock Row */}
+        {canonicalLockTerm && (
+          <div className="mt-3.5 border-y border-[color:var(--hairline)] py-2.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 text-[var(--paper-ink-2)]">
+                <Lock className="h-3 w-3 shrink-0 text-paper-muted" />
+                <span>{t('terms.lockTitle')}</span>
               </span>
-              {existingLockedTerm && (
-                <button
-                  type="button"
-                  onClick={handleUnlockTerm}
-                  className="inline-flex items-center gap-0.5 text-[10.5px] text-paper-muted hover:text-paper-ink"
-                >
-                  <LockOpen className="h-2.5 w-2.5" />
-                  {t('terms.unlock')}
-                </button>
-              )}
-            </div>
-            {lockEditorOpen ? (
-              <div className="mt-1.5 space-y-1.5">
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={lockDraft}
-                    onChange={(e) => setLockDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSaveLockedTerm();
-                      }
-                    }}
-                    placeholder={t('terms.lockPlaceholder')}
-                    aria-label={t('terms.lockTitle')}
-                    className="min-w-0 flex-1 rounded-md border border-paper-border bg-paper-card px-2 py-1 text-xs text-paper-ink outline-none focus:border-paper-gold"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSaveLockedTerm}
-                    className="shrink-0 rounded-md bg-paper-gold px-2.5 py-1 text-[11px] font-medium text-white transition hover:opacity-90"
-                  >
-                    {t('common.save')}
-                  </button>
-                </div>
-                <p className="text-[10.5px] leading-relaxed text-paper-muted">
-                  {t('terms.lockHint')}
-                </p>
-              </div>
-            ) : existingLockedTerm ? (
-              <div className="mt-1 flex items-center justify-between gap-2 text-xs">
-                <span className="truncate font-medium text-paper-ink">
-                  {existingLockedTerm.term} → {existingLockedTerm.translation}
+              <button
+                type="button"
+                data-term-lock-toggle="true"
+                onClick={() => setLockEditorOpen((prev) => !prev)}
+                className={clsx(
+                  'inline-flex max-w-[55%] items-center gap-1 truncate rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors',
+                  existingLockedTerm
+                    ? 'text-paper-goldtext hover:bg-[var(--amber-soft)]'
+                    : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
+                )}
+              >
+                <span className="truncate">
+                  {existingLockedTerm ? existingLockedTerm.translation : t('terms.lockSave')}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setLockEditorOpen(true)}
-                  className="shrink-0 text-[10.5px] font-medium text-paper-goldtext hover:underline"
-                >
-                  {t('common.edit')}
-                </button>
+              </button>
+            </div>
+
+            {(existingLockedTerm || lockEditorOpen) && (
+              <div data-term-lock-panel="true" className="mt-2 pt-2 border-t border-[color:var(--hairline)]">
+                {lockEditorOpen ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={lockDraft}
+                        onChange={(e) => setLockDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveLockedTerm();
+                          }
+                        }}
+                        placeholder={t('terms.lockPlaceholder')}
+                        aria-label={t('terms.lockTitle')}
+                        className="min-w-0 flex-1 rounded-md border border-[color:var(--hairline-strong)] bg-paper-card/80 px-2.5 py-1 text-xs text-paper-ink outline-none transition-colors focus:border-[color:var(--amber-line)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveLockedTerm}
+                        className="shrink-0 rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
+                      >
+                        {t('common.save')}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[10.5px] leading-relaxed text-paper-muted">
+                        {t('terms.lockHint')}
+                      </p>
+                      {existingLockedTerm && (
+                        <button
+                          type="button"
+                          onClick={handleUnlockTerm}
+                          className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-paper-muted hover:text-paper-ink"
+                        >
+                          <LockOpen className="h-2.5 w-2.5" />
+                          {t('terms.unlock')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : existingLockedTerm ? (
+                  <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                    <span className="min-w-0 truncate text-paper-muted">
+                      <span className="font-mono text-[11px] text-[var(--paper-ink-2)]">
+                        {existingLockedTerm.term}
+                      </span>{' '}
+                      →{' '}
+                      <span className="font-medium text-paper-goldtext">
+                        {existingLockedTerm.translation}
+                      </span>
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleUnlockTerm}
+                        className="inline-flex items-center gap-0.5 text-[10.5px] text-paper-muted transition-colors hover:text-paper-ink"
+                      >
+                        <LockOpen className="h-2.5 w-2.5" />
+                        {t('terms.unlock')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLockEditorOpen(true)}
+                        className="text-[10.5px] font-medium text-paper-goldtext hover:underline"
+                      >
+                        {t('common.edit')}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
-            ) : null}
+            )}
           </div>
         )}
       </section>
 
       {/* Layer 2 — In-Paper Contextual Definition */}
       {matchedGlossary ? (
-        <section data-term-layer="in-paper" className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-paper-ink">
-            <BookMarked className="h-3.5 w-3.5 text-paper-gold" />
-            <span>{t('terms.inPaperDef')}</span>
+        <section data-term-layer="in-paper" className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
+              <BookMarked className="h-3 w-3 text-paper-gold" />
+              <span>{t('terms.inPaperDef')}</span>
+            </h4>
+            <button
+              type="button"
+              onClick={() => onJump(matchedGlossary.definedPage, matchedGlossary.definedRect)}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-paper-goldtext transition-colors hover:bg-[var(--amber-soft)]"
+            >
+              {t('terms.jumpToDef', { page: matchedGlossary.definedPage })}
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
           </div>
 
-          <div className="rounded-xl border border-paper-goldborder bg-paper-goldbg/55 p-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1 text-xs font-semibold text-paper-ink">
-                <span className="mr-1.5 inline-block rounded bg-paper-card px-1.5 py-0.5 font-mono text-[11px] text-paper-goldtext">
-                  {matchedGlossary.kind === 'symbol' ? (
-                    <InlineMath text={matchedGlossary.term} />
-                  ) : (
-                    matchedGlossary.term
-                  )}
-                </span>
-                <span className="align-middle">{matchedGlossary.expansion}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onJump(matchedGlossary.definedPage, matchedGlossary.definedRect)}
-                className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-paper-goldborder bg-paper-card px-2 py-0.5 font-mono text-[10.5px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
-              >
-                {t('terms.jumpToDef', { page: matchedGlossary.definedPage })}
-                <ArrowUpRight className="h-3 w-3" />
-              </button>
+          <div className="space-y-1.5">
+            <div className="text-[12.5px] font-medium leading-snug text-paper-ink">
+              <span className="mr-1.5 inline-block rounded bg-[var(--hover-wash)] px-1.5 py-0.5 font-mono text-[11px] text-paper-goldtext">
+                {matchedGlossary.kind === 'symbol' ? (
+                  <InlineMath text={matchedGlossary.term} />
+                ) : (
+                  matchedGlossary.term
+                )}
+              </span>
+              <span className="align-middle">{matchedGlossary.expansion}</span>
             </div>
             {matchedGlossary.contextSentence && (
-              <p className="mt-2 border-t border-paper-goldborder/60 pt-2 font-serif text-[11.5px] leading-relaxed text-paper-ink/90">
+              <p className="border-l-2 border-[color:var(--hairline-strong)] pl-3 font-serif text-[12px] leading-[1.7] text-[var(--paper-ink-2)]">
                 {renderTextWithMath(matchedGlossary.contextSentence)}
               </p>
             )}
@@ -1607,9 +1676,9 @@ export function TermInspectorPane({
       ) : (
         <section
           data-term-layer="in-paper"
-          className="flex items-center gap-1.5 rounded-lg border border-dashed border-paper-border/80 bg-paper-card/45 px-2.5 py-1.5 text-[11px] text-paper-muted"
+          className="flex items-center gap-1.5 text-[11.5px] text-paper-muted"
         >
-          <BookMarked className="h-3 w-3 shrink-0 text-paper-muted/80" />
+          <BookMarked className="h-3 w-3 shrink-0 opacity-70" />
           <span className="truncate">{t('terms.noInPaperDef')}</span>
         </section>
       )}
@@ -1618,31 +1687,32 @@ export function TermInspectorPane({
       {offlineDef && (
         <section
           data-term-layer="dictionary"
-          className="space-y-2 rounded-xl border border-paper-border bg-paper-card p-3 shadow-paper"
+          className="space-y-3.5 border-t border-[color:var(--hairline)] pt-4"
         >
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-paper-ink">
-            <BookOpen className="h-3.5 w-3.5 text-paper-gold" />
-            <span>{t('terms.offlineDef')}</span>
+          <div className="space-y-1.5">
+            <h4 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
+              <BookOpen className="h-3 w-3 text-paper-gold" />
+              <span>{t('terms.offlineDef')}</span>
+            </h4>
+            <p className="text-[12.5px] leading-[1.72] text-[var(--paper-ink-2)]">
+              {renderTextWithMath(offlineDef.summaryZh)}
+            </p>
           </div>
 
-          <p className="text-xs leading-[1.68] text-paper-ink">
-            {renderTextWithMath(offlineDef.summaryZh)}
-          </p>
-
           {offlineDef.intuitionZh && (
-            <div className="rounded-lg border border-paper-goldborder/80 bg-paper-goldbg/60 p-2.5">
-              <div className="flex items-center gap-1 text-[10.5px] font-semibold text-paper-goldtext">
+            <div className="border-l-2 border-paper-gold py-0.5 pl-3">
+              <h4 className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-[0.04em] text-paper-goldtext">
                 <Lightbulb className="h-3 w-3 shrink-0" />
                 <span>{t('terms.intuitionLabel')}</span>
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-paper-ink">
+              </h4>
+              <p className="mt-1 text-[12.5px] leading-[1.7] text-[var(--paper-ink-2)]">
                 {renderTextWithMath(offlineDef.intuitionZh)}
               </p>
             </div>
           )}
 
           {offlineDef.formulaHint && (
-            <div className="rounded-lg border border-paper-border bg-paper-bg/85 px-3 py-2">
+            <div className="rounded-lg bg-[var(--hover-wash)] px-3 py-2.5">
               <div className="mb-1 flex items-center gap-1 text-[10.5px] font-medium text-paper-muted">
                 <Sigma className="h-3 w-3 shrink-0 text-paper-gold" />
                 <span>{t('terms.formulaLabel')}</span>
@@ -1658,22 +1728,22 @@ export function TermInspectorPane({
       {/* Layer 4 — On-Demand Streaming AI Contextual Explanation */}
       <section
         data-term-layer="ai"
-        className="space-y-2 rounded-xl border border-paper-border bg-paper-card p-3 shadow-paper"
+        className="space-y-2.5 border-t border-[color:var(--hairline)] pt-4"
       >
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-paper-ink">
-            <Sparkles className="h-3.5 w-3.5 text-paper-gold" />
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
+            <Sparkles className="h-3 w-3 text-paper-gold" />
             <span>{t('terms.aiContextTitle')}</span>
-          </div>
-          <div className="flex items-center gap-1">
+          </h4>
+          <div className="flex items-center gap-1.5">
             {aiCached && (
-              <span className="inline-flex items-center gap-0.5 rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 text-[10px] text-paper-muted">
+              <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-paper-muted">
                 <Database className="h-2.5 w-2.5 text-paper-gold" />
                 {t('explain.cached')}
               </span>
             )}
             {aiConfigured && (profile.providerKind === 'deterministic_eval' || profile.model) && (
-              <span className="max-w-[148px] truncate rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 text-[10px] text-paper-muted">
+              <span className="max-w-[136px] truncate font-mono text-[10px] text-paper-muted">
                 {profile.providerKind === 'deterministic_eval'
                   ? t('translate.providerEval')
                   : profile.model}
@@ -1683,15 +1753,15 @@ export function TermInspectorPane({
         </div>
 
         {hasContextSnippet && (
-          <div className="rounded-lg border border-paper-border/80 bg-paper-bg/70 px-2.5 py-1.5">
-            <p className="text-[10px] font-medium uppercase tracking-wide text-paper-muted">
+          <div className="border-l-2 border-[color:var(--hairline-strong)] pl-3">
+            <p className="text-[10px] font-medium tracking-[0.04em] text-paper-muted">
               {t('terms.contextSnippet')}
             </p>
-            <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-paper-ink/90">
+            <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-[var(--paper-ink-2)]">
               {renderTextWithMath(primaryContextSnippet)}
             </p>
             {secondaryContextSnippet && (
-              <p className="mt-1 line-clamp-1 border-t border-paper-border/60 pt-1 text-[10.5px] leading-relaxed text-paper-muted">
+              <p className="mt-1 line-clamp-1 border-t border-[color:var(--hairline)] pt-1 text-[10.5px] leading-relaxed text-paper-muted">
                 {renderTextWithMath(secondaryContextSnippet)}
               </p>
             )}
@@ -1699,12 +1769,14 @@ export function TermInspectorPane({
         )}
 
         {!aiConfigured ? (
-          <div className="rounded-lg border border-paper-goldborder bg-paper-goldbg/45 p-3 text-center">
-            <p className="text-[11.5px] leading-relaxed text-paper-ink">{t('explain.noConfig')}</p>
+          <div className="space-y-2.5 rounded-lg bg-[var(--hover-wash)] p-3 text-center">
+            <p className="text-[11.5px] leading-relaxed text-[var(--paper-ink-2)]">
+              {t('explain.noConfig')}
+            </p>
             <button
               type="button"
               onClick={handleOpenSettings}
-              className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-paper-ink px-3 py-1.5 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-3 py-1.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
             >
               <Settings className="h-3.5 w-3.5" />
               {t('translate.settings')}
@@ -1717,7 +1789,7 @@ export function TermInspectorPane({
                 type="button"
                 data-term-ai-trigger="true"
                 onClick={() => void handleRunAiExplain(false)}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-paper-ink px-3 py-2 text-xs font-medium text-paper-card transition hover:opacity-90"
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] bg-[var(--hover-wash)] px-3 py-2 text-xs font-medium text-paper-ink transition-colors hover:border-[color:var(--amber-line)] hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
               >
                 <Sparkles className="h-3.5 w-3.5 text-paper-gold" />
                 {t('terms.aiExplainBtn')}
@@ -1725,7 +1797,7 @@ export function TermInspectorPane({
             )}
 
             {aiStreaming && !aiMarkdown && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-paper-border bg-paper-bg/70 px-3 py-2.5 text-xs text-paper-muted">
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--hover-wash)] px-3 py-2 text-xs text-paper-muted">
                 <span className="inline-flex items-center gap-2">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" />
                   {t('explain.running')}
@@ -1733,7 +1805,7 @@ export function TermInspectorPane({
                 <button
                   type="button"
                   onClick={handleStopAi}
-                  className="inline-flex items-center gap-1 rounded-md border border-paper-border bg-paper-card px-2 py-0.5 text-[11px] font-medium text-paper-ink hover:border-paper-gold"
+                  className="inline-flex items-center gap-1 rounded-md border border-[color:var(--hairline-strong)] px-2 py-0.5 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" />
                   {t('explain.stop')}
@@ -1744,17 +1816,17 @@ export function TermInspectorPane({
             {aiError && (
               <div
                 role="alert"
-                className="rounded-lg border border-red-300 bg-red-50/70 p-2.5 text-[11.5px] text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200"
+                className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-[11.5px] text-paper-ink"
               >
                 <div className="flex items-start gap-1.5">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
                   <p className="leading-relaxed">{t('explain.failed', { reason: aiError })}</p>
                 </div>
-                <div className="mt-2 flex items-center gap-1.5">
+                <div className="mt-2.5 flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => void handleRunAiExplain(true)}
-                    className="inline-flex items-center gap-1 rounded-md bg-paper-ink px-2.5 py-1 text-[11px] font-medium text-paper-card"
+                    className="inline-flex items-center gap-1 rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
                   >
                     <RefreshCw className="h-3 w-3" />
                     {t('explain.regenerate')}
@@ -1762,7 +1834,7 @@ export function TermInspectorPane({
                   <button
                     type="button"
                     onClick={handleOpenSettings}
-                    className="inline-flex items-center gap-1 rounded-md border border-paper-border bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-ink"
+                    className="inline-flex items-center gap-1 rounded-md border border-[color:var(--hairline-strong)] px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                   >
                     <Settings className="h-3 w-3" />
                     {t('translate.settings')}
@@ -1772,7 +1844,7 @@ export function TermInspectorPane({
             )}
 
             {aiMarkdown && (
-              <div className="space-y-2 rounded-lg border border-paper-border/80 bg-paper-bg/45 p-2.5">
+              <div className="space-y-2.5 pt-0.5">
                 <TermMarkdownView content={aiMarkdown} />
 
                 {aiStreaming && (
@@ -1784,7 +1856,7 @@ export function TermInspectorPane({
                     <button
                       type="button"
                       onClick={handleStopAi}
-                      className="inline-flex items-center gap-1 rounded-md border border-paper-border bg-paper-card px-2 py-0.5 text-[10.5px] font-medium text-paper-ink"
+                      className="inline-flex items-center gap-1 rounded-md border border-[color:var(--hairline-strong)] px-2 py-0.5 text-[10.5px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                     >
                       <Square className="h-2.5 w-2.5 fill-current" />
                       {t('explain.stop')}
@@ -1797,7 +1869,7 @@ export function TermInspectorPane({
                 )}
 
                 {!aiStreaming && (
-                  <div className="flex items-center justify-between gap-2 border-t border-paper-border/70 pt-2">
+                  <div className="flex items-center justify-between gap-2 border-t border-[color:var(--hairline)] pt-2">
                     <span className="truncate text-[10px] text-paper-muted">
                       {t('explain.disclaimer')}
                     </span>
@@ -1805,7 +1877,7 @@ export function TermInspectorPane({
                       <button
                         type="button"
                         onClick={() => void handleCopyAi()}
-                        className="inline-flex items-center gap-1 rounded-md border border-paper-border bg-paper-card px-2 py-0.5 text-[10.5px] text-paper-ink transition hover:border-paper-gold"
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
                       >
                         {copiedAi ? (
                           <Check className="h-3 w-3 text-paper-gold" />
@@ -1817,7 +1889,7 @@ export function TermInspectorPane({
                       <button
                         type="button"
                         onClick={() => void handleRunAiExplain(true)}
-                        className="inline-flex items-center gap-1 rounded-md border border-paper-border bg-paper-card px-2 py-0.5 text-[10.5px] text-paper-ink transition hover:border-paper-gold"
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
                       >
                         <RefreshCw className="h-3 w-3" />
                         {t('explain.regenerate')}
@@ -1832,12 +1904,15 @@ export function TermInspectorPane({
       </section>
 
       {/* Layer 5 — Full-Paper Mentions & Backlinks */}
-      <section data-term-layer="mentions" className="space-y-1.5">
-        <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-paper-ink">
-          <span className="inline-flex items-center gap-1.5">
-            <MapPin className="h-3.5 w-3.5 text-paper-gold" />
-            {t('terms.mentionsTitle', { count: mentions.length })}
-          </span>
+      <section
+        data-term-layer="mentions"
+        className="space-y-2 border-t border-[color:var(--hairline)] pt-4"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <h4 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.04em] text-paper-muted">
+            <MapPin className="h-3 w-3 text-paper-gold" />
+            <span>{t('terms.mentionsTitle', { count: mentions.length })}</span>
+          </h4>
           {mentions.length > INITIAL_MENTIONS_LIMIT && (
             <button
               type="button"
@@ -1852,27 +1927,45 @@ export function TermInspectorPane({
         </div>
 
         {mentions.length > 0 && (
-          <div className="space-y-1.5">
+          <div className="divide-y divide-[color:var(--hairline)]">
             {visibleMentions.map((mention) => (
               <button
                 key={mention.id}
                 type="button"
                 data-term-mention-page={mention.pageNumber}
                 onClick={() => onJump(mention.pageNumber, mention.rect)}
-                className="group flex w-full items-start gap-2 rounded-lg border border-paper-border bg-paper-card px-2.5 py-2 text-left transition hover:border-paper-goldborder hover:bg-paper-goldbg/40"
+                className="group flex w-full items-start gap-2.5 rounded-md px-1.5 py-2 text-left transition-colors hover:bg-[var(--hover-wash)]"
               >
-                <span className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded bg-paper-goldbg px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-paper-goldtext group-hover:bg-paper-gold group-hover:text-paper-card">
-                  p. {mention.pageNumber}
+                <span className="mt-0.5 shrink-0 font-mono text-[10.5px] font-medium text-paper-goldtext">
+                  p.{mention.pageNumber}
                 </span>
-                <span className="min-w-0 flex-1 line-clamp-2 text-[11.5px] leading-snug text-paper-ink/90">
+                <span className="min-w-0 flex-1 line-clamp-2 text-[11.5px] leading-snug text-[var(--paper-ink-2)] group-hover:text-paper-ink">
                   {mention.snippet}
                 </span>
-                <ArrowUpRight className="mt-0.5 h-3 w-3 shrink-0 text-paper-muted group-hover:text-paper-gold" />
+                <ArrowUpRight className="mt-0.5 h-3 w-3 shrink-0 text-paper-muted opacity-0 transition-opacity group-hover:text-paper-gold group-hover:opacity-100" />
               </button>
             ))}
           </div>
         )}
       </section>
+
+      {/* One-Click Canvas Pin Action */}
+      <div className="border-t border-[color:var(--hairline)] pt-4">
+        <button
+          type="button"
+          data-term-pin-canvas="true"
+          onClick={handlePinTerm}
+          className={clsx(
+            'inline-flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors',
+            isPinned
+              ? 'border-[color:var(--hairline-strong)] bg-[var(--hover-wash)] text-paper-muted hover:text-paper-ink'
+              : 'border-[color:var(--amber-line)] bg-[var(--amber-soft)] text-paper-goldtext hover:bg-[rgb(var(--paper-gold-rgb)/18%)]',
+          )}
+        >
+          <Pin className="h-3.5 w-3.5" />
+          <span>{isPinned ? t('pin.pinned') : t('canvas.pinTermCta')}</span>
+        </button>
+      </div>
     </div>
   );
 }

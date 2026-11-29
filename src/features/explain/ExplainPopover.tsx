@@ -69,7 +69,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="rounded border border-paper-border bg-paper-bg px-1 py-0.5 font-mono text-[0.9em] text-paper-ink"
+          className="rounded border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-1 py-0.5 font-mono text-[0.9em] text-paper-ink"
         >
           {token.slice(1, -1)}
         </code>,
@@ -87,7 +87,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
       nodes.push(
         <span
           key={key++}
-          className="rounded bg-paper-goldbg/70 px-1 font-mono text-[0.92em] text-paper-goldtext"
+          className="rounded bg-[var(--amber-soft)] px-1 font-mono text-[0.92em] text-paper-goldtext"
         >
           {token.slice(1, -1)}
         </span>,
@@ -266,7 +266,7 @@ function SafeMarkdownView({ content }: { content: string }) {
             return (
               <pre
                 key={idx}
-                className="overflow-x-auto rounded-lg border border-paper-border bg-paper-bg p-2.5 font-mono text-[11.5px] leading-relaxed text-paper-ink"
+                className="overflow-x-auto rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-2.5 font-mono text-[11.5px] leading-relaxed text-paper-ink"
               >
                 {block.lang && (
                   <div className="mb-1 text-[10px] uppercase tracking-wider text-paper-muted">
@@ -280,7 +280,7 @@ function SafeMarkdownView({ content }: { content: string }) {
             return (
               <blockquote
                 key={idx}
-                className="border-l-2 border-paper-gold bg-paper-goldbg/35 py-1.5 pl-3 pr-2 text-xs italic text-paper-ink/90"
+                className="border-l-2 border-paper-gold py-1 pl-3 pr-2 text-xs italic text-[var(--paper-ink-2)]"
               >
                 {block.lines.map((line, lIdx) => (
                   <p key={lIdx}>{renderInlineMarkdown(line)}</p>
@@ -307,15 +307,15 @@ function SafeMarkdownView({ content }: { content: string }) {
             return (
               <div
                 key={idx}
-                className="overflow-x-auto rounded-lg border border-paper-border"
+                className="overflow-x-auto rounded-lg border border-[color:var(--hairline)]"
               >
                 <table className="w-full border-collapse text-left text-xs">
-                  <thead className="bg-paper-bg/80">
+                  <thead className="bg-[var(--hover-wash)]">
                     <tr>
                       {block.headers.map((header, hIdx) => (
                         <th
                           key={hIdx}
-                          className="border-b border-paper-border px-2.5 py-1.5 font-semibold text-paper-ink"
+                          className="border-b border-[color:var(--hairline)] px-2.5 py-1.5 font-semibold text-paper-ink"
                         >
                           {renderInlineMarkdown(header)}
                         </th>
@@ -324,9 +324,12 @@ function SafeMarkdownView({ content }: { content: string }) {
                   </thead>
                   <tbody>
                     {block.rows.map((row, rIdx) => (
-                      <tr key={rIdx} className="border-b border-paper-border/60 last:border-b-0">
+                      <tr
+                        key={rIdx}
+                        className="border-b border-[color:var(--hairline)] last:border-b-0"
+                      >
                         {row.map((cell, cIdx) => (
-                          <td key={cIdx} className="px-2.5 py-1.5 text-paper-ink/90">
+                          <td key={cIdx} className="px-2.5 py-1.5 text-[var(--paper-ink-2)]">
                             {renderInlineMarkdown(cell)}
                           </td>
                         ))}
@@ -337,7 +340,7 @@ function SafeMarkdownView({ content }: { content: string }) {
               </div>
             );
           case 'hr':
-            return <hr key={idx} className="border-paper-border" />;
+            return <hr key={idx} className="border-[color:var(--hairline)]" />;
           case 'paragraph': {
             const subLines = block.text.split('\n');
             return (
@@ -586,17 +589,17 @@ export function ExplainPopover({
       className="flex max-h-[85vh] w-[min(38rem,94vw)] flex-col overflow-hidden"
     >
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-paper-border bg-paper-bg/75 px-4 py-3">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--hairline)] px-5 py-3.5">
         <div className="flex min-w-0 items-center gap-2">
           <Sparkles className="h-4 w-4 shrink-0 text-paper-gold" />
-          <h2 id={titleId} className="truncate text-sm font-semibold text-paper-ink">
+          <h2 id={titleId} className="truncate text-sm font-semibold tracking-tight text-paper-ink">
             {t('explain.title')}
           </h2>
-          <span className="shrink-0 rounded bg-paper-goldbg px-1.5 py-0.5 text-[10.5px] font-medium text-paper-goldtext">
+          <span className="shrink-0 rounded-md bg-[var(--amber-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-paper-goldtext">
             {kindLabel}
           </span>
           {cached && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-paper-border bg-paper-card px-1.5 py-0.5 text-[10.5px] text-paper-muted">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--hover-wash)] px-1.5 py-0.5 text-[10.5px] text-paper-muted">
               <Database className="h-2.5 w-2.5 text-paper-gold" />
               {t('explain.cached')}
             </span>
@@ -607,14 +610,14 @@ export function ExplainPopover({
           type="button"
           onClick={handleClose}
           aria-label={t('common.close')}
-          className="rounded-md p-1 text-paper-muted transition hover:bg-paper-card hover:text-paper-ink"
+          className="rounded-lg p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
       {/* Target Context + Source Page Badges */}
-      <div className="shrink-0 border-b border-paper-border/80 bg-paper-bg/40 px-4 py-2.5">
+      <div className="shrink-0 border-b border-[color:var(--hairline)] bg-[var(--hover-wash)] px-5 py-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-semibold text-paper-ink">
@@ -627,7 +630,7 @@ export function ExplainPopover({
             )}
           </div>
           {configured && (
-            <span className="shrink-0 rounded border border-paper-border bg-paper-card px-1.5 py-0.5 font-mono text-[10px] text-paper-muted">
+            <span className="shrink-0 rounded-md border border-[color:var(--hairline)] bg-paper-card/70 px-1.5 py-0.5 font-mono text-[10px] text-paper-muted">
               {profile.model}
             </span>
           )}
@@ -645,14 +648,14 @@ export function ExplainPopover({
                   key={page}
                   type="button"
                   onClick={() => onJumpPage(page)}
-                  className="rounded-md border border-paper-goldborder bg-paper-goldbg px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+                  className="rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
                 >
                   {t('reader.page', { page })}
                 </button>
               ) : (
                 <span
                   key={page}
-                  className="rounded-md border border-paper-goldborder bg-paper-goldbg px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-paper-goldtext"
+                  className="rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-paper-goldtext"
                 >
                   {t('reader.page', { page })}
                 </span>
@@ -668,15 +671,15 @@ export function ExplainPopover({
         className="min-h-[12rem] flex-1 overflow-y-auto px-5 py-4"
       >
         {!configured ? (
-          <div className="flex flex-col items-center justify-center rounded-xl border border-paper-goldborder bg-paper-goldbg/50 px-5 py-8 text-center">
+          <div className="flex flex-col items-center justify-center rounded-xl border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-5 py-8 text-center">
             <Sparkles className="h-6 w-6 text-paper-gold" />
-            <p className="mt-2.5 max-w-sm text-xs leading-relaxed text-paper-ink">
+            <p className="mt-2.5 max-w-sm text-xs leading-relaxed text-[var(--paper-ink-2)]">
               {t('explain.noConfig')}
             </p>
             <button
               type="button"
               onClick={handleOpenSettings}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-paper-ink px-3.5 py-2 text-xs font-medium text-paper-card transition hover:opacity-90"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-medium text-[#fffaf2] transition-colors hover:bg-amber-800"
             >
               <Settings className="h-3.5 w-3.5" />
               {t('translate.settings')}
@@ -685,17 +688,17 @@ export function ExplainPopover({
         ) : error ? (
           <div
             role="alert"
-            className="rounded-xl border border-red-300 bg-red-50/70 p-4 text-xs text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200"
+            className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-paper-ink"
           >
             <div className="flex items-start gap-2">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
               <p className="leading-relaxed">{t('explain.failed', { reason: error })}</p>
             </div>
             <div className="mt-3 flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => void runExplain(activeRequest, true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-paper-ink px-3 py-1.5 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-3 py-1.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
               >
                 <RefreshCw className="h-3 w-3" />
                 {t('explain.regenerate')}
@@ -703,7 +706,7 @@ export function ExplainPopover({
               <button
                 type="button"
                 onClick={handleOpenSettings}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-3 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] px-3 py-1.5 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
               >
                 <Settings className="h-3 w-3" />
                 {t('translate.settings')}
@@ -729,7 +732,7 @@ export function ExplainPopover({
             )}
 
             {stopped && (
-              <div className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-paper-border bg-paper-bg px-2.5 py-1 text-[11px] text-paper-muted">
+              <div className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-2.5 py-1 text-[11px] text-paper-muted">
                 <span>{t('explain.stopped')}</span>
               </div>
             )}
@@ -740,7 +743,7 @@ export function ExplainPopover({
                 <button
                   type="button"
                   onClick={handleOpenSettings}
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-paper-border bg-paper-bg px-3 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold"
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] px-3 py-1.5 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                 >
                   <Settings className="h-3.5 w-3.5" />
                   {t('translate.settings')}
@@ -752,14 +755,14 @@ export function ExplainPopover({
       </div>
 
       {/* Footer Actions */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-paper-border bg-paper-bg/60 px-4 py-2.5 text-xs">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[color:var(--hairline)] px-5 py-2.5 text-xs">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={handleOpenSettings}
             title={t('translate.settings')}
             aria-label={t('translate.settings')}
-            className="rounded-md p-1 text-paper-muted transition hover:bg-paper-card hover:text-paper-ink"
+            className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
           >
             <Settings className="h-3.5 w-3.5" />
           </button>
@@ -773,7 +776,7 @@ export function ExplainPopover({
             <button
               type="button"
               onClick={handleStop}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-paper-ink px-3 py-1.5 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-3 py-1.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
             >
               <Square className="h-3 w-3 fill-current" />
               {t('explain.stop')}
@@ -785,7 +788,7 @@ export function ExplainPopover({
                   type="button"
                   disabled={!markdown.trim()}
                   onClick={() => void handleCopy()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)] disabled:opacity-40"
                 >
                   {copied ? (
                     <Check className="h-3.5 w-3.5 text-paper-gold" />
@@ -798,7 +801,7 @@ export function ExplainPopover({
                 <button
                   type="button"
                   onClick={() => void runExplain(activeRequest, true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   {t('explain.regenerate')}

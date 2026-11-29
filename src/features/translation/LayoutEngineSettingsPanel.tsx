@@ -32,7 +32,7 @@ const PRESET_LABELS: Array<{ id: ExternalParserPreset; label: string }> = [
 ];
 
 const fieldClass =
-  'mt-1 w-full rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-xs text-paper-ink outline-none transition-colors focus:border-paper-gold';
+  'mt-1 w-full rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/70 px-2.5 py-1.5 text-xs text-paper-ink outline-none transition-colors focus:border-[color:var(--amber-line)]';
 
 export function LayoutEngineSettingsPanel({
   draft,
@@ -173,7 +173,7 @@ export function LayoutEngineSettingsPanel({
   ];
 
   return (
-    <div className="mt-3.5 space-y-3">
+    <div className="mt-4 space-y-3.5">
       <p className="leading-relaxed text-paper-muted">{t('layout.sectionHint')}</p>
 
       <div role="radiogroup" aria-label={t('settings.tabLayout')} className="space-y-2">
@@ -185,8 +185,8 @@ export function LayoutEngineSettingsPanel({
               className={clsx(
                 'rounded-xl border transition-colors',
                 selected
-                  ? 'border-paper-goldborder bg-paper-goldbg/55'
-                  : 'border-paper-border/80 bg-paper-bg/55 hover:border-paper-gold/45',
+                  ? 'border-[color:var(--amber-line)] bg-[var(--amber-soft)]'
+                  : 'border-[color:var(--hairline)] bg-paper-card/40 hover:border-[color:var(--hairline-strong)] hover:bg-[var(--hover-wash)]',
               )}
             >
               <button
@@ -198,10 +198,10 @@ export function LayoutEngineSettingsPanel({
               >
                 <span
                   className={clsx(
-                    'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors',
+                    'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors',
                     selected
-                      ? 'border-paper-goldborder bg-paper-goldbg text-paper-gold'
-                      : 'border-paper-border bg-paper-card text-paper-muted',
+                      ? 'bg-paper-card/85 text-paper-gold'
+                      : 'bg-[var(--hover-wash)] text-paper-muted',
                   )}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -213,8 +213,8 @@ export function LayoutEngineSettingsPanel({
                       className={clsx(
                         'rounded-full px-2 py-0.5 text-[10px] font-medium',
                         selected
-                          ? 'bg-paper-goldsoft text-paper-goldtext'
-                          : 'bg-paper-card text-paper-muted',
+                          ? 'bg-paper-card/85 text-paper-goldtext'
+                          : 'bg-[var(--hover-wash)] text-paper-muted',
                       )}
                     >
                       {badge}
@@ -229,8 +229,8 @@ export function LayoutEngineSettingsPanel({
                   className={clsx(
                     'mt-1 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
                     selected
-                      ? 'border-paper-gold bg-paper-gold text-white'
-                      : 'border-paper-border bg-paper-card',
+                      ? 'border-amber-700 bg-amber-700 text-[#fffaf2]'
+                      : 'border-[color:var(--hairline-strong)] bg-transparent',
                   )}
                 >
                   {selected && <Check className="h-2.5 w-2.5" />}
@@ -239,7 +239,7 @@ export function LayoutEngineSettingsPanel({
 
               {/* Progressive disclosure: Local ONNX details */}
               {selected && kind === 'local_onnx' && (
-                <div className="border-t border-paper-goldborder/40 px-3 pb-3 pt-2.5">
+                <div className="border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[11px] text-paper-muted">
                       <Sparkles className="h-3 w-3 text-paper-gold" />
@@ -253,7 +253,7 @@ export function LayoutEngineSettingsPanel({
                       type="button"
                       disabled={checkingOnnx}
                       onClick={() => void refreshOnnxStatus(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-paper-goldborder bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/85 px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-[color:var(--amber-line)] disabled:opacity-50"
                     >
                       {checkingOnnx ? (
                         <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
@@ -266,7 +266,7 @@ export function LayoutEngineSettingsPanel({
                   {onnxNotice && (
                     <p
                       role="status"
-                      className="mt-2 break-all rounded-lg border border-paper-border/70 bg-paper-card/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted"
+                      className="mt-2 break-all rounded-lg border border-[color:var(--hairline)] bg-paper-card/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted"
                     >
                       {onnxNotice}
                     </p>
@@ -276,12 +276,12 @@ export function LayoutEngineSettingsPanel({
 
               {/* Progressive disclosure: External MinerU / BabelDOC / Docling details */}
               {selected && kind === 'external_api' && (
-                <div className="space-y-2.5 border-t border-paper-goldborder/40 px-3 pb-3 pt-2.5">
+                <div className="space-y-2.5 border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
                   <div>
                     <span className="text-[11px] font-medium text-paper-muted">
                       {t('layout.presetLabel')}
                     </span>
-                    <div className="mt-1 flex flex-wrap gap-1.5">
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
                       {PRESET_LABELS.map((preset) => (
                         <button
                           key={preset.id}
@@ -290,8 +290,8 @@ export function LayoutEngineSettingsPanel({
                           className={clsx(
                             'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
                             draft.externalPreset === preset.id
-                              ? 'border-paper-gold bg-paper-card text-paper-goldtext'
-                              : 'border-paper-border bg-paper-card/60 text-paper-muted hover:text-paper-ink',
+                              ? 'border-[color:var(--amber-line)] bg-paper-card text-paper-goldtext'
+                              : 'border-[color:var(--hairline)] bg-paper-card/55 text-paper-muted hover:border-[color:var(--hairline-strong)] hover:text-paper-ink',
                           )}
                         >
                           {preset.label}
@@ -319,7 +319,7 @@ export function LayoutEngineSettingsPanel({
                       type="button"
                       disabled={probing}
                       onClick={() => void handleProbeEndpoint()}
-                      className="inline-flex h-[30px] items-center justify-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-2.5 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold disabled:opacity-50"
+                      className="inline-flex h-[30px] items-center justify-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/85 px-2.5 text-[11px] font-medium text-paper-ink transition-colors hover:border-[color:var(--amber-line)] disabled:opacity-50"
                     >
                       {probing && <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />}
                       {t('layout.testEndpoint')}
@@ -357,8 +357,8 @@ export function LayoutEngineSettingsPanel({
                       className={clsx(
                         'rounded-lg border px-2.5 py-1.5 text-[11px]',
                         probeResult.ok
-                          ? 'border-paper-goldborder bg-paper-card text-paper-goldtext'
-                          : 'border-paper-border bg-paper-card/80 text-paper-muted',
+                          ? 'border-[color:var(--amber-line)] bg-paper-card/85 text-paper-goldtext'
+                          : 'border-[color:var(--hairline-strong)] bg-paper-card/75 text-paper-muted',
                       )}
                     >
                       {probeResult.msg}
@@ -371,12 +371,12 @@ export function LayoutEngineSettingsPanel({
         })}
       </div>
 
-      <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-paper-border/75 bg-paper-bg/45 px-3 py-2 text-[11px] text-paper-ink">
+      <label className="flex cursor-pointer items-center gap-2 border-t border-[color:var(--hairline)] pt-3 text-[11.5px] text-paper-ink">
         <input
           type="checkbox"
           checked={draft.autoSuggestComplexPages}
           onChange={(e) => onChange({ ...draft, autoSuggestComplexPages: e.target.checked })}
-          className="h-3.5 w-3.5 accent-amber-600"
+          className="h-3.5 w-3.5 accent-paper-gold"
         />
         <span>{t('layout.autoSuggest')}</span>
       </label>

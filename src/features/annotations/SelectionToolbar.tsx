@@ -17,6 +17,7 @@ import {
   Languages,
   Loader2,
   MessageSquarePlus,
+  Pin,
   RotateCw,
   Settings,
   Sparkles,
@@ -38,7 +39,12 @@ import {
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTabsStore } from '../../state/tabsStore';
-import type { GlossaryEntry, Highlight, HighlightSelection } from '../../types/paper';
+import type {
+  GlossaryEntry,
+  Highlight,
+  HighlightSelection,
+  NormalizedRect,
+} from '../../types/paper';
 import {
   HIGHLIGHT_PALETTE,
   clampFloatingPosition,
@@ -48,6 +54,12 @@ import {
   type HighlightColor,
 } from '../../utils/highlights';
 
+export interface SelectionPinPayload {
+  text: string;
+  pageNumber: number;
+  rect?: NormalizedRect;
+}
+
 export interface SelectionToolbarProps {
   tabId: string;
   paperHash: string | null;
@@ -56,6 +68,7 @@ export interface SelectionToolbarProps {
   glossaryMap?: Record<string, GlossaryEntry>;
   onHighlight?: (pages: HighlightSelection[], color: Highlight['color'], note?: string) => void;
   onExplain?: (request: ExplainTargetRequest) => void;
+  onPinSelection?: (selection: SelectionPinPayload) => void;
 }
 
 interface TranslationState {
@@ -171,6 +184,7 @@ export function SelectionToolbar({
   glossaryMap,
   onHighlight,
   onExplain,
+  onPinSelection,
 }: SelectionToolbarProps) {
   const { t } = useI18n();
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -480,6 +494,19 @@ export function SelectionToolbar({
     dismiss();
   }, [active, dismiss, glossaryMap, onExplain, paperHash, paperTitle, tabId]);
 
+  const handlePinSelection = useCallback(() => {
+    if (!active || !onPinSelection) return;
+    const firstPage = active.pages[0];
+    if (!firstPage) return;
+    onPinSelection({
+      text: active.cleanText,
+      pageNumber: firstPage.pageNumber,
+      rect: firstPage.rects[0],
+    });
+    window.getSelection()?.removeAllRanges();
+    dismiss();
+  }, [active, dismiss, onPinSelection]);
+
   const handleNoteSubmit = (event: FormEvent) => {
     event.preventDefault();
     commitHighlight(noteColor, noteDraft);
@@ -500,7 +527,7 @@ export function SelectionToolbar({
           event.preventDefault();
         }
       }}
-      className="animate-fade-in-up fixed z-50 max-w-[min(24rem,calc(100vw-24px))] rounded-xl border border-paper-border bg-paper-card text-paper-ink shadow-float"
+      className="animate-fade-in-up fixed z-50 max-w-[min(26rem,calc(100vw-24px))] rounded-xl border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] text-paper-ink shadow-[var(--card-shadow-hover)] backdrop-blur-[18px]"
     >
       <div className="flex flex-wrap items-center gap-1 px-2 py-1.5">
         <div
@@ -521,7 +548,7 @@ export function SelectionToolbar({
           ))}
         </div>
 
-        <span className="h-4 w-px bg-paper-border" aria-hidden="true" />
+        <span className="h-4 w-px bg-[var(--hairline-strong)]" aria-hidden="true" />
 
         <button
           type="button"
@@ -529,10 +556,10 @@ export function SelectionToolbar({
           title={t('selection.addNote')}
           onClick={() => setNoteOpen((open) => !open)}
           className={clsx(
-            'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition',
+            'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors',
             noteOpen
-              ? 'bg-paper-goldbg text-paper-goldtext'
-              : 'text-paper-ink hover:bg-paper-bg',
+              ? 'bg-[var(--amber-soft)] text-paper-goldtext'
+              : 'text-paper-ink hover:bg-[var(--hover-wash)]',
           )}
         >
           <MessageSquarePlus className="h-3.5 w-3.5" />
@@ -543,11 +570,24 @@ export function SelectionToolbar({
           type="button"
           title={t('copy.clean')}
           onClick={() => void handleCleanCopy()}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-paper-ink transition hover:bg-paper-bg"
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
         >
           <Copy className="h-3.5 w-3.5" />
           <span>{t('copy.clean')}</span>
         </button>
+
+        {onPinSelection && (
+          <button
+            type="button"
+            data-selection-pin="true"
+            title={t('canvas.pinToCanvas')}
+            onClick={handlePinSelection}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-paper-ink transition-colors hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
+          >
+            <Pin className="h-3.5 w-3.5 text-paper-gold" />
+            <span>{t('common.pin')}</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -561,10 +601,10 @@ export function SelectionToolbar({
             }
           }}
           className={clsx(
-            'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition',
+            'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors',
             translation.open
-              ? 'bg-paper-goldbg text-paper-goldtext'
-              : 'text-paper-ink hover:bg-paper-bg',
+              ? 'bg-[var(--amber-soft)] text-paper-goldtext'
+              : 'text-paper-ink hover:bg-[var(--hover-wash)]',
           )}
         >
           {translation.loading ? (
@@ -579,7 +619,7 @@ export function SelectionToolbar({
           type="button"
           title={t('selection.explain')}
           onClick={handleExplain}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-paper-goldtext transition hover:bg-paper-goldbg"
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-paper-goldtext transition-colors hover:bg-[var(--amber-soft)]"
         >
           <Sparkles className="h-3.5 w-3.5 text-paper-gold" />
           <span>{t('selection.explain')}</span>
@@ -589,7 +629,7 @@ export function SelectionToolbar({
       {noteOpen && (
         <form
           onSubmit={handleNoteSubmit}
-          className="border-t border-paper-border bg-paper-bg/50 p-2.5"
+          className="border-t border-[color:var(--hairline)] bg-[var(--hover-wash)] p-2.5"
         >
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-paper-muted">
@@ -606,7 +646,8 @@ export function SelectionToolbar({
                   onClick={() => setNoteColor(spec.color)}
                   className={clsx(
                     'highlight-swatch flex h-4 w-4 items-center justify-center rounded-full transition',
-                    noteColor === spec.color && 'ring-2 ring-paper-ink ring-offset-1 ring-offset-paper-card',
+                    noteColor === spec.color &&
+                      'ring-2 ring-paper-ink ring-offset-1 ring-offset-paper-card',
                   )}
                 >
                   {noteColor === spec.color && <Check className="h-2.5 w-2.5 text-paper-ink" />}
@@ -626,19 +667,19 @@ export function SelectionToolbar({
               }
             }}
             placeholder={t('selection.notePlaceholder')}
-            className="w-full resize-none rounded-lg border border-paper-border bg-paper-card px-2 py-1.5 text-xs text-paper-ink outline-none placeholder:text-paper-muted focus:border-paper-gold"
+            className="w-full resize-none rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/85 px-2.5 py-1.5 text-xs text-paper-ink outline-none placeholder:text-paper-muted focus:border-[color:var(--amber-line)]"
           />
           <div className="mt-1.5 flex items-center justify-end gap-1.5">
             <button
               type="button"
               onClick={() => setNoteOpen(false)}
-              className="rounded-md px-2 py-1 text-[11px] text-paper-muted hover:bg-paper-card hover:text-paper-ink"
+              className="rounded-md px-2 py-1 text-[11px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
               {t('common.cancel')}
             </button>
             <button
               type="submit"
-              className="rounded-md bg-paper-gold px-2.5 py-1 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+              className="rounded-md bg-amber-700 px-2.5 py-1 text-[11px] font-medium text-[#fffaf2] transition-colors hover:bg-amber-800"
             >
               {t('highlight.save')}
             </button>
@@ -647,7 +688,7 @@ export function SelectionToolbar({
       )}
 
       {translation.open && (
-        <div className="border-t border-paper-border bg-paper-bg/60">
+        <div className="border-t border-[color:var(--hairline)] bg-[var(--hover-wash)]">
           <div className="flex items-center gap-1.5 px-2.5 py-1.5">
             <span className="text-[11px] font-medium text-paper-muted">
               {t('selection.translatedResult')}
@@ -659,7 +700,7 @@ export function SelectionToolbar({
                   onClick={() => void handleCopyTranslation()}
                   title={t('translate.copy')}
                   aria-label={t('translate.copy')}
-                  className="rounded p-1 text-paper-muted hover:bg-paper-card hover:text-paper-ink"
+                  className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
                 >
                   {copiedTranslation ? (
                     <Check className="h-3.5 w-3.5 text-paper-gold" />
@@ -674,7 +715,7 @@ export function SelectionToolbar({
                 onClick={() => void runSelectionTranslation(true)}
                 title={t('remote.retry')}
                 aria-label={t('remote.retry')}
-                className="rounded p-1 text-paper-muted hover:bg-paper-card hover:text-paper-ink disabled:opacity-40"
+                className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink disabled:opacity-40"
               >
                 <RotateCw className={clsx('h-3.5 w-3.5', translation.loading && 'animate-spin')} />
               </button>
@@ -685,7 +726,7 @@ export function SelectionToolbar({
                 }
                 title={translation.collapsed ? t('common.expand') : t('common.collapse')}
                 aria-label={translation.collapsed ? t('common.expand') : t('common.collapse')}
-                className="rounded p-1 text-paper-muted hover:bg-paper-card hover:text-paper-ink"
+                className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
               >
                 {translation.collapsed ? (
                   <ChevronDown className="h-3.5 w-3.5" />
@@ -698,7 +739,7 @@ export function SelectionToolbar({
                 onClick={() => setTranslation(INITIAL_TRANSLATION)}
                 title={t('common.close')}
                 aria-label={t('common.close')}
-                className="rounded p-1 text-paper-muted hover:bg-paper-card hover:text-paper-ink"
+                className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -715,7 +756,7 @@ export function SelectionToolbar({
               )}
 
               {!translation.loading && translation.error && (
-                <div className="space-y-2 rounded-lg border border-paper-border bg-paper-card p-2">
+                <div className="space-y-2 rounded-lg border border-[color:var(--hairline)] bg-paper-card/85 p-2.5">
                   <p className="text-[11px] text-paper-muted">{translation.error}</p>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -724,7 +765,7 @@ export function SelectionToolbar({
                         useOverlayStore.getState().setTranslateSettingsOpen(true);
                         dismiss();
                       }}
-                      className="inline-flex items-center gap-1 rounded-md border border-paper-border bg-paper-bg px-2 py-1 text-[11px] font-medium text-paper-ink hover:border-paper-gold"
+                      className="inline-flex items-center gap-1 rounded-md border border-[color:var(--hairline-strong)] px-2 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                     >
                       <Settings className="h-3 w-3" />
                       {t('translate.settings')}
@@ -733,7 +774,7 @@ export function SelectionToolbar({
                       <button
                         type="button"
                         onClick={handleEnableOfflinePreview}
-                        className="inline-flex items-center gap-1 rounded-md bg-paper-goldbg px-2 py-1 text-[11px] font-medium text-paper-goldtext hover:bg-paper-goldsoft"
+                        className="inline-flex items-center gap-1 rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
                       >
                         {t('translate.evalPreviewEnable')}
                       </button>
@@ -742,7 +783,7 @@ export function SelectionToolbar({
                       <button
                         type="button"
                         onClick={() => void runSelectionTranslation(true)}
-                        className="inline-flex items-center gap-1 rounded-md bg-paper-goldbg px-2 py-1 text-[11px] font-medium text-paper-goldtext hover:bg-paper-goldsoft"
+                        className="inline-flex items-center gap-1 rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
                       >
                         <RotateCw className="h-3 w-3" />
                         {t('remote.retry')}
@@ -753,7 +794,7 @@ export function SelectionToolbar({
               )}
 
               {!translation.loading && translation.text && (
-                <p className="select-text whitespace-pre-wrap rounded-lg border border-paper-border bg-paper-card p-2 font-serif text-xs leading-relaxed text-paper-ink">
+                <p className="select-text whitespace-pre-wrap rounded-lg border border-[color:var(--hairline)] bg-paper-card/85 p-2.5 font-serif text-xs leading-relaxed text-paper-ink">
                   {translation.text}
                 </p>
               )}

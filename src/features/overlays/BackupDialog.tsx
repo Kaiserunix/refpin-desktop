@@ -136,12 +136,12 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
       titleId={titleId}
       className="w-[min(30rem,94vw)] overflow-hidden"
     >
-      <div className="bg-paper-card p-5 text-xs text-paper-ink">
+      <div className="p-5 text-xs text-paper-ink">
         {/* Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Archive className="h-4 w-4 text-paper-gold" />
-            <h2 id={titleId} className="text-sm font-semibold">
+            <h2 id={titleId} className="text-sm font-semibold tracking-tight">
               {t('backup.title')}
             </h2>
           </div>
@@ -149,52 +149,61 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
             type="button"
             onClick={onClose}
             aria-label={t('common.close')}
-            className="rounded-md p-1 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+            className="rounded-lg p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Export / Import tabs */}
+        {/* Quiet underline Export / Import tabs */}
         <div
           role="tablist"
           aria-label={t('backup.title')}
-          className="mt-3.5 grid grid-cols-2 gap-1 rounded-lg border border-paper-border bg-paper-bg p-0.5"
+          className="mt-3 flex items-center gap-4 border-b border-[color:var(--hairline)]"
         >
           {(
             [
               ['export', t('backup.tabExport')],
               ['import', t('backup.tabImport')],
             ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => {
-                setTab(id);
-                setStatus(null);
-              }}
-              className={clsx(
-                'rounded-md py-1.5 text-xs font-medium transition',
-                tab === id
-                  ? 'bg-paper-card text-paper-ink shadow-sm'
-                  : 'text-paper-muted hover:text-paper-ink',
-              )}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([id, label]) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setTab(id);
+                  setStatus(null);
+                }}
+                className={clsx(
+                  'relative pb-2.5 pt-1 text-xs transition-colors',
+                  active
+                    ? 'font-medium text-paper-ink'
+                    : 'text-paper-muted hover:text-paper-ink',
+                )}
+              >
+                {label}
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] rounded-full bg-paper-gold"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
 
         {/* Export Panel */}
         {tab === 'export' && (
-          <div role="tabpanel" className="mt-4 space-y-3">
+          <div role="tabpanel" className="mt-4 space-y-4">
             <p className="leading-relaxed text-paper-muted">{t('backup.exportHint')}</p>
 
-            <div className="space-y-2 rounded-xl border border-paper-border bg-paper-bg/40 p-3">
-              <label className="flex cursor-pointer items-center gap-2 text-paper-ink">
+            <div className="divide-y divide-[color:var(--hairline)] border-y border-[color:var(--hairline)]">
+              <label className="flex cursor-pointer items-center gap-2.5 py-2.5 text-paper-ink">
                 <input
                   type="checkbox"
                   checked={includeTranslations}
@@ -205,7 +214,7 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
                 <span>{t('backup.includeTranslations')}</span>
               </label>
 
-              <label className="flex cursor-pointer items-center gap-2 text-paper-ink">
+              <label className="flex cursor-pointer items-center gap-2.5 py-2.5 text-paper-ink">
                 <input
                   type="checkbox"
                   checked={includeApiKey}
@@ -220,7 +229,7 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
             {includeApiKey && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-paper-goldborder bg-paper-goldbg p-2.5 text-[11px] leading-relaxed text-paper-goldtext"
+                className="flex items-start gap-2 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] p-2.5 text-[11px] leading-relaxed text-paper-goldtext"
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-paper-gold" />
                 <span>{t('backup.keyRisk')}</span>
@@ -231,7 +240,7 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-paper-border px-3 py-1.5 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+                className="rounded-lg border border-[color:var(--hairline-strong)] px-3 py-1.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
               >
                 {t('common.close')}
               </button>
@@ -239,7 +248,7 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
                 type="button"
                 disabled={working}
                 onClick={() => void handleExport()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-paper-ink px-3.5 py-1.5 font-medium text-paper-card transition hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-1.5 font-medium text-[#fffaf2] transition-colors hover:bg-amber-800 disabled:opacity-50"
               >
                 {working ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -254,7 +263,7 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
 
         {/* Import Panel */}
         {tab === 'import' && (
-          <div role="tabpanel" className="mt-4 space-y-3">
+          <div role="tabpanel" className="mt-4 space-y-4">
             <p className="leading-relaxed text-paper-muted">{t('backup.importHint')}</p>
 
             <div
@@ -265,10 +274,10 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
               onDragLeave={() => setDragging(false)}
               onDrop={handleDrop}
               className={clsx(
-                'flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed p-5 text-center transition',
+                'flex flex-col items-center justify-center gap-3 rounded-xl border p-6 text-center transition-colors',
                 dragging
-                  ? 'border-paper-gold bg-paper-goldbg/60'
-                  : 'border-paper-border bg-paper-bg/40',
+                  ? 'border-[color:var(--amber-line)] bg-[var(--amber-soft)]'
+                  : 'border-[color:var(--hairline-strong)] bg-[var(--hover-wash)]',
               )}
             >
               <FileJson className="h-6 w-6 text-paper-gold" />
@@ -276,7 +285,7 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
                 type="button"
                 disabled={working}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-paper-ink px-3.5 py-1.5 font-medium text-paper-card transition hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3.5 py-1.5 font-medium text-[#fffaf2] transition-colors hover:bg-amber-800 disabled:opacity-50"
               >
                 {working ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -298,7 +307,7 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-paper-border px-3 py-1.5 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+                className="rounded-lg border border-[color:var(--hairline-strong)] px-3 py-1.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
               >
                 {t('common.close')}
               </button>
@@ -313,8 +322,8 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
             className={clsx(
               'mt-3.5 flex items-start gap-2 rounded-lg border p-2.5 text-[11px] leading-relaxed',
               status.ok
-                ? 'border-paper-goldborder bg-paper-goldbg text-paper-ink'
-                : 'border-red-500/40 bg-red-500/10 text-paper-ink',
+                ? 'border-[color:var(--amber-line)] bg-[var(--amber-soft)] text-paper-ink'
+                : 'border-red-500/35 bg-red-500/10 text-paper-ink',
             )}
           >
             {status.ok ? (

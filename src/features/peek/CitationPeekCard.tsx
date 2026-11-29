@@ -323,12 +323,12 @@ export function CitationPeekCard({
         }
       }}
       style={{ left: pos.left, top: pos.top, width: 368 }}
-      className="animate-fade-in-up fixed z-50 max-h-[calc(100vh-24px)] max-w-[calc(100vw-24px)] overflow-y-auto rounded-xl border border-paper-border bg-paper-card shadow-float"
+      className="animate-fade-in-up fixed z-50 max-h-[calc(100vh-24px)] max-w-[calc(100vw-24px)] overflow-y-auto rounded-xl border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] shadow-[var(--card-shadow-hover)] backdrop-blur-[18px]"
     >
       {definition && (
-        <div className="p-3">
+        <div className="p-3.5">
           <div className="mb-2 flex items-center gap-2">
-            <span className="rounded border border-paper-goldborder bg-paper-goldbg px-1.5 py-0.5 font-mono text-xs font-semibold text-paper-goldtext">
+            <span className="rounded-md bg-[var(--amber-soft)] px-1.5 py-0.5 font-mono text-xs font-semibold text-paper-goldtext">
               {definition.term}
             </span>
             <span className="ml-auto font-mono text-[11px] text-paper-muted">
@@ -338,20 +338,20 @@ export function CitationPeekCard({
               type="button"
               onClick={closeNow}
               aria-label={t('common.close')}
-              className="p-0.5 text-paper-muted hover:text-paper-ink"
+              className="rounded-md p-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
           <p className="text-xs font-semibold text-paper-ink">{definition.expansion}</p>
-          <p className="mt-1.5 text-xs leading-relaxed text-paper-muted">
+          <p className="mt-1.5 text-xs leading-relaxed text-[var(--paper-ink-2)]">
             {definition.contextSentence}
           </p>
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-3 flex items-center gap-2 border-t border-[color:var(--hairline)] pt-2.5">
             <button
               type="button"
               onClick={() => onPinGlossary(definition)}
-              className="inline-flex items-center gap-1 rounded-lg bg-paper-gold px-2.5 py-1.5 text-xs font-medium text-paper-card"
+              className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2.5 py-1.5 text-xs font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
             >
               {pinnedIds.includes(glossaryPinId(definition.term)) ? (
                 <Check className="h-3.5 w-3.5" />
@@ -371,7 +371,7 @@ export function CitationPeekCard({
                   mention.pageNumber,
                 );
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-paper-border px-2.5 py-1.5 text-xs text-paper-ink hover:bg-paper-bg"
+              className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-xs text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
             >
               <CornerDownRight className="h-3.5 w-3.5" />
               {t('glossary.jump')}
@@ -382,8 +382,8 @@ export function CitationPeekCard({
 
       {citation && (
         <>
-          <div className="flex items-center gap-2 border-b border-paper-border bg-paper-bg/60 px-3 py-2">
-            <span className="rounded bg-paper-goldbg px-1.5 py-0.5 text-[11px] font-semibold uppercase text-paper-goldtext">
+          <div className="flex items-center gap-2 border-b border-[color:var(--hairline)] px-3.5 py-2.5">
+            <span className="rounded-md bg-[var(--amber-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-paper-goldtext">
               {t(`kind.${citation.kind}`)}
             </span>
             {displayPage > 0 && (
@@ -396,27 +396,27 @@ export function CitationPeekCard({
               type="button"
               onClick={closeNow}
               aria-label={t('common.close')}
-              className="ml-auto rounded p-0.5 text-paper-muted hover:text-paper-ink"
+              className="ml-auto rounded-md p-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div className="p-3">
+          <div className="p-3.5">
             {citation.kind === 'reference' ? (
               <>
                 {references.length > 1 && (
-                  <div className="mb-2 flex flex-wrap gap-1">
+                  <div className="mb-2.5 flex flex-wrap gap-1">
                     {references.map((r, i) => (
                       <button
                         key={r.key}
                         type="button"
                         onClick={() => setRefIdx(i)}
                         className={clsx(
-                          'rounded px-2 py-0.5 font-mono text-[11px]',
+                          'rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors',
                           i === refIdx
-                            ? 'bg-paper-ink text-paper-card'
-                            : 'bg-paper-bg text-paper-muted',
+                            ? 'bg-[var(--amber-soft)] font-medium text-paper-goldtext'
+                            : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                         )}
                       >
                         [{r.index}]
@@ -440,17 +440,17 @@ export function CitationPeekCard({
                     {scholarMeta && (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
                         {scholarMeta.venue && (
-                          <span className="rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 font-medium text-paper-ink">
+                          <span className="rounded-md bg-[var(--hover-wash)] px-1.5 py-0.5 font-medium text-paper-ink">
                             {scholarMeta.venue}
                           </span>
                         )}
                         {scholarMeta.year && (
-                          <span className="rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 font-mono text-paper-muted">
+                          <span className="rounded-md bg-[var(--hover-wash)] px-1.5 py-0.5 font-mono text-paper-muted">
                             {scholarMeta.year}
                           </span>
                         )}
                         {scholarMeta.citedByCount !== undefined && (
-                          <span className="rounded border border-paper-goldborder bg-paper-goldbg px-1.5 py-0.5 font-medium text-paper-goldtext">
+                          <span className="rounded-md bg-[var(--amber-soft)] px-1.5 py-0.5 font-medium text-paper-goldtext">
                             {t('scholar.cited', { count: scholarMeta.citedByCount })}
                           </span>
                         )}
@@ -459,7 +459,7 @@ export function CitationPeekCard({
                             href={scholarMeta.openAccessPdfUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded border border-paper-goldborder bg-paper-goldbg px-1.5 py-0.5 font-medium text-paper-goldtext hover:underline"
+                            className="inline-flex items-center gap-1 rounded-md bg-[var(--amber-soft)] px-1.5 py-0.5 font-medium text-paper-goldtext hover:underline"
                           >
                             <ExternalLink className="h-3 w-3" />
                             {t('scholar.pdf')}
@@ -469,12 +469,12 @@ export function CitationPeekCard({
                     )}
 
                     {scholarMeta?.abstractText && (
-                      <div className="mt-2 rounded-lg border border-paper-border bg-paper-bg/70 p-2">
+                      <div className="mt-2 rounded-lg bg-[var(--hover-wash)] p-2">
                         <button
                           type="button"
                           onClick={() => setAbstractOpen((v) => !v)}
                           aria-expanded={abstractOpen}
-                          className="flex w-full items-center gap-1 text-left text-[11px] font-medium text-paper-ink hover:text-paper-gold"
+                          className="flex w-full items-center gap-1 text-left text-[11px] font-medium text-paper-ink transition-colors hover:text-paper-goldtext"
                         >
                           <span>{t('scholar.abstract')}</span>
                           <ChevronDown
@@ -485,7 +485,7 @@ export function CitationPeekCard({
                           />
                         </button>
                         {abstractOpen && (
-                          <p className="mt-1.5 max-h-36 overflow-y-auto text-[11px] leading-relaxed text-paper-muted">
+                          <p className="mt-1.5 max-h-36 overflow-y-auto text-[11px] leading-relaxed text-[var(--paper-ink-2)]">
                             {scholarMeta.abstractText}
                           </p>
                         )}
@@ -506,7 +506,7 @@ export function CitationPeekCard({
                     )}
 
                     {!scholarLookupEnabled && !scholarMeta && (
-                      <div className="mt-2 flex items-center gap-2 rounded-lg border border-dashed border-paper-border bg-paper-bg/60 px-2 py-1.5">
+                      <div className="mt-2 flex items-center gap-2 rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-2.5 py-1.5">
                         <Globe className="h-3.5 w-3.5 shrink-0 text-paper-muted" />
                         <span className="min-w-0 flex-1 text-[11px] text-paper-muted">
                           {t('scholar.toggle')}
@@ -514,22 +514,22 @@ export function CitationPeekCard({
                         <button
                           type="button"
                           onClick={() => setScholarLookupEnabled(true)}
-                          className="shrink-0 rounded-md border border-paper-goldborder bg-paper-goldbg px-2 py-0.5 text-[11px] font-medium text-paper-goldtext hover:bg-paper-goldsoft"
+                          className="shrink-0 rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
                         >
                           {t('scholar.enrich')}
                         </button>
                       </div>
                     )}
 
-                    <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-paper-muted">
+                    <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--paper-ink-2)]">
                       {activeRefItem.rawText}
                     </p>
 
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[color:var(--hairline)] pt-2.5">
                       <button
                         type="button"
                         onClick={() => onPinReference(activeRefItem)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-paper-gold px-2.5 py-1.5 text-xs font-medium text-paper-card"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2.5 py-1.5 text-xs font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
                       >
                         {pinnedIds.includes(activeRefItem.key) ? (
                           <Check className="h-3.5 w-3.5" />
@@ -542,7 +542,7 @@ export function CitationPeekCard({
                       <button
                         type="button"
                         onClick={() => void handleCopyBibtex(activeRefItem)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-paper-border px-2 py-1.5 text-xs text-paper-ink hover:bg-paper-bg"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] px-2 py-1.5 text-xs text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                       >
                         {copiedBibtex ? (
                           <Check className="h-3.5 w-3.5 text-paper-gold" />
@@ -563,7 +563,7 @@ export function CitationPeekCard({
                             citation.pageNumber,
                           );
                         }}
-                        className="ml-auto rounded-lg border border-paper-border px-2.5 py-1.5 text-xs text-paper-ink hover:bg-paper-bg"
+                        className="ml-auto rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-xs text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                       >
                         {t('peek.jumpToRef')}
                       </button>
@@ -576,7 +576,7 @@ export function CitationPeekCard({
             ) : (
               <>
                 {asset?.imageUrl ? (
-                  <div className="group/peekimg relative overflow-hidden rounded-lg border border-paper-border bg-paper-bg p-1">
+                  <div className="group/peekimg relative overflow-hidden rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-1">
                     <img
                       src={asset.imageUrl}
                       alt={asset.label}
@@ -590,7 +590,7 @@ export function CitationPeekCard({
                     />
                   </div>
                 ) : (
-                  <p className="rounded-lg bg-paper-bg p-2.5 text-xs text-paper-muted">
+                  <p className="rounded-lg bg-[var(--hover-wash)] p-2.5 text-xs text-paper-muted">
                     {citation.nativeDest
                       ? t('peek.pointsToPage', { page: citation.nativeDest.pageNumber })
                       : t('peek.noCropMatch')}
@@ -598,17 +598,17 @@ export function CitationPeekCard({
                 )}
 
                 {asset?.caption && (
-                  <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-paper-muted">
+                  <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--paper-ink-2)]">
                     {asset.caption}
                   </p>
                 )}
 
-                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[color:var(--hairline)] pt-2.5">
                   <button
                     type="button"
                     disabled={!asset}
                     onClick={() => asset && onPinAsset(asset)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-paper-gold px-2.5 py-1.5 text-xs font-medium text-paper-card disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2.5 py-1.5 text-xs font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)] disabled:opacity-40"
                   >
                     {asset && pinnedIds.includes(asset.key) ? (
                       <Check className="h-3.5 w-3.5" />
@@ -623,7 +623,7 @@ export function CitationPeekCard({
                       type="button"
                       onClick={() => handleEnlargeAsset(asset)}
                       title={t('lightbox.openHint')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-paper-border px-2 py-1.5 text-xs text-paper-ink hover:bg-paper-bg"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] px-2 py-1.5 text-xs text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                     >
                       <Maximize2 className="h-3.5 w-3.5" />
                       {t('lightbox.open')}
@@ -635,7 +635,7 @@ export function CitationPeekCard({
                       type="button"
                       onClick={() => handleExplainAsset(asset)}
                       title={t('explain.assetAction')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-paper-border px-2 py-1.5 text-xs text-paper-ink hover:border-paper-goldborder hover:bg-paper-goldbg hover:text-paper-goldtext"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] px-2 py-1.5 text-xs text-paper-ink transition-colors hover:border-[color:var(--amber-line)] hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
                     >
                       <Sparkles className="h-3.5 w-3.5 text-paper-gold" />
                       {t('explain.action')}
@@ -653,7 +653,7 @@ export function CitationPeekCard({
                         citation.pageNumber,
                       );
                     }}
-                    className="ml-auto rounded-lg border border-paper-border px-2.5 py-1.5 text-xs text-paper-ink hover:bg-paper-bg"
+                    className="ml-auto rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-xs text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
                   >
                     {t('peek.jumpToSource')}
                   </button>

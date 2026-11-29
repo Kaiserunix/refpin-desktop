@@ -30,6 +30,7 @@ import { compareHighlightPosition } from '../../utils/highlights';
 
 export interface PaperIndexDrawerProps {
   tabId?: string;
+  floating?: boolean;
   assets: PaperAsset[];
   outline: OutlineItem[];
   glossary: GlossaryEntry[];
@@ -60,7 +61,7 @@ function OutlineNode({
 
   return (
     <li>
-      <div className="flex items-center gap-1 rounded-md hover:bg-paper-bg">
+      <div className="flex items-center gap-1 rounded-lg transition-colors hover:bg-[var(--hover-wash)]">
         {item.children.length > 0 ? (
           <button
             type="button"
@@ -71,7 +72,7 @@ function OutlineNode({
                 ? t('outline.collapse', { title: item.title })
                 : t('outline.expand', { title: item.title })
             }
-            className="p-1 text-paper-muted hover:text-paper-ink"
+            className="p-1 text-paper-muted transition-colors hover:text-paper-ink"
           >
             <ChevronRight className={clsx('h-3 w-3 transition-transform', expanded && 'rotate-90')} />
           </button>
@@ -82,16 +83,16 @@ function OutlineNode({
           type="button"
           disabled={item.pageNumber === null}
           onClick={() => item.pageNumber !== null && onJump(item.pageNumber, item.destY)}
-          className="flex min-w-0 flex-1 items-center gap-2 py-1 pr-1 text-left text-xs text-paper-ink disabled:text-paper-muted"
+          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-2 text-left text-xs text-[var(--paper-ink-2)] transition-colors hover:text-paper-ink disabled:text-paper-muted"
         >
           <span className="min-w-0 flex-1 truncate">{item.title}</span>
           {item.pageNumber !== null && (
-            <span className="font-mono text-[11px] text-paper-muted">{item.pageNumber}</span>
+            <span className="font-mono text-[11px] text-paper-muted">p.{item.pageNumber}</span>
           )}
         </button>
       </div>
       {expanded && (
-        <ul className="ml-2 border-l border-paper-border pl-2">
+        <ul className="ml-2.5 border-l border-[color:var(--hairline)] pl-2">
           {item.children.map((child) => (
             <OutlineNode key={child.id} item={child} onJump={onJump} />
           ))}
@@ -103,6 +104,7 @@ function OutlineNode({
 
 export function PaperIndexDrawer({
   tabId,
+  floating = false,
   assets,
   outline,
   glossary,
@@ -284,51 +286,69 @@ export function PaperIndexDrawer({
   return (
     <aside
       aria-label={t('assets.title')}
-      className="flex h-full w-[296px] shrink-0 flex-col border-r border-paper-border bg-paper-card"
+      data-index-drawer-floating={floating ? 'true' : 'false'}
+      className={clsx(
+        'flex h-full flex-col border-r border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] backdrop-blur-[20px]',
+        floating
+          ? 'absolute inset-y-0 left-0 z-30 w-[280px] shadow-[var(--card-shadow-hover)]'
+          : 'w-[288px] shrink-0',
+      )}
     >
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-paper-border px-3">
-        <span className="text-xs font-semibold text-paper-ink">{t('assets.title')}</span>
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[color:var(--hairline)] px-4">
+        <span className="text-xs font-semibold tracking-tight text-paper-ink">
+          {t('assets.title')}
+        </span>
         <button
           type="button"
           onClick={() => setOpen(false)}
           title={t('assets.close')}
           aria-label={t('assets.close')}
-          className="rounded p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+          className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
+      {/* Quiet borderless tab strip with 1.5px amber underline on active tab */}
       <div
         role="tablist"
         aria-label={t('assets.title')}
-        className="flex shrink-0 items-center gap-0.5 border-b border-paper-border bg-paper-bg/40 px-1.5 py-1.5"
+        className="flex shrink-0 items-center gap-1 border-b border-[color:var(--hairline)] px-2.5"
       >
-        {tabs.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.key}
-            onClick={() => handleSelectTab(item.key)}
-            className={clsx(
-              'flex min-w-0 flex-1 items-center justify-center gap-0.5 rounded-md px-1 py-1 text-[11px] font-medium transition',
-              tab === item.key
-                ? 'bg-paper-goldbg text-paper-goldtext shadow-sm'
-                : 'text-paper-muted hover:bg-paper-bg hover:text-paper-ink',
-            )}
-          >
-            <span className="truncate">{item.label}</span>
-            {item.count > 0 && (
-              <span className="font-mono text-[10px] opacity-75">{item.count}</span>
-            )}
-          </button>
-        ))}
+        {tabs.map((item) => {
+          const active = tab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => handleSelectTab(item.key)}
+              className={clsx(
+                'relative flex min-w-0 flex-1 items-center justify-center gap-1 px-1 py-2 text-[11.5px] transition-colors',
+                active
+                  ? 'font-medium text-paper-ink'
+                  : 'text-paper-muted hover:text-paper-ink',
+              )}
+            >
+              <span className="truncate">{item.label}</span>
+              {item.count > 0 && (
+                <span className="font-mono text-[10px] text-paper-muted">{item.count}</span>
+              )}
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-1.5 bottom-0 h-[1.5px] rounded-full bg-paper-gold"
+                />
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {tab !== 'outline' && (
-        <div className="shrink-0 space-y-1.5 border-b border-paper-border/60 p-2.5 pb-2">
-          <label className="flex items-center gap-1.5 rounded-lg border border-paper-border bg-paper-bg px-2 py-1.5 focus-within:border-paper-gold">
+        <div className="shrink-0 space-y-2 border-b border-[color:var(--hairline)] px-3 py-2.5">
+          <label className="flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-2.5 py-1.5 transition-colors focus-within:border-[color:var(--amber-line)] focus-within:bg-paper-card/70">
             <Search className="h-3.5 w-3.5 shrink-0 text-paper-muted" />
             <input
               type="search"
@@ -352,31 +372,34 @@ export function PaperIndexDrawer({
 
           {tab === 'assets' && assetKindChips.length > 2 && (
             <div className="flex flex-wrap gap-1">
-              {assetKindChips.map((chip) => (
-                <button
-                  key={chip.key}
-                  type="button"
-                  aria-pressed={activeAssetFilter === chip.key}
-                  onClick={() => setAssetFilter(chip.key)}
-                  className={clsx(
-                    'rounded-md px-1.5 py-0.5 text-[10px] font-medium transition',
-                    activeAssetFilter === chip.key
-                      ? 'bg-paper-ink text-paper-card'
-                      : 'bg-paper-bg text-paper-muted hover:text-paper-ink',
-                  )}
-                >
-                  {chip.label}
-                </button>
-              ))}
+              {assetKindChips.map((chip) => {
+                const active = activeAssetFilter === chip.key;
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setAssetFilter(chip.key)}
+                    className={clsx(
+                      'rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors',
+                      active
+                        ? 'bg-[var(--amber-soft)] text-paper-goldtext'
+                        : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
+                    )}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
         {tab === 'outline' &&
           (outline.length > 0 ? (
-            <ul>
+            <ul className="space-y-0.5">
               {outline.map((item) => (
                 <OutlineNode
                   key={item.id}
@@ -393,13 +416,13 @@ export function PaperIndexDrawer({
               ))}
             </ul>
           ) : (
-            <p className="py-8 text-center text-xs text-paper-muted">{t('outline.empty')}</p>
+            <p className="py-10 text-center text-xs text-paper-muted">{t('outline.empty')}</p>
           ))}
 
         {tab === 'assets' && (
-          <div className="space-y-1.5">
+          <div className="divide-y divide-[color:var(--hairline)]">
             {filteredAssets.length === 0 ? (
-              <p className="py-8 text-center text-xs text-paper-muted">
+              <p className="py-10 text-center text-xs text-paper-muted">
                 {kw ? t('panel.noMatches', { query: query.trim() }) : t('panel.noAssets')}
               </p>
             ) : (
@@ -408,7 +431,7 @@ export function PaperIndexDrawer({
                 return (
                   <div
                     key={asset.key}
-                    className="group flex items-center gap-2 rounded-lg border border-paper-border bg-paper-card p-1.5 transition hover:border-paper-goldborder"
+                    className="group flex items-center gap-2.5 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--hover-wash)]"
                   >
                     {asset.imageUrl && (
                       <button
@@ -417,8 +440,8 @@ export function PaperIndexDrawer({
                         title={t('lightbox.open')}
                         aria-label={t('asset.enlarge', { name: asset.label })}
                         className={clsx(
-                          'relative h-11 w-14 shrink-0 overflow-hidden rounded border border-paper-border',
-                          keepFigureColor ? 'bg-white' : 'bg-paper-bg',
+                          'relative h-11 w-14 shrink-0 overflow-hidden rounded-md border border-[color:var(--hairline)]',
+                          keepFigureColor ? 'bg-white' : 'bg-[var(--hover-wash)]',
                         )}
                       >
                         <img
@@ -440,7 +463,7 @@ export function PaperIndexDrawer({
 
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-medium text-paper-ink">{asset.label}</p>
-                      <p className="font-mono text-[11px] text-paper-muted">
+                      <p className="mt-0.5 font-mono text-[10.5px] text-paper-muted">
                         {t(`kind.${asset.kind}`)} · {t('reader.page', { page: asset.pageNumber })}
                       </p>
                     </div>
@@ -452,7 +475,7 @@ export function PaperIndexDrawer({
                           onClick={() => handleOpenFullscreen(asset)}
                           title={t('lightbox.open')}
                           aria-label={t('asset.enlarge', { name: asset.label })}
-                          className="rounded p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+                          className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
                         >
                           <Maximize2 className="h-3.5 w-3.5" />
                         </button>
@@ -463,10 +486,10 @@ export function PaperIndexDrawer({
                         title={pinned ? t('pin.pinned') : t('assets.pin')}
                         aria-label={t('asset.pinName', { name: asset.label })}
                         className={clsx(
-                          'rounded p-1 transition',
+                          'rounded-md p-1 transition-colors',
                           pinned
-                            ? 'bg-paper-goldbg text-paper-goldtext'
-                            : 'text-paper-muted hover:bg-paper-goldbg hover:text-paper-gold',
+                            ? 'bg-[var(--amber-soft)] text-paper-goldtext'
+                            : 'text-paper-muted hover:bg-[var(--amber-soft)] hover:text-paper-goldtext',
                         )}
                       >
                         <Pin className="h-3.5 w-3.5" />
@@ -479,7 +502,7 @@ export function PaperIndexDrawer({
                           name: asset.label,
                           page: asset.pageNumber,
                         })}
-                        className="rounded p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+                        className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
                       >
                         <LocateFixed className="h-3.5 w-3.5" />
                       </button>
@@ -492,27 +515,27 @@ export function PaperIndexDrawer({
         )}
 
         {tab === 'glossary' && (
-          <div className="space-y-1.5">
+          <div className="divide-y divide-[color:var(--hairline)]">
             {filteredGlossary.length === 0 ? (
-              <p className="py-8 text-center text-xs text-paper-muted">
+              <p className="py-10 text-center text-xs text-paper-muted">
                 {t('panel.glossaryEmpty')}
               </p>
             ) : (
               filteredGlossary.map((entry) => (
                 <div
                   key={entry.term}
-                  className="rounded-lg border border-paper-border bg-paper-card p-2 transition hover:border-paper-goldborder"
+                  className="rounded-lg px-2 py-2.5 transition-colors hover:bg-[var(--hover-wash)]"
                 >
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => onLocate(entry.definedPage, entry.definedRect)}
                       title={t('glossary.jump')}
-                      className="rounded border border-paper-goldborder bg-paper-goldbg px-1.5 py-0.5 font-mono text-[11px] font-semibold text-paper-goldtext"
+                      className="rounded-md bg-[var(--amber-soft)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
                     >
                       {entry.term}
                     </button>
-                    <span className="ml-auto font-mono text-[11px] text-paper-muted">
+                    <span className="ml-auto font-mono text-[10.5px] text-paper-muted">
                       {t('reader.page', { page: entry.definedPage })}
                     </span>
                     <button
@@ -520,12 +543,14 @@ export function PaperIndexDrawer({
                       onClick={() => onPinGlossary(entry)}
                       title={t('glossary.pin')}
                       aria-label={t('glossary.pin')}
-                      className="rounded p-1 text-paper-muted hover:bg-paper-goldbg hover:text-paper-gold"
+                      className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
                     >
                       <Pin className="h-3 w-3" />
                     </button>
                   </div>
-                  <p className="mt-1 text-xs font-medium text-paper-ink">{entry.expansion}</p>
+                  <p className="mt-1 text-xs leading-snug text-[var(--paper-ink-2)]">
+                    {entry.expansion}
+                  </p>
                 </div>
               ))
             )}
@@ -533,23 +558,25 @@ export function PaperIndexDrawer({
         )}
 
         {tab === 'references' && (
-          <div className="space-y-1.5">
+          <div className="divide-y divide-[color:var(--hairline)]">
             {filteredRefs.length === 0 ? (
-              <p className="py-8 text-center text-xs text-paper-muted">
+              <p className="py-10 text-center text-xs text-paper-muted">
                 {kw ? t('panel.noMatches', { query: query.trim() }) : t('assets.noMatches')}
               </p>
             ) : (
               filteredRefs.map((ref) => (
                 <div
                   key={ref.key}
-                  className="flex items-start gap-2 rounded-lg border border-paper-border bg-paper-card p-2 transition hover:border-paper-goldborder"
+                  className="flex items-start gap-2 rounded-lg px-2 py-2.5 transition-colors hover:bg-[var(--hover-wash)]"
                 >
-                  <span className="font-mono text-[11px] text-paper-muted">[{ref.index}]</span>
+                  <span className="shrink-0 font-mono text-[11px] text-paper-muted">
+                    [{ref.index}]
+                  </span>
                   <button
                     type="button"
                     onClick={() => onLocate(ref.pageNumber)}
                     title={t('peek.jumpToRef')}
-                    className="min-w-0 flex-1 text-left text-[11px] leading-relaxed text-paper-ink hover:text-paper-gold"
+                    className="min-w-0 flex-1 text-left text-[11.5px] leading-relaxed text-[var(--paper-ink-2)] transition-colors hover:text-paper-ink"
                   >
                     <p className="line-clamp-3">{ref.title || ref.rawText}</p>
                   </button>
@@ -558,7 +585,7 @@ export function PaperIndexDrawer({
                     onClick={() => onPinReference(ref)}
                     title={t('reference.pin')}
                     aria-label={t('reference.pin')}
-                    className="rounded p-1 text-paper-muted hover:bg-paper-goldbg hover:text-paper-gold"
+                    className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
                   >
                     <Pin className="h-3 w-3" />
                   </button>
@@ -569,10 +596,10 @@ export function PaperIndexDrawer({
         )}
 
         {tab === 'highlights' && (
-          <div className="space-y-2">
+          <div className="divide-y divide-[color:var(--hairline)]">
             {filteredHighlights.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-4 py-8 text-center">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-dashed border-paper-border bg-paper-bg text-paper-muted">
+              <div className="flex flex-col items-center justify-center px-4 py-10 text-center">
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--hover-wash)] text-paper-muted">
                   <Highlighter className="h-4 w-4" />
                 </span>
                 <p className="mt-2.5 text-xs leading-relaxed text-paper-muted">
@@ -583,7 +610,7 @@ export function PaperIndexDrawer({
               filteredHighlights.map((item) => (
                 <article
                   key={item.id}
-                  className="rounded-lg border border-paper-border bg-paper-card p-2 transition hover:border-paper-goldborder"
+                  className="rounded-lg px-2 py-2.5 transition-colors hover:bg-[var(--hover-wash)]"
                 >
                   <div className="mb-1.5 flex items-center gap-1.5">
                     <span
@@ -596,7 +623,7 @@ export function PaperIndexDrawer({
                       type="button"
                       onClick={() => onLocate(item.pageNumber, item.rects[0])}
                       title={t('highlight.jump')}
-                      className="font-mono text-[11px] font-medium text-paper-muted hover:text-paper-gold"
+                      className="font-mono text-[10.5px] font-medium text-paper-muted transition-colors hover:text-paper-goldtext"
                     >
                       {t('reader.page', { page: item.pageNumber })}
                     </button>
@@ -607,7 +634,7 @@ export function PaperIndexDrawer({
                         onClick={() => onLocate(item.pageNumber, item.rects[0])}
                         title={t('highlight.jump')}
                         aria-label={t('highlight.jump')}
-                        className="rounded p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+                        className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
                       >
                         <LocateFixed className="h-3 w-3" />
                       </button>
@@ -616,7 +643,7 @@ export function PaperIndexDrawer({
                         onClick={() => void handleCopyHighlight(item.text)}
                         title={t('copy.clean')}
                         aria-label={t('copy.clean')}
-                        className="rounded p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+                        className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
                       >
                         <Copy className="h-3 w-3" />
                       </button>
@@ -625,7 +652,7 @@ export function PaperIndexDrawer({
                         onClick={() => handleDeleteHighlight(item)}
                         title={t('highlight.delete')}
                         aria-label={t('highlight.delete')}
-                        className="rounded p-1 text-paper-muted hover:bg-rose-500/15 hover:text-rose-500"
+                        className="rounded-md p-1 text-paper-muted transition-colors hover:bg-rose-500/15 hover:text-rose-500"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -639,7 +666,7 @@ export function PaperIndexDrawer({
                   >
                     <p
                       data-ink={item.color}
-                      className="line-clamp-3 border-l-2 pl-2 text-xs leading-relaxed text-paper-ink hover:text-paper-gold"
+                      className="line-clamp-3 border-l-2 pl-2.5 text-xs leading-relaxed text-[var(--paper-ink-2)] transition-colors hover:text-paper-ink"
                       style={{ borderColor: 'rgb(var(--highlight-ink) / 80%)' }}
                     >
                       {item.text}
@@ -647,9 +674,9 @@ export function PaperIndexDrawer({
                   </button>
 
                   {item.note && (
-                    <div className="mt-1.5 rounded-md bg-paper-bg px-2 py-1.5 text-[11px] leading-relaxed text-paper-muted">
-                      <span className="mr-1.5 inline-block rounded bg-paper-card px-1 py-0.5 text-[10px] font-medium text-paper-ink">
-                        {t('highlight.note')}
+                    <div className="mt-1.5 rounded-md bg-[var(--hover-wash)] px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted">
+                      <span className="mr-1.5 font-medium text-[var(--paper-ink-2)]">
+                        {t('highlight.note')}:
                       </span>
                       <span className="whitespace-pre-wrap">{item.note}</span>
                     </div>

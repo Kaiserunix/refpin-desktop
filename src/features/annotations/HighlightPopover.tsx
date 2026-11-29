@@ -152,15 +152,17 @@ export function HighlightPopover({
       role="dialog"
       aria-label={t('highlight.edit')}
       style={{ left: pos.left, top: pos.top, width: 320 }}
-      className="animate-fade-in-up fixed z-50 max-w-[calc(100vw-24px)] rounded-xl border border-paper-border bg-paper-card text-xs text-paper-ink shadow-float"
+      className="animate-fade-in-up fixed z-50 max-w-[calc(100vw-24px)] rounded-xl border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] text-xs text-paper-ink shadow-[var(--card-shadow-hover)] backdrop-blur-[18px]"
     >
-      <div className="flex items-center gap-2 border-b border-paper-border bg-paper-bg/60 px-3 py-2">
+      <div className="flex items-center gap-2 border-b border-[color:var(--hairline)] px-3.5 py-2.5">
         <span
           data-ink={color}
           aria-hidden="true"
           className="highlight-swatch h-2.5 w-2.5 shrink-0 rounded-full"
         />
-        <span className="truncate font-semibold text-paper-ink">{t('highlight.edit')}</span>
+        <span className="truncate font-semibold tracking-tight text-paper-ink">
+          {t('highlight.edit')}
+        </span>
         <span className="ml-auto font-mono text-[11px] text-paper-muted">
           {t('reader.page', { page: highlight.pageNumber })}
         </span>
@@ -168,15 +170,22 @@ export function HighlightPopover({
           type="button"
           onClick={onClose}
           aria-label={t('common.close')}
-          className="rounded p-0.5 text-paper-muted hover:bg-paper-card hover:text-paper-ink"
+          className="rounded-md p-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-3 p-3">
-        <div className="relative rounded-lg border border-paper-border bg-paper-bg/70 p-2 pr-8">
-          <p className="line-clamp-3 select-text text-[11px] leading-relaxed text-paper-ink">
+      <form onSubmit={handleSave} className="space-y-3 p-3.5">
+        <div
+          data-ink={color}
+          className="relative rounded-lg bg-[var(--hover-wash)] py-2 pl-3 pr-8"
+        >
+          <p
+            data-ink={color}
+            className="line-clamp-3 select-text border-l-2 pl-2.5 text-[11.5px] leading-relaxed text-[var(--paper-ink-2)]"
+            style={{ borderColor: 'rgb(var(--highlight-ink) / 80%)' }}
+          >
             {highlight.text}
           </p>
           <button
@@ -184,7 +193,7 @@ export function HighlightPopover({
             onClick={() => void handleCopyQuote()}
             title={t('copy.clean')}
             aria-label={t('copy.clean')}
-            className="absolute right-1.5 top-1.5 rounded p-1 text-paper-muted hover:bg-paper-card hover:text-paper-ink"
+            className="absolute right-1.5 top-1.5 rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-paper-gold" />
@@ -233,17 +242,17 @@ export function HighlightPopover({
               }
             }}
             placeholder={t('selection.notePlaceholder')}
-            className="mt-1 w-full resize-y rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-xs leading-relaxed text-paper-ink outline-none placeholder:text-paper-muted focus:border-paper-gold"
+            className="mt-1 w-full resize-y rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/75 px-2.5 py-1.5 text-xs leading-relaxed text-paper-ink outline-none placeholder:text-paper-muted transition-colors focus:border-[color:var(--amber-line)]"
           />
         </label>
 
-        <div className="flex items-center justify-between gap-2 border-t border-paper-border pt-2.5">
+        <div className="flex items-center justify-between gap-2 border-t border-[color:var(--hairline)] pt-2.5">
           <button
             type="button"
             onClick={handleDelete}
             title={t('highlight.delete')}
             aria-label={t('highlight.delete')}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium text-paper-muted transition hover:bg-rose-500/15 hover:text-rose-500"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium text-paper-muted transition-colors hover:bg-rose-500/15 hover:text-rose-500"
           >
             <Trash2 className="h-3.5 w-3.5" />
             <span>{t('common.remove')}</span>
@@ -253,13 +262,13 @@ export function HighlightPopover({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-paper-border px-2.5 py-1.5 text-[11px] text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+              className="rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-[11px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
               {t('common.cancel')}
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-paper-ink px-3 py-1.5 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+              className="rounded-lg bg-amber-700 px-3 py-1.5 text-[11px] font-medium text-[#fffaf2] transition-colors hover:bg-amber-800"
             >
               {t('highlight.save')}
             </button>

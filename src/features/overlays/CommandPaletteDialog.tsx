@@ -785,6 +785,7 @@ export function CommandPaletteDialog({
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       onClose();
       return;
     }
@@ -824,13 +825,13 @@ export function CommandPaletteDialog({
       titleId={titleId}
       className="mt-[10vh] w-[min(38rem,94vw)] overflow-hidden"
     >
-      <div className="flex max-h-[72vh] flex-col bg-paper-card text-paper-ink">
+      <div className="flex max-h-[72vh] flex-col text-paper-ink">
         <span id={titleId} className="sr-only">
           {t('palette.title')}
         </span>
 
-        {/* Search header */}
-        <div className="flex items-center gap-2.5 border-b border-paper-border px-3.5 py-2.5">
+        {/* Spotlight-style quiet optical search header */}
+        <div className="flex items-center gap-2.5 border-b border-[color:var(--hairline)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-paper-gold" />
           <input
             ref={inputRef}
@@ -857,7 +858,7 @@ export function CommandPaletteDialog({
                 inputRef.current?.focus();
               }}
               aria-label={t('common.clear')}
-              className="rounded p-1 text-paper-muted hover:bg-paper-bg hover:text-paper-ink"
+              className="rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -866,7 +867,7 @@ export function CommandPaletteDialog({
             type="button"
             onClick={onClose}
             aria-label={t('common.close')}
-            className="rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 font-mono text-[10px] text-paper-muted hover:text-paper-ink"
+            className="rounded-md border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-1.5 py-0.5 font-mono text-[10px] text-paper-muted transition-colors hover:text-paper-ink"
           >
             Esc
           </button>
@@ -874,7 +875,7 @@ export function CommandPaletteDialog({
 
         {/* Power-user syntax quick chips */}
         {!query && (
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-paper-border/70 bg-paper-bg/50 px-3.5 py-1.5 text-[11px] text-paper-muted">
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-[color:var(--hairline)] px-4 py-2 text-[11px] text-paper-muted">
             <Command className="h-3 w-3 shrink-0 text-paper-gold" />
             {(['f2', 't1', 'eq3', 'alg1', '[14]', ':8'] as const).map((token) => (
               <button
@@ -885,7 +886,7 @@ export function CommandPaletteDialog({
                   setQuery(token);
                   inputRef.current?.focus();
                 }}
-                className="rounded border border-paper-border bg-paper-card px-1.5 py-0.5 font-mono text-[10px] text-paper-ink transition hover:border-paper-goldborder hover:bg-paper-goldbg hover:text-paper-goldtext"
+                className="rounded-md bg-[var(--hover-wash)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--paper-ink-2)] transition-colors hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
               >
                 {token}
               </button>
@@ -906,10 +907,10 @@ export function CommandPaletteDialog({
               <p className="text-xs text-paper-muted">{t('palette.empty')}</p>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               {grouped.groups.map((group) => (
                 <section key={group.id} aria-label={group.label}>
-                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-paper-muted">
+                  <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-paper-muted">
                     {group.label}
                   </div>
                   <div className="space-y-0.5">
@@ -929,10 +930,10 @@ export function CommandPaletteDialog({
                           onMouseEnter={() => setActiveIndex(idx)}
                           onClick={() => item.run()}
                           className={clsx(
-                            'flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs transition',
+                            'flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-colors',
                             active
-                              ? 'bg-paper-goldbg text-paper-ink ring-1 ring-inset ring-paper-goldborder'
-                              : 'text-paper-ink hover:bg-paper-bg',
+                              ? 'bg-[var(--amber-soft)] text-paper-ink'
+                              : 'text-[var(--paper-ink-2)] hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                           )}
                         >
                           <span className="flex h-5 w-5 shrink-0 items-center justify-center">
@@ -948,9 +949,11 @@ export function CommandPaletteDialog({
 
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="truncate font-medium">{item.title}</span>
+                              <span className="truncate font-medium text-paper-ink">
+                                {item.title}
+                              </span>
                               {item.badge && (
-                                <span className="shrink-0 rounded bg-paper-bg px-1.5 py-0.5 text-[10px] text-paper-muted">
+                                <span className="shrink-0 rounded bg-[var(--hover-wash)] px-1.5 py-0.5 text-[10px] text-paper-muted">
                                   {item.badge}
                                 </span>
                               )}
@@ -969,7 +972,7 @@ export function CommandPaletteDialog({
                           )}
 
                           {item.shortcut && (
-                            <kbd className="shrink-0 rounded border border-paper-border bg-paper-bg px-1.5 py-0.5 font-mono text-[10px] text-paper-muted">
+                            <kbd className="shrink-0 rounded-md border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-1.5 py-0.5 font-mono text-[10px] text-paper-muted">
                               {item.shortcut}
                             </kbd>
                           )}
@@ -984,7 +987,7 @@ export function CommandPaletteDialog({
                               }}
                               title={t('common.pin')}
                               aria-label={t('common.pin')}
-                              className="shrink-0 rounded p-1 text-paper-muted transition hover:bg-paper-card hover:text-paper-gold"
+                              className="shrink-0 rounded-md p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
                             >
                               <Pin className="h-3.5 w-3.5" />
                             </button>
@@ -1004,7 +1007,7 @@ export function CommandPaletteDialog({
         </div>
 
         {/* Footer keyboard legend */}
-        <div className="flex items-center justify-between gap-2 border-t border-paper-border bg-paper-bg/60 px-3.5 py-2 text-[11px] text-paper-muted">
+        <div className="flex items-center justify-between gap-2 border-t border-[color:var(--hairline)] px-4 py-2 text-[11px] text-paper-muted">
           <span>{t('palette.keys')}</span>
           <span className="font-mono text-[10px]">↑ / ↓</span>
         </div>

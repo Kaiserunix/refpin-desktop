@@ -35,6 +35,23 @@ export function ModalDialog({
     }
   }, [open]);
 
+  // Prevent Escape inside an open modal from leaking to underlying workspace keydown listeners
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog || !open) return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    dialog.addEventListener('keydown', onKeyDown);
+    return () => {
+      dialog.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
+
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog || !open) return;
@@ -69,11 +86,14 @@ export function ModalDialog({
       {...({ closedby: 'any' } as Record<string, string>)}
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
-      onClose={onClose}
+      onClose={() => {
+        if (open) onClose();
+      }}
       className={clsx(
-        'm-auto rounded-2xl border border-paper-border/90 bg-paper-card/95 p-0 text-paper-ink shadow-float backdrop-blur-md backdrop:bg-black/45 backdrop:backdrop-blur-[2px]',
+        'm-auto rounded-2xl border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] p-0 text-paper-ink shadow-[var(--card-shadow-hover)] backdrop-blur-xl backdrop:bg-black/35 backdrop:backdrop-blur-[3px]',
         className,
       )}
     >
