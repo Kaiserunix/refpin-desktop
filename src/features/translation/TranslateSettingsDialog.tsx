@@ -14,6 +14,7 @@ import clsx from 'clsx';
 import {
   TRANSLATE_PRESETS,
   type OllamaModelInfo,
+  type RubyTermMode,
   type TranslateProfile,
   type TranslateProviderKind,
 } from '../../domain/desktop';
@@ -219,6 +220,7 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
 
   const handleSave = (event: FormEvent) => {
     event.preventDefault();
+    const rubyTermMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
     const sanitized: TranslateProfile =
       draft.providerKind === 'deterministic_eval'
         ? {
@@ -226,12 +228,14 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
             apiBaseUrl: DEFAULT_EVAL_BASE_URL,
             model: DEFAULT_EVAL_MODEL,
             stressFactor: draft.stressFactor ?? 1.08,
+            rubyTermMode,
           }
         : {
             ...draft,
             apiBaseUrl: draft.apiBaseUrl.trim(),
             model: draft.model.trim(),
             apiKey: draft.providerKind === 'ollama' ? '' : draft.apiKey.trim(),
+            rubyTermMode,
           };
     setTranslateProfile(sanitized);
     showToast(t('settings.saved'));
@@ -301,6 +305,7 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
   };
 
   const currentStress = draft.stressFactor ?? 1.08;
+  const currentRubyMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
 
   return (
     <ModalDialog
@@ -705,6 +710,62 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
           />
           <span>{t('translate.useGlossaryPrompt')}</span>
         </label>
+
+        {/* Term Ruby Annotations (EN over ZH) */}
+        <div className="mt-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-paper-muted">
+              {t('translate.rubyModeLabel')}
+            </span>
+            {currentRubyMode !== 'off' && (
+              <span
+                aria-hidden="true"
+                className="rounded border border-paper-border/80 bg-paper-bg px-1.5 py-0.5 font-serif text-[11px] leading-[1.7] text-paper-ink"
+              >
+                <ruby className="overlay-ruby-term">
+                  词元
+                  <rp>(</rp>
+                  <rt className="overlay-ruby-rt">token</rt>
+                  <rp>)</rp>
+                </ruby>
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-paper-muted">
+            {t('translate.rubyModeHint')}
+          </p>
+          <div
+            role="group"
+            aria-label={t('translate.rubyModeLabel')}
+            className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg border border-paper-border bg-paper-bg p-0.5"
+          >
+            {(
+              [
+                ['smart', t('translate.rubyModeSmart')],
+                ['all', t('translate.rubyModeAll')],
+                ['off', t('translate.rubyModeOff')],
+              ] as const
+            ).map(([modeValue, label]) => {
+              const selected = currentRubyMode === modeValue;
+              return (
+                <button
+                  key={modeValue}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setDraft((prev) => ({ ...prev, rubyTermMode: modeValue }))}
+                  className={clsx(
+                    'rounded-md px-2 py-1 text-[11px] font-medium transition',
+                    selected
+                      ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-border'
+                      : 'text-paper-muted hover:text-paper-ink',
+                  )}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Connection Test Result */}
         {testResult && (

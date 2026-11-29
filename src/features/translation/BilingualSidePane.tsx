@@ -52,6 +52,24 @@ type GlobalSourceMode = 'bilingual' | 'only' | 'original';
 
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 760;
+const HAS_HAN_RE = /\p{Script=Han}/u;
+const HAS_LATIN_RE = /[A-Za-z]/;
+
+function blockHasRubySegments(block: TranslatedBlock): boolean {
+  if (!block.segments?.length) return false;
+  return block.segments.some((seg) => {
+    if (seg.kind !== 'ruby' && seg.kind !== 'glossary') return false;
+    const base = (seg.kind === 'ruby' ? seg.text : seg.label || seg.term).trim();
+    const ruby = seg.ruby?.trim() ?? '';
+    return Boolean(
+      base &&
+        ruby &&
+        HAS_HAN_RE.test(base) &&
+        HAS_LATIN_RE.test(ruby) &&
+        base.toLowerCase() !== ruby.toLowerCase(),
+    );
+  });
+}
 
 function isLocalEndpoint(url: string): boolean {
   return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(url.trim());
@@ -593,6 +611,7 @@ export function BilingualSidePane({
             const isHovered = hoveredBlockId === block.id;
             const isRetrying = Boolean(retryingIds[block.id]);
             const isFlipped = Boolean(cardSourceOverrides[block.id]);
+            const hasRuby = blockHasRubySegments(block);
 
             // Resolve per-card display behavior from global sourceMode + per-card toggle:
             // - 'bilingual': default shows translated + full original; toggled flips to original-only
@@ -646,10 +665,16 @@ export function BilingualSidePane({
                   className={clsx(
                     'cursor-pointer text-left text-paper-ink outline-none',
                     block.isHeading
-                      ? 'font-serif text-[13.5px] font-semibold leading-snug'
+                      ? hasRuby
+                        ? 'font-serif text-[13.5px] font-semibold leading-[1.85]'
+                        : 'font-serif text-[13.5px] font-semibold leading-snug'
                       : block.isCaption
-                        ? 'font-serif text-[12px] italic leading-relaxed text-paper-ink/90'
-                        : 'font-serif text-[13px] leading-[1.68]',
+                        ? hasRuby
+                          ? 'font-serif text-[12px] italic leading-[1.85] text-paper-ink/90'
+                          : 'font-serif text-[12px] italic leading-relaxed text-paper-ink/90'
+                        : hasRuby
+                          ? 'font-serif text-[13px] leading-[1.85]'
+                          : 'font-serif text-[13px] leading-[1.68]',
                   )}
                 >
                   {showOriginalOnly ? (
