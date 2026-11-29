@@ -46,11 +46,119 @@ export interface ExtractPageBlocksOptions {
   assetsMap?: Record<string, PaperAsset>;
 }
 
-type ParagraphLine = Pick<TextLine, 'text' | 'rect'> & Partial<Pick<TextLine, 'hasMathFontOrPua'>>;
+type ParagraphLine = Pick<TextLine, 'text' | 'rect'> &
+  Partial<Pick<TextLine, 'hasMathFontOrPua' | 'chars'>>;
 
 const SLOT_CLEARANCE = 0.003;
 const MAX_BODY_LINES = 22;
 const SOFT_BODY_LINES = 16;
+const SUPER_DIGITS = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+
+function toSuperscriptDigits(digits: string): string {
+  return digits.replace(/\d/g, (d) => SUPER_DIGITS[Number(d)] ?? d);
+}
+
+function medianOf(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+/**
+ * Use glyph-level `fontHeight` / `baselineY` metrics (when present on `line.chars`) to:
+ * 1. Convert genuinely raised footnote/unit superscript digits after words (`gradients4.` -> `gradients⁴.`,
+ *    `competitions1.` -> `competitions¹.`, `error3.` -> `error³.`) and footnote definition prefixes
+ *    (`4To illustrate` -> `⁴ To illustrate`) into Unicode superscript digits while leaving normal-baseline
+ *    identifiers (`conv3`, `val1`, `p05`, `L1`, `H1`) untouched.
+ * 2. Idempotently insert `_` for lowered single-letter math subscripts (`d` + lowered `k` -> `d_k`,
+ *    `d` + lowered `model` -> `d_model`, `q` + lowered `i` -> `q_i`, `W` + lowered `1` -> `W_1`).
+ */
+function formatLineWithGlyphMetrics(line: ParagraphLine): string {
+  const raw = line.text;
+  const chars = line.chars;
+  if (!chars || chars.length !== raw.length) return raw.trim();
+
+  const bodyLetters = chars.filter(
+    (c) => /\p{L}/u.test(c.ch) && c.fontHeight !== undefined && c.baselineY !== undefined,
+  );
+  if (bodyLetters.length === 0) return raw.trim();
+
+  const bodyFh = medianOf(bodyLetters.map((c) => c.fontHeight!));
+  const bodyBase = medianOf(bodyLetters.map((c) => c.baselineY!));
+  if (bodyFh <= 0) return raw.trim();
+
+  const isRaisedDigit = (idx: number): boolean => {
+    const c = chars[idx];
+    if (!c || !/^\d$/.test(c.ch)) return false;
+    if (c.fontHeight === undefined || c.baselineY === undefined) return false;
+    return c.fontHeight < bodyFh * 0.82 && c.baselineY < bodyBase - bodyFh * 0.12;
+  };
+
+  const isLoweredSub = (idx: number): boolean => {
+    const c = chars[idx];
+    if (!c || !/^[A-Za-z0-9]$/.test(c.ch)) return false;
+    if (c.fontHeight === undefined || c.baselineY === undefined) return false;
+    return c.fontHeight < bodyFh * 0.84 && c.baselineY > bodyBase + bodyFh * 0.08;
+  };
+
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    // 1) Footnote definition prefix at line start (e.g. "4To illustrate" -> "⁴ To illustrate")
+    if (out.trim().length === 0 && isRaisedDigit(i)) {
+      let end = i + 1;
+      while (end < raw.length && end - i < 2 && isRaisedDigit(end)) end += 1;
+      let afterWs = end;
+      while (afterWs < raw.length && raw[afterWs] === ' ') afterWs += 1;
+      if (afterWs < raw.length && /[A-Za-z\u4e00-\u9fa5]/.test(raw[afterWs])) {
+        out += `${toSuperscriptDigits(raw.slice(i, end))} `;
+        i = afterWs - 1;
+        continue;
+      }
+    }
+
+    // 2) Raised superscript digits attached after a prose/unit word (e.g. "gradients4." -> "gradients⁴.")
+    if (isRaisedDigit(i)) {
+      let end = i + 1;
+      while (end < raw.length && end - i < 3 && isRaisedDigit(end)) end += 1;
+      const after = raw.slice(end);
+      const afterOk = !/^[A-Za-z0-9_]/.test(after);
+      const precededByWord =
+        /(?:[A-Za-z\u4e00-\u9fa5]{2,}[.,;:!?'’”")\]]?|[⁰¹²³⁴⁵⁶⁷⁸⁹][,–-])$/.test(out);
+      if (afterOk && precededByWord) {
+        out += toSuperscriptDigits(raw.slice(i, end));
+        i = end - 1;
+        continue;
+      }
+    }
+
+    // 3) Idempotent lowered single-letter math subscript repair (when not already underscore-normalized)
+    if (isLoweredSub(i) && /(?:^|[^A-Za-z0-9_])[A-Za-zα-ωΑ-Ω]$/.test(out)) {
+      const prevChar = i > 0 ? chars[i - 1] : undefined;
+      const gap = prevChar
+        ? chars[i].rect.x - (prevChar.rect.x + prevChar.rect.width)
+        : 0;
+      const prevNotLowered =
+        !prevChar || (prevChar.baselineY ?? bodyBase) <= bodyBase + bodyFh * 0.08;
+      if (prevNotLowered && gap >= -bodyFh * 0.15 && gap < bodyFh * 0.25) {
+        let end = i + 1;
+        while (end < raw.length && end - i < 8 && isLoweredSub(end)) end += 1;
+        out += `_${raw.slice(i, end)}`;
+        if (
+          end < raw.length &&
+          /^[A-Za-zα-ωΑ-Ω]$/.test(raw[end]) &&
+          (chars[end].fontHeight ?? bodyFh) >= bodyFh * 0.88
+        ) {
+          out += ' ';
+        }
+        i = end - 1;
+        continue;
+      }
+    }
+
+    out += raw[i];
+  }
+
+  return out.trim();
+}
 
 function rectArea(r: NormalizedRect): number {
   return Math.max(0, r.width) * Math.max(0, r.height);
@@ -69,7 +177,7 @@ function horizontalOverlap(a: NormalizedRect, b: NormalizedRect): number {
 function mergeLinesToText(lines: ParagraphLine[]): string {
   let acc = '';
   for (const line of lines) {
-    const t = line.text.trim();
+    const t = formatLineWithGlyphMetrics(line);
     if (!t) continue;
     if (!acc) {
       acc = t;

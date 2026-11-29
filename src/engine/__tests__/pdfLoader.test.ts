@@ -130,6 +130,83 @@ describe('extractPageLines geometry and normalization hardening', () => {
     expect(lines.some((l) => l.text.includes('detectors−0.4') || l.text.includes('detectors-0.4'))).toBe(false);
     expect(lines.some((l) => l.text.includes('amount and inverted'))).toBe(true);
   });
+
+  it('snaps hanging TeX radicals to their radicands and formats lowered single-letter subscripts', async () => {
+    // Mirrors attention.pdf p.4 lines 0.4776 & 0.4914: hanging √ sits ~0.78*h above its radicand d
+    const page = mockPage([
+      { str: 'queries and keys of dimension', width: 198, transform: [12.58, 0, 0, 12.58, 176.5, 490.2] },
+      { str: 'd', width: 8.5, transform: [12.58, 0, 0, 12.58, 378.5, 490.2] },
+      { str: 'k', width: 6.9, transform: [8.81, 0, 0, 8.81, 387.0, 492.1] },
+      { str: ', and values of dimension', width: 166.7, transform: [12.58, 0, 0, 12.58, 395.0, 490.2] },
+      { str: 'd', width: 8.5, transform: [12.58, 0, 0, 12.58, 565.8, 490.2] },
+      { str: 'v', width: 6.5, transform: [8.81, 0, 0, 8.81, 574.3, 492.1] },
+      { str: '. We compute', width: 90, transform: [12.58, 0, 0, 12.58, 582.0, 490.2] },
+      { str: 'query with all keys, divide each by', width: 228, transform: [12.58, 0, 0, 12.58, 176.5, 504.0] },
+      { str: '√', width: 13.56, transform: [12.58, 0, 0, 12.58, 408.58, 494.2] },
+      { str: 'd', width: 8.48, transform: [12.58, 0, 0, 12.58, 422.14, 504.0] },
+      { str: 'k', width: 6.92, transform: [8.81, 0, 0, 8.81, 430.61, 505.86] },
+      { str: ', and apply a softmax', width: 160, transform: [12.58, 0, 0, 12.58, 438.62, 504.0] },
+    ]);
+    const lines = await extractPageLines(page, 4);
+    expect(lines.map((l) => l.text)).toEqual([
+      'queries and keys of dimension d_k, and values of dimension d_v. We compute',
+      'query with all keys, divide each by √d_k, and apply a softmax',
+    ]);
+    for (const line of lines) {
+      expect(line.chars.length).toBe(line.text.length);
+    }
+  });
+
+  it('reconstructs inline stacked fractions (1/√d_k) without misclassifying W_i^Q super+subscripts', async () => {
+    const page = mockPage([
+      // Inline stacked fraction mirroring attention.pdf p.4 y=0.7614
+      { str: 'extremely small gradients', width: 168, transform: [12.58, 0, 0, 12.58, 176.47, 773.98] },
+      { str: '4', width: 5.7, transform: [8.81, 0, 0, 8.81, 348.49, 769.42] },
+      { str: '. To counteract this effect, we scale the dot products by', width: 359, transform: [12.58, 0, 0, 12.58, 355.0, 773.98] },
+      { str: '1', width: 6.49, transform: [8.81, 0, 0, 8.81, 729.19, 769.03] },
+      { str: '√', width: 10.69, transform: [8.81, 0, 0, 8.81, 720.15, 772.45] },
+      { str: 'd', width: 6.78, transform: [8.81, 0, 0, 8.81, 730.84, 779.3] },
+      { str: 'k', width: 6.17, transform: [6.29, 0, 0, 6.29, 737.62, 780.63] },
+      { str: '.', width: 4.07, transform: [12.58, 0, 0, 12.58, 746.69, 773.98] },
+      // Simultaneous super+subscript variable W_i^Q on another line must NOT turn into W Q/i
+      { str: 'Where the projections are parameter matrices', width: 287.9, transform: [12.58, 0, 0, 12.58, 175.71, 269.33] },
+      { str: 'W', width: 15.37, transform: [12.58, 0, 0, 12.58, 467.15, 269.33] },
+      { str: 'Q', width: 10.25, transform: [8.81, 0, 0, 8.81, 484.78, 263.28] },
+      { str: 'i', width: 4.61, transform: [8.81, 0, 0, 8.81, 482.52, 272.83] },
+      { str: 'and matrix', width: 70, transform: [12.58, 0, 0, 12.58, 500.0, 269.33] },
+    ]);
+    const lines = await extractPageLines(page, 4);
+    const fracLine = lines.find((l) => l.text.includes('dot products by'));
+    expect(fracLine?.text).toBe('extremely small gradients4. To counteract this effect, we scale the dot products by 1/√d_k.');
+    expect(fracLine?.chars.length).toBe(fracLine?.text.length);
+
+    const wLine = lines.find((l) => l.text.includes('parameter matrices'));
+    expect(wLine?.text).toContain('W_iQ');
+    expect(wLine?.text).not.toContain('Q/i');
+  });
+
+  it('coalesces inline CMEX summation limits (∑_{i=1}^{d_k}) without stealing q_i subscript', async () => {
+    const page = mockPage([
+      { str: 'Then their dot product, q · k =', width: 190, transform: [11.32, 0, 0, 11.32, 392.18, 909.09] },
+      { str: 'P', width: 15.89, transform: [11.32, 0, 0, 11.32, 586.37, 900.6] },
+      { str: 'd', width: 6.28, transform: [7.55, 0, 0, 7.55, 602.26, 903.71] },
+      { str: 'k', width: 6.17, transform: [6.29, 0, 0, 6.29, 608.53, 905.48] },
+      { str: 'i', width: 4.35, transform: [7.55, 0, 0, 7.55, 602.26, 912.55] },
+      { str: '=1', width: 15.11, transform: [7.55, 0, 0, 7.55, 606.61, 912.55] },
+      { str: 'q', width: 6.73, transform: [11.32, 0, 0, 11.32, 625.04, 909.09] },
+      { str: 'i', width: 4.35, transform: [7.55, 0, 0, 7.55, 631.77, 910.35] },
+      { str: 'k', width: 7.84, transform: [11.32, 0, 0, 11.32, 636.93, 909.09] },
+      { str: 'i', width: 4.36, transform: [7.55, 0, 0, 7.55, 644.77, 910.35] },
+      { str: ', has mean 0 and variance', width: 150, transform: [11.32, 0, 0, 11.32, 649.94, 909.09] },
+      { str: 'd', width: 7.8, transform: [11.32, 0, 0, 11.32, 804.41, 909.09] },
+      { str: 'k', width: 6.45, transform: [7.55, 0, 0, 7.55, 812.21, 910.43] },
+      { str: '.', width: 3.65, transform: [11.32, 0, 0, 11.32, 819.68, 909.09] },
+    ]);
+    const lines = await extractPageLines(page, 4);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toBe('Then their dot product, q · k = ∑_{i=1}^{d_k} q_i k_i, has mean 0 and variance d_k.');
+    expect(lines[0].chars.length).toBe(lines[0].text.length);
+  });
 });
 
 describe('PDF fingerprint', () => {

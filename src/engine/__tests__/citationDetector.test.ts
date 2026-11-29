@@ -176,4 +176,61 @@ describe('superscript references', () => {
     sub.baselineY = line.rect.y + line.rect.height + 0.002;
     expect((await detectCitations(annotationDoc(), { 1: [line] }, { referencesMap: numbered }))[1]).toEqual([]);
   });
+
+  it('rejects physical unit exponents such as deg2, Mpc3, Hz2, and ms2', async () => {
+    const makeRaisedLine = (text: string, digitIdx: number) => {
+      const line = textLine(text);
+      for (const [i, char] of line.chars.entries()) {
+        char.fontHeight = i === digitIdx ? 0.008 : 0.012;
+        char.baselineY = i === digitIdx ? 0.207 : 0.212;
+        char.rect = { ...char.rect, y: char.baselineY - char.fontHeight, height: char.fontHeight };
+      }
+      return line;
+    };
+    const lines = [
+      makeRaisedLine('localized to an area of 600 deg2 (90% credible).', 'localized to an area of 600 deg'.length),
+      makeRaisedLine('distance 410 Mpc3 and frequency 35 Hz2 in 15 ms2.', 'distance 410 Mpc'.length),
+      textLine('area of 600 deg² and 10 Gyr³.', { y: 0.25 }),
+    ];
+    expect((await detectCitations(annotationDoc(), { 1: lines }, { referencesMap: numbered }))[1]).toEqual([]);
+  });
+
+  it('filters Hfootnote/fn/page link annotations and suppresses bare footnote digits in bracket-cited papers', async () => {
+    const makeRaised = (text: string, digitIndex: number, y: number) => {
+      const line = textLine(text, { y });
+      for (const [i, char] of line.chars.entries()) {
+        char.fontHeight = i === digitIndex ? 0.008 : 0.012;
+        char.baselineY = i === digitIndex ? y + 0.008 : y + 0.012;
+        char.rect = { ...char.rect, y: char.baselineY - char.fontHeight, height: char.fontHeight };
+      }
+      return line;
+    };
+
+    const citeLine1 = textLine('Additive attention [2] and scaled dot-product [3] differ.', { y: 0.45 });
+    const gradLine = makeRaised('regions where it has extremely small gradients4. Next.', 'regions where it has extremely small gradients'.length, 0.55);
+    const fnLine = textLine('4To illustrate why the dot products get large, assume random components.', { y: 0.88 });
+
+    const r4 = gradLine.chars['regions where it has extremely small gradients'.length].rect;
+    const fnAnnot = { subtype: 'Link', dest: 'Hfootnote.1', rect: [r4.x, r4.y, r4.x + r4.width, r4.y + r4.height] };
+    const pageAnnot = { subtype: 'Link', dest: 'page.4', rect: [0.1, 0.1, 0.15, 0.12] };
+    const doc = annotationDoc([fnAnnot, pageAnnot]);
+    doc.getDestination = async () => [0, { name: 'Fit' }];
+
+    // Both combined channel and text-only channel must suppress the bogus ref-4 footnote while retaining [2] and [3]
+    const bothHits = (await detectCitations(doc, { 1: [citeLine1, gradLine, fnLine] }, { referencesMap: numbered }))[1];
+    expect(bothHits.map((h) => [h.rawText, h.targetKeys])).toEqual([
+      ['[2]', ['ref-2']],
+      ['[3]', ['ref-3']],
+    ]);
+
+    const textOnlyHits = (await detectCitations(doc, { 1: [citeLine1, gradLine, fnLine] }, { channel: 'text', referencesMap: numbered }))[1];
+    expect(textOnlyHits.map((h) => [h.rawText, h.targetKeys])).toEqual([
+      ['[2]', ['ref-2']],
+      ['[3]', ['ref-3']],
+    ]);
+
+    // Native channel alone must never emit citations from Hfootnote.1 or page.4 links
+    const nativeHits = (await detectCitations(doc, { 1: [citeLine1, gradLine, fnLine] }, { channel: 'native', referencesMap: numbered }))[1];
+    expect(nativeHits).toEqual([]);
+  });
 });

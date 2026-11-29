@@ -247,4 +247,81 @@ describe('paragraph splitting, consortium filtering, prose rescue, and safeSlotR
     );
     expect(blocks[0].safeSlotRect!.y + blocks[0].safeSlotRect!.height).toBeLessThanOrEqual(0.811);
   });
+
+  it('converts genuinely raised footnote superscripts to Unicode while keeping normal-baseline identifiers untouched', () => {
+    const bodyFh = 0.0126;
+    const bodyBase = 0.5126;
+    const withCharMetrics = (text: string, raisedIndices: number[], opts?: { y?: number; width?: number }) => {
+      const line = textLine(text, { y: opts?.y ?? 0.5, width: opts?.width ?? 0.65 });
+      const raisedSet = new Set(raisedIndices);
+      line.chars.forEach((c, idx) => {
+        if (raisedSet.has(idx)) {
+          c.fontHeight = 0.0088;
+          c.baselineY = bodyBase - 0.0046;
+        } else {
+          c.fontHeight = bodyFh;
+          c.baselineY = bodyBase;
+        }
+      });
+      return line;
+    };
+
+    const prose1 = withCharMetrics(
+      'pushing the softmax function into regions where it has extremely small gradients4. Next sentence.',
+      ['pushing the softmax function into regions where it has extremely small gradients'.length],
+      { y: 0.48 },
+    );
+    const prose2 = withCharMetrics(
+      'Our ResNet models won competitions1, reduced training error3, and used conv3, conv4, val1, val2, p05, L1, H1.',
+      [
+        'Our ResNet models won competitions'.length,
+        'Our ResNet models won competitions1, reduced training error'.length,
+      ],
+      { y: 0.55 },
+    );
+    const footnote = withCharMetrics(
+      '4To illustrate why the dot products get large, assume independent random variables.',
+      [0],
+      { y: 0.88 },
+    );
+
+    const blocks = groupParagraphBlocks([prose1, prose2, footnote], 4, 'all');
+    expect(blocks).toHaveLength(3);
+    expect(blocks[0].text).toContain('gradients⁴.');
+    expect(blocks[0].text).not.toContain('gradients4');
+    expect(blocks[1].text).toContain('competitions¹,');
+    expect(blocks[1].text).toContain('error³,');
+    expect(blocks[1].text).toContain('conv3, conv4, val1, val2, p05, L1, H1.');
+    expect(blocks[2].text.startsWith('⁴ To illustrate why')).toBe(true);
+  });
+
+  it('normalizes lowered single-letter math subscripts idempotently from line.chars metrics', () => {
+    const bodyFh = 0.0126;
+    const bodyBase = 0.4126;
+    const line = textLine('dimension dk, dv, dmodel and W1 with qi and ki plus already d_k.', {
+      y: 0.4,
+      width: 0.65,
+    });
+    const loweredSpans = [
+      ['dimension d', 'k'],
+      ['dimension dk, d', 'v'],
+      ['dimension dk, dv, d', 'model'],
+      ['dimension dk, dv, dmodel and W', '1'],
+      ['dimension dk, dv, dmodel and W1 with q', 'i'],
+      ['dimension dk, dv, dmodel and W1 with qi and k', 'i'],
+      ['dimension dk, dv, dmodel and W1 with qi and ki plus already d_', 'k'],
+    ];
+    const lowered = new Set<number>();
+    for (const [prefix, sub] of loweredSpans) {
+      for (let k = 0; k < sub.length; k += 1) lowered.add(prefix.length + k);
+    }
+    line.chars.forEach((c, idx) => {
+      c.fontHeight = lowered.has(idx) ? 0.0088 : bodyFh;
+      c.baselineY = lowered.has(idx) ? bodyBase + 0.002 : bodyBase;
+    });
+
+    const blocks = groupParagraphBlocks([line], 4, 'all');
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].text).toBe('dimension d_k, d_v, d_model and W_1 with q_i and k_i plus already d_k.');
+  });
 });

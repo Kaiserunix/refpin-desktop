@@ -167,11 +167,348 @@ function looksTwoColumn(boxes: TextBox[]): boolean {
   return overlap >= Math.min(leftBottom - leftTop, rightBottom - rightTop) * 0.35;
 }
 
+function medianNumber(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+/**
+ * TeX CMEX/CMSY radical glyphs (`√`) place their glyph origin at the top vinculum bar,
+ * ~0.78×fontHeight above the radicand baseline. Snap each hanging `√` onto its immediate
+ * right-adjacent radicand before row clustering so it never gets kidnapped into the line above
+ * (e.g., `attention.pdf` p.4 "dimension√ dv" / p.5 "pre-softmax√").
+ */
+function snapRadicalsToRadicand(boxes: TextBox[]): void {
+  for (const rad of boxes) {
+    if (rad.text.trim() !== '√') continue;
+    const radRight = rad.x + rad.width;
+    let best: TextBox | null = null;
+    let bestDx = Infinity;
+    for (const cand of boxes) {
+      if (cand === rad || cand.text.trim() === '√') continue;
+      if (cand.x < rad.x + rad.width * 0.4 || cand.x > radRight + 0.008) continue;
+      const dy = cand.baseline - rad.baseline;
+      if (dy <= rad.height * 0.3 || dy > rad.height * 1.25) continue;
+      if (cand.height < rad.height * 0.5 || cand.height > rad.height * 1.5) continue;
+      const dx = Math.abs(cand.x - radRight);
+      if (dx < bestDx || (Math.abs(dx - bestDx) < 1e-5 && best && cand.baseline < best.baseline)) {
+        bestDx = dx;
+        best = cand;
+      }
+    }
+    if (best) {
+      rad.baseline = best.baseline;
+      rad.y = best.y;
+      rad.hasMathFontOrPua = true;
+    }
+  }
+}
+
+/** Format a compact sequence of math boxes (fraction num/den or big-op limits) with `_` subscripts. */
+function joinInlineMathBoxes(group: TextBox[]): string {
+  const ordered = [...group].sort((a, b) => a.x - b.x);
+  let out = '';
+  let prevWasSub = false;
+  for (let i = 0; i < ordered.length; i += 1) {
+    const cur = ordered[i];
+    const trimmed = cur.text.trim();
+    if (!trimmed) continue;
+    let isSub = false;
+    if (i > 0) {
+      const prev = ordered[i - 1];
+      const gap = cur.x - (prev.x + prev.width);
+      const validSub =
+        /^[A-Za-z0-9]{1,8}$/.test(trimmed) || /^[a-z](?:\s+[a-z]){1,3}$/.test(trimmed);
+      isSub =
+        !prevWasSub &&
+        /(?:^|[^A-Za-z0-9_])[A-Za-zα-ωΑ-Ω]$/.test(out) &&
+        validSub &&
+        gap >= -prev.height * 0.15 &&
+        gap < prev.height * 0.3 &&
+        cur.height < prev.height * 0.85 &&
+        cur.baseline > prev.baseline + prev.height * 0.08;
+      if (isSub) {
+        out += '_' + trimmed.replace(/\s+/g, '');
+      } else {
+        const needsSpace =
+          gap > 0.0025 && !out.endsWith(' ') && !/^[.,;:!?)\]=+-]/.test(trimmed);
+        out += (needsSpace ? ' ' : '') + trimmed;
+      }
+    } else {
+      out += trimmed;
+    }
+    prevWasSub = isSub;
+  }
+  return out.trim();
+}
+
+function clusterHorizontally(boxes: TextBox[], maxGap = 0.006): TextBox[][] {
+  if (!boxes.length) return [];
+  const ordered = [...boxes].sort((a, b) => a.x - b.x);
+  const spans: TextBox[][] = [[ordered[0]]];
+  let spanRight = ordered[0].x + ordered[0].width;
+  for (let i = 1; i < ordered.length; i += 1) {
+    const box = ordered[i];
+    if (box.x - spanRight <= maxGap) {
+      spans[spans.length - 1].push(box);
+      spanRight = Math.max(spanRight, box.x + box.width);
+    } else {
+      spans.push([box]);
+      spanRight = box.x + box.width;
+    }
+  }
+  return spans;
+}
+
+/**
+ * Reconstruct inline 2D TeX math constructs embedded inside prose lines before row clustering:
+ * 1. Inline stacked fractions (`\tfrac{1}{\sqrt{d_k}}` -> `1/√d_k`) without misclassifying
+ *    simultaneous super+subscript variables (`W_i^Q`) or full-size display equations.
+ * 2. Inline big operators with stacked limits (e.g., CMEX10 `\sum_{i=1}^{d_k}` encoded as
+ *    raised `'P'` + upper `d_k` + lower `i=1` -> `∑_{i=1}^{d_k}`).
+ */
+function coalesceInlineStackedMath(boxes: TextBox[]): TextBox[] {
+  if (boxes.length < 3) return boxes;
+
+  // Build candidate prose host rows from full-size boxes.
+  interface HostRow {
+    boxes: TextBox[];
+    baseline: number;
+    height: number;
+  }
+  const fullBoxes = boxes
+    .filter((b) => b.height >= 0.0085)
+    .sort((a, b) => a.baseline - b.baseline || a.x - b.x);
+  const hostRows: HostRow[] = [];
+  for (const box of fullBoxes) {
+    let matched: HostRow | undefined;
+    for (let i = hostRows.length - 1; i >= 0; i -= 1) {
+      const row = hostRows[i];
+      if (box.baseline - row.baseline > 0.004) break;
+      const minH = Math.min(row.height, box.height);
+      const maxH = Math.max(row.height, box.height);
+      if (Math.abs(box.baseline - row.baseline) <= 0.003 && minH / maxH >= 0.85) {
+        matched = row;
+        break;
+      }
+    }
+    if (matched) {
+      matched.boxes.push(box);
+    } else {
+      hostRows.push({ boxes: [box], baseline: box.baseline, height: box.height });
+    }
+  }
+
+  const proseRows = hostRows
+    .map((row) => ({
+      boxes: row.boxes.sort((a, b) => a.x - b.x),
+      baseline: medianNumber(row.boxes.map((b) => b.baseline)),
+      height: medianNumber(row.boxes.map((b) => b.height)),
+    }))
+    .filter((row) => {
+      const joined = row.boxes.map((b) => b.text).join(' ');
+      if (/^(?:Attention|MultiHead|FFN)\s*\(/.test(joined.trim())) return false;
+      const words = joined.match(/[A-Za-z]{2,}/g) ?? [];
+      return words.length >= 2;
+    });
+
+  if (!proseRows.length) return boxes;
+
+  const consumed = new Set<TextBox>();
+  const additions: TextBox[] = [];
+
+  const overlapsHost = (hostBoxes: TextBox[], box: TextBox): boolean =>
+    hostBoxes.some(
+      (hb) =>
+        !consumed.has(hb) &&
+        hb !== box &&
+        Math.min(hb.x + hb.width, box.x + box.width) - Math.max(hb.x, box.x) > 0.001,
+    );
+
+  for (const row of proseRows) {
+    const { baseline: hostBase, height: hostH, boxes: hostBoxes } = row;
+    const hostSet = new Set(hostBoxes);
+
+    // Pass A: Inline big operator (CMEX10 raised 'P'/'Q' or Unicode '∑'/'∏') with upper + lower limits
+    for (const op of boxes) {
+      if (consumed.has(op) || hostSet.has(op)) continue;
+      const opTxt = op.text.trim();
+      if (opTxt !== 'P' && opTxt !== 'Q' && opTxt !== '∑' && opTxt !== '∏') continue;
+      if (opTxt === 'P' || opTxt === 'Q') {
+        const upShift = hostBase - op.baseline;
+        if (upShift < hostH * 0.35 || upShift > hostH * 1.15) continue;
+        if (Math.abs(op.height - hostH) > hostH * 0.25) continue;
+      } else if (Math.abs(op.baseline - hostBase) > hostH * 0.9) {
+        continue;
+      }
+      if (overlapsHost(hostBoxes, op)) continue;
+      const nearHost = hostBoxes.some(
+        (hb) =>
+          !consumed.has(hb) &&
+          Math.max(0, Math.max(hb.x - (op.x + op.width), op.x - (hb.x + hb.width))) <= 0.06,
+      );
+      if (!nearHost) continue;
+
+      const opRight = op.x + op.width;
+      // Never cross past the next full-size host box to the right of `op` (e.g. `q` in `∑_{i=1}^{d_k} q_i k_i`)
+      let nextHostX = Infinity;
+      for (const hb of hostBoxes) {
+        if (!consumed.has(hb) && hb.x > opRight - 0.002 && hb.x < nextHostX) {
+          nextHostX = hb.x;
+        }
+      }
+      const maxLimitX = Math.min(opRight + 0.038, nextHostX - 0.0005);
+      const upper: TextBox[] = [];
+      const lower: TextBox[] = [];
+      for (const b of boxes) {
+        if (b === op || consumed.has(b) || hostSet.has(b)) continue;
+        if (b.height >= hostH * 0.88) continue;
+        if (b.x < op.x - 0.003 || b.x >= maxLimitX || b.x + b.width > nextHostX + 0.001) continue;
+        if (b.baseline < hostBase - hostH * 1.05 || b.baseline > hostBase + hostH * 1.05) continue;
+        if (overlapsHost(hostBoxes, b)) continue;
+        if (b.baseline < hostBase - hostH * 0.15) upper.push(b);
+        else if (b.baseline > hostBase + hostH * 0.08) lower.push(b);
+      }
+
+      if (upper.length > 0 && lower.length > 0) {
+        const upText = joinInlineMathBoxes(upper);
+        const loText = joinInlineMathBoxes(lower);
+        if (upText && loText) {
+          const all = [op, ...upper, ...lower];
+          const minX = Math.min(...all.map((b) => b.x));
+          const maxR = Math.max(...all.map((b) => b.x + b.width));
+          const sym = opTxt === 'Q' || opTxt === '∏' ? '∏' : '∑';
+          const loPart = loText.length > 1 ? `_{${loText}}` : `_${loText}`;
+          const upPart = upText.length > 1 ? `^{${upText}}` : `^${upText}`;
+          for (const b of all) consumed.add(b);
+          const merged: TextBox = {
+            text: `${sym}${loPart}${upPart}`,
+            x: minX,
+            y: hostBase - hostH,
+            width: maxR - minX,
+            height: hostH,
+            baseline: hostBase,
+            hasMathFontOrPua: true,
+          };
+          additions.push(merged);
+          hostBoxes.push(merged);
+          hostBoxes.sort((a, b) => a.x - b.x);
+          hostSet.add(merged);
+        }
+      }
+    }
+
+    // Pass B: Inline stacked fractions (small \scriptstyle numerator directly over denominator)
+    const upperCands: TextBox[] = [];
+    const lowerCands: TextBox[] = [];
+    for (const b of boxes) {
+      if (consumed.has(b) || hostSet.has(b)) continue;
+      if (b.height >= hostH * 0.88) continue;
+      if (overlapsHost(hostBoxes, b)) continue;
+      if (b.baseline >= hostBase - hostH * 0.95 && b.baseline < hostBase - hostH * 0.18) {
+        upperCands.push(b);
+      } else if (b.baseline > hostBase + hostH * 0.18 && b.baseline <= hostBase + hostH * 1.05) {
+        lowerCands.push(b);
+      }
+    }
+    if (!upperCands.length || !lowerCands.length) continue;
+
+    const upSpans = clusterHorizontally(upperCands, 0.006);
+    const loSpans = clusterHorizontally(lowerCands, 0.006);
+    const usedLo = new Set<number>();
+
+    for (const upSpan of upSpans) {
+      const upLeft = Math.min(...upSpan.map((b) => b.x));
+      const upRight = Math.max(...upSpan.map((b) => b.x + b.width));
+      const upW = upRight - upLeft;
+      if (upW > 0.06) continue;
+
+      let bestLoIdx = -1;
+      let bestOverlap = 0;
+      for (let j = 0; j < loSpans.length; j += 1) {
+        if (usedLo.has(j)) continue;
+        const loSpan = loSpans[j];
+        const loLeft = Math.min(...loSpan.map((b) => b.x));
+        const loRight = Math.max(...loSpan.map((b) => b.x + b.width));
+        const loW = loRight - loLeft;
+        if (loW > 0.06) continue;
+        const overlapX = Math.min(upRight, loRight) - Math.max(upLeft, loLeft);
+        if (overlapX < Math.max(0.002, 0.35 * Math.min(upW, loW))) continue;
+        if (overlapX > bestOverlap) {
+          bestOverlap = overlapX;
+          bestLoIdx = j;
+        }
+      }
+      if (bestLoIdx < 0) continue;
+
+      const loSpan = loSpans[bestLoIdx];
+      const all = [...upSpan, ...loSpan];
+      const minX = Math.min(...all.map((b) => b.x));
+      const maxR = Math.max(...all.map((b) => b.x + b.width));
+      if (maxR - minX > 0.075) continue;
+
+      // Require inline proximity to this host prose row
+      const nearHost = hostBoxes.some(
+        (hb) =>
+          !consumed.has(hb) &&
+          Math.max(0, Math.max(hb.x - maxR, minX - (hb.x + hb.width))) <= 0.035,
+      );
+      if (!nearHost) continue;
+
+      // Guard against simultaneous super+subscript attached to a preceding math variable (e.g. W_i^Q)
+      let leftHost: TextBox | null = null;
+      let leftGap = Infinity;
+      for (const hb of hostBoxes) {
+        if (consumed.has(hb)) continue;
+        const g = minX - (hb.x + hb.width);
+        if (g >= -0.002 && g < leftGap) {
+          leftGap = g;
+          leftHost = hb;
+        }
+      }
+      if (
+        leftHost &&
+        leftGap < 0.0025 &&
+        leftHost.text.trim().length <= 3 &&
+        /[A-Za-zα-ωΑ-Ω)\]]$/.test(leftHost.text.trim())
+      ) {
+        continue;
+      }
+
+      const loMinBase = Math.min(...loSpan.map((b) => b.baseline));
+      const hasRadical = loSpan.some((b) => b.text.includes('√'));
+      if (!hasRadical && loMinBase < hostBase + hostH * 0.3) continue;
+
+      const numText = joinInlineMathBoxes(upSpan);
+      const denText = joinInlineMathBoxes(loSpan);
+      if (!numText || !denText) continue;
+      if (!/[A-Za-z0-9α-ωΑ-Ω√]/.test(numText) || !/[A-Za-z0-9α-ωΑ-Ω√]/.test(denText)) continue;
+
+      usedLo.add(bestLoIdx);
+      for (const b of all) consumed.add(b);
+      additions.push({
+        text: `${numText}/${denText}`,
+        x: minX,
+        y: hostBase - hostH,
+        width: maxR - minX,
+        height: hostH,
+        baseline: hostBase,
+        hasMathFontOrPua: true,
+      });
+    }
+  }
+
+  if (!consumed.size) return boxes;
+  return boxes.filter((b) => !consumed.has(b)).concat(additions);
+}
+
 function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | null {
   const chars: TextChar[] = [];
   let text = '';
+  let prevWasLoweredSub = false;
 
   boxes.forEach((box, boxIndex) => {
+    let isLoweredSub = false;
     if (boxIndex > 0) {
       const prev = boxes[boxIndex - 1];
       const gap = box.x - (prev.x + prev.width);
@@ -179,11 +516,48 @@ function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | nul
       // without having a word space before it.
       const raisedNumber = /^\d/.test(box.text) && gap < prev.height * 0.4 &&
         box.height < prev.height * 0.8 && box.baseline < prev.baseline - prev.height * 0.12;
-      if (!box.joinPrevious && !raisedNumber && gap > 0.0015 && !text.endsWith(' ') && !box.text.startsWith(' ')) {
+
+      const trimmedBox = box.text.trim();
+      const prevEndsSingleMathLetter = /(?:^|[^A-Za-z0-9_])[A-Za-zα-ωΑ-Ω]$/.test(text);
+      const validSubToken =
+        /^[A-Za-z0-9]{1,8}$/.test(trimmedBox) || /^[a-z](?:\s+[a-z]){1,3}$/.test(trimmedBox);
+      isLoweredSub =
+        !prevWasLoweredSub &&
+        prevEndsSingleMathLetter &&
+        validSubToken &&
+        gap >= -prev.height * 0.15 &&
+        gap < prev.height * 0.25 &&
+        box.height < prev.height * 0.84 &&
+        box.baseline > prev.baseline + prev.height * 0.08;
+
+      const tightMathPunct =
+        Boolean(prev.hasMathFontOrPua) &&
+        /^[.,;:!?)\]]/.test(box.text) &&
+        gap < prev.height * 0.45;
+
+      const subExitToLetter =
+        prevWasLoweredSub &&
+        /^[A-Za-zα-ωΑ-Ω]/.test(box.text) &&
+        box.height > prev.height * 1.15 &&
+        gap >= 0;
+
+      if (isLoweredSub) {
+        const subRect: NormalizedRect = {
+          x: box.x,
+          y: box.y,
+          width: 0,
+          height: box.height,
+        };
+        text += '_';
+        chars.push({ ch: '_', rect: subRect, fontHeight: box.height, baselineY: box.baseline });
+      } else if (
+        subExitToLetter ||
+        (!box.joinPrevious && !raisedNumber && !tightMathPunct && gap > 0.0015 && !text.endsWith(' ') && !box.text.startsWith(' '))
+      ) {
         const spaceRect: NormalizedRect = {
           x: prev.x + prev.width,
           y: box.y,
-          width: Math.min(gap, 0.01),
+          width: Math.max(0, Math.min(gap, 0.01)),
           height: box.height,
         };
         text += ' ';
@@ -191,7 +565,8 @@ function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | nul
       }
     }
 
-    const glyphs = Array.from(box.text);
+    const emitText = isLoweredSub ? box.text.trim().replace(/\s+/g, '') : box.text;
+    const glyphs = Array.from(emitText);
     const charWidth = box.width / Math.max(1, glyphs.length);
     glyphs.forEach((ch, index) => {
       const rect: NormalizedRect = {
@@ -206,6 +581,7 @@ function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | nul
         chars.push({ ch: ch[i], rect, fontHeight: box.height, baselineY: box.baseline });
       }
     });
+    prevWasLoweredSub = isLoweredSub;
   });
 
   if (!text.trim() || chars.length === 0) return null;
@@ -242,16 +618,22 @@ function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | nul
 /** OCR 和原生文本层共用的行内分栏及字符坐标转换。 */
 export function textLinesFromRow(boxes: TextBox[], pageNumber: number, twoColumnPage = false): TextLine[] {
   if (!boxes.length) return [];
-  boxes.sort((a, b) => a.x - b.x);
+  let rowBoxes = boxes;
+  if (boxes.length >= 3) {
+    const working = boxes.map((b) => ({ ...b }));
+    snapRadicalsToRadicand(working);
+    rowBoxes = coalesceInlineStackedMath(working);
+  }
+  rowBoxes.sort((a, b) => a.x - b.x);
   const lines: TextLine[] = [];
   let start = 0;
   const flush = (end: number) => {
-    const line = textLineFromBoxes(boxes.slice(start, end), pageNumber);
+    const line = textLineFromBoxes(rowBoxes.slice(start, end), pageNumber);
     if (line) lines.push(line);
     start = end;
   };
-  for (let i = 1; i < boxes.length; i++) {
-    const prev = boxes[i - 1], current = boxes[i];
+  for (let i = 1; i < rowBoxes.length; i++) {
+    const prev = rowBoxes[i - 1], current = rowBoxes[i];
     const gap = current.x - (prev.x + prev.width);
     const maxH = Math.max(prev.height, current.height, 1e-6);
     const minH = Math.min(prev.height, current.height);
@@ -292,7 +674,7 @@ export function textLinesFromRow(boxes: TextBox[], pageNumber: number, twoColumn
       (bridgesCenterGutter && gap > Math.max(COLUMN_GAP, 0.02));
     if (axisTickSplit || gap > threshold || crossesMidline) flush(i);
   }
-  flush(boxes.length);
+  flush(rowBoxes.length);
   return lines;
 }
 
@@ -346,10 +728,15 @@ export async function extractPageLines(
 
   if (boxes.length === 0) return [];
 
+  // Re-attach hanging TeX radicals (`√`) to their radicands and coalesce inline stacked
+  // fractions (`1/√d_k`) / big-op limits (`∑_{i=1}^{d_k}`) before row clustering.
+  snapRadicalsToRadicand(boxes);
+  const processedBoxes = coalesceInlineStackedMath(boxes);
+
   // Group on glyph tops as before: raised small type can share a body line
   // even when its true baseline is well above that line's baseline.
-  boxes.sort((a, b) => a.y - b.y || a.x - b.x);
-  const twoColumnPage = looksTwoColumn(boxes);
+  processedBoxes.sort((a, b) => a.y - b.y || a.x - b.x);
+  const twoColumnPage = looksTwoColumn(processedBoxes);
 
   // 1) 按基线与字号兼容性聚类成“同一视觉行”，避免上一行下标掉进下一行正文
   interface RowGroup {
@@ -359,7 +746,7 @@ export async function extractPageLines(
     baseline: number;
   }
   const groups: RowGroup[] = [];
-  for (const box of boxes) {
+  for (const box of processedBoxes) {
     let bestIdx = -1;
     let bestBaselineDiff = Infinity;
     for (let i = groups.length - 1; i >= 0; i -= 1) {

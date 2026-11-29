@@ -242,17 +242,24 @@ function authorYearMatches(lines: TextLine[], index: ReferenceIndex) {
 }
 
 const superDigits = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+const SKIP_LINK_DEST_RE = /^(?:H?footnote|fn|page\.)/i;
+const FOOTNOTE_LINK_DEST_RE = /^(?:H?footnote|fn)/i;
 
 function followsProse(before: string): boolean {
   if (!/[\p{L}.,;:!?'’”")\]。，；：！？]$/u.test(before)) return false;
   const base = before.replace(/[.,;:!?'’”"。，；：！？]+$/u, '');
   if (/\b[A-Za-z]\([^()]*\)$|\([^()]*[=+*/^][^()]*\)$/u.test(base)) return false;
   const word = base.replace(/[)\]]+$/u, '');
-  return !/(?:^|[^\p{L}\p{N}_])(?:[A-Za-z\p{Script=Greek}]|mm|cm|km)$|[\d^_=+*/×÷−]$/u.test(word) &&
+  return !/(?:^|[^\p{L}\p{N}_])(?:[A-Za-z\p{Script=Greek}]|mm|cm|km|deg|ms|ns|[μµ]s|Hz|kHz|MHz|GHz|pc|kpc|Mpc|Gpc|yr|Gyr|kg|mg)$|[\d^_=+*/×÷−]$/u.test(word) &&
     !/[=+*/×÷^_−]\s*[\p{L}\p{N}]+$/u.test(word);
 }
 
-function superscriptMatches(line: TextLine, index: ReferenceIndex, add: (start: number, end: number, keys: string[]) => void) {
+function superscriptMatches(
+  line: TextLine,
+  index: ReferenceIndex,
+  add: (start: number, end: number, keys: string[]) => void,
+  suppressBareSingleDigits?: ReadonlySet<number>,
+) {
   if (!index.hasNumbered || !/[\d⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(line.text)) return;
   // Letters give a representative body font even on a line ending in a long citation list.
   const body = line.chars.filter(c => /\p{L}/u.test(c.ch));
@@ -280,6 +287,14 @@ function superscriptMatches(line: TextLine, index: ReferenceIndex, add: (start: 
     }
     const before = line.text.slice(0, start);
     const raw = line.text.slice(start, end);
+    if (
+      suppressBareSingleDigits &&
+      /^[1-9]$/.test(raw) &&
+      suppressBareSingleDigits.has(Number(raw))
+    ) {
+      start = end - 1;
+      continue;
+    }
     if (followsProse(before) && !/^[\p{L}\p{N}_^=]/u.test(line.text.slice(end))) {
       const numeric = raw.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, digit => String(superDigits.indexOf(digit))).replace(/⁻/g, '-');
       const keys = expandReferenceKeys(numeric, true);
@@ -289,7 +304,12 @@ function superscriptMatches(line: TextLine, index: ReferenceIndex, add: (start: 
   }
 }
 
-function collectMatches(line: TextLine, index: ReferenceIndex, authorYear: RawMatch[]): RawMatch[] {
+function collectMatches(
+  line: TextLine,
+  index: ReferenceIndex,
+  authorYear: RawMatch[],
+  suppressBareSingleDigits?: ReadonlySet<number>,
+): RawMatch[] {
   const matches: RawMatch[] = [];
   const text = line.text;
   const trimmed = text.trim();
@@ -351,9 +371,38 @@ function collectMatches(line: TextLine, index: ReferenceIndex, authorYear: RawMa
   for (const hit of authorYear) {
     if (!matches.some(match => rectIoU(match.rect, hit.rect) > 1e-8)) matches.push(hit);
   }
-  superscriptMatches(line, index, addReference);
+  superscriptMatches(line, index, addReference, suppressBareSingleDigits);
 
   return matches.sort((a, b) => a.rect.x - b.rect.x);
+}
+
+/** Collect single-digit bottom-of-page footnote markers (`y > 0.70`) on a page. */
+function collectPageBottomFootnotes(bodyLines: TextLine[]): Set<number> {
+  const nums = new Set<number>();
+  const bottomLines = bodyLines.filter((line) => line.rect.y > 0.7);
+  for (const line of bottomLines) {
+    const trimmed = line.text.trim();
+    const inlineMatch = trimmed.match(/^([1-9])(?:\s+[A-Z]|(?=[A-Z][a-z]|https?:\/\/))/);
+    if (inlineMatch) {
+      nums.add(Number(inlineMatch[1]));
+      continue;
+    }
+    // Handle two-column PDFs where the footnote number splits into a lone digit box right next to the text
+    const loneMatch = trimmed.match(/^([1-9])$/);
+    if (loneMatch) {
+      const rightEdge = line.rect.x + line.rect.width;
+      const hasAdjacentFootnoteBody = bottomLines.some(
+        (other) =>
+          other !== line &&
+          Math.abs(other.rect.y - line.rect.y) <= 0.008 &&
+          other.rect.x >= rightEdge - 0.002 &&
+          other.rect.x <= rightEdge + 0.025 &&
+          /^(?:[A-Z]|https?:\/\/)/i.test(other.text.trim()),
+      );
+      if (hasAdjacentFootnoteBody) nums.add(Number(loneMatch[1]));
+    }
+  }
+  return nums;
 }
 
 /** 路线二：纯文本层正则识别（Sioyek Smart Jump 思路） */
@@ -366,16 +415,39 @@ function detectFromText(
   const result: Record<number, InlineCitation[]> = {};
   const matchesByLine = new Map<TextLine, RawMatch[]>();
 
+  const bodyByPage = new Map<number, TextLine[]>();
+  let bracketCitationCount = 0;
+
   for (const [pageKey, lines] of Object.entries(linesByPage)) {
     signal?.throwIfAborted();
     const pageNumber = Number(pageKey);
-
-    const citations: InlineCitation[] = [];
     const body = lines.filter(line => !REFERENCES_HEADING_RE.test(line.text.trim()) &&
       !isInsideRefRange(pageNumber, line.rect.y + line.rect.height / 2, refRange));
-    const authorYear = authorYearMatches(body, index);
+    bodyByPage.set(pageNumber, body);
     for (const line of body) {
-      const matches = collectMatches(line, index, authorYear.get(line) ?? []);
+      REFERENCE_RE.lastIndex = 0;
+      let m: RegExpExecArray | null = REFERENCE_RE.exec(line.text);
+      while (m) {
+        if (expandReferenceKeys(m[1]).length > 0) bracketCitationCount += 1;
+        m = REFERENCE_RE.exec(line.text);
+      }
+    }
+  }
+
+  const usesBracketedCitations = bracketCitationCount >= 2;
+
+  for (const [pageNumber, body] of bodyByPage.entries()) {
+    signal?.throwIfAborted();
+    const citations: InlineCitation[] = [];
+    const authorYear = authorYearMatches(body, index);
+    const suppressFootnotes = usesBracketedCitations ? collectPageBottomFootnotes(body) : undefined;
+    for (const line of body) {
+      const matches = collectMatches(
+        line,
+        index,
+        authorYear.get(line) ?? [],
+        suppressFootnotes && suppressFootnotes.size > 0 ? suppressFootnotes : undefined,
+      );
       matchesByLine.set(line, matches);
       for (const match of matches) {
         // Some PDFs paint the same text twice at the same position.
@@ -443,8 +515,12 @@ async function detectFromAnnotations(
   matchesByLine: Map<TextLine, RawMatch[]>,
   refRange: RefRange | undefined,
   signal?: AbortSignal,
-): Promise<Record<number, InlineCitation[]>> {
+): Promise<{
+  citationsByPage: Record<number, InlineCitation[]>;
+  footnoteRectsByPage: Record<number, NormalizedRect[]>;
+}> {
   const result: Record<number, InlineCitation[]> = {};
+  const footnoteRectsByPage: Record<number, NormalizedRect[]> = {};
   const destCache = new Map<string, NativeTarget | null>();
 
   for (const [pageKey, lines] of Object.entries(linesByPage)) {
@@ -457,6 +533,7 @@ async function detectFromAnnotations(
     );
 
     const native: InlineCitation[] = [];
+    const footnoteRects: NormalizedRect[] = [];
     try {
       const page = await doc.getPage(pageNumber);
       signal?.throwIfAborted();
@@ -478,6 +555,14 @@ async function detectFromAnnotations(
           height: Math.abs(viewRect[3] - viewRect[1]) / viewport.height,
         };
         if (isInsideRefRange(pageNumber, targetRect.y + targetRect.height / 2, refRange)) continue;
+
+        const rawDestName = destName(dest);
+        if (rawDestName && SKIP_LINK_DEST_RE.test(rawDestName)) {
+          if (FOOTNOTE_LINK_DEST_RE.test(rawDestName)) {
+            footnoteRects.push(targetRect);
+          }
+          continue;
+        }
 
         const overlapping = usableLines.filter((line) =>
           linkHitsLine(line.rect, targetRect),
@@ -520,7 +605,7 @@ async function detectFromAnnotations(
         // 正则没命中（如 hyperref 只框住 "2"）：用 dest 名称或框内文本兜底
         const box = collectBoxText(overlapping, targetRect);
         const inferred =
-          inferFromDestName(destName(dest)) ?? inferFromBoxText(box.text);
+          inferFromDestName(rawDestName) ?? inferFromBoxText(box.text);
         if (!inferred) continue;
         const rect = box.rect ?? targetRect;
         native.push({
@@ -540,9 +625,10 @@ async function detectFromAnnotations(
 
     signal?.throwIfAborted();
     result[pageNumber] = native;
+    if (footnoteRects.length > 0) footnoteRectsByPage[pageNumber] = footnoteRects;
   }
 
-  return result;
+  return { citationsByPage: result, footnoteRectsByPage };
 }
 
 export interface DetectCitationsOptions {
@@ -570,7 +656,11 @@ export async function detectCitations(
   const index = indexReferences(options.referencesMap ?? {});
   const { citationsByPage: textLayer, matchesByLine } = detectFromText(linesByPage, index, refRange, signal);
   // 原生通道仍使用链接框附近的文本解释链接，但仅输出有内部链接的命中。
-  const nativeLayer = channel === 'text' ? {} : await detectFromAnnotations(doc, linesByPage, matchesByLine, refRange, signal);
+  const nativeOutput = channel === 'text'
+    ? { citationsByPage: {} as Record<number, InlineCitation[]>, footnoteRectsByPage: {} as Record<number, NormalizedRect[]> }
+    : await detectFromAnnotations(doc, linesByPage, matchesByLine, refRange, signal);
+  const nativeLayer = nativeOutput.citationsByPage;
+  const footnoteRectsByPage = nativeOutput.footnoteRectsByPage;
   signal?.throwIfAborted();
 
   const merged: Record<number, InlineCitation[]> = {};
@@ -581,7 +671,20 @@ export async function detectCitations(
 
   for (const pageNumber of allPages) {
     signal?.throwIfAborted();
-    const citations = channel === 'native' ? [] : [...(textLayer[pageNumber] ?? [])];
+    const footnoteRects = footnoteRectsByPage[pageNumber] ?? [];
+    const citations = channel === 'native'
+      ? []
+      : (textLayer[pageNumber] ?? []).filter((item) => {
+          if (
+            footnoteRects.length > 0 &&
+            item.kind === 'reference' &&
+            /^[1-9\u00B9\u00B2\u00B3\u2074-\u2079]$/.test(item.rawText) &&
+            footnoteRects.some((fnRect) => matchHitsTarget(item.rect, fnRect))
+          ) {
+            return false;
+          }
+          return true;
+        });
 
     for (const native of nativeLayer[pageNumber] ?? []) {
       const existing = citations.find((item) => rectIoU(item.rect, native.rect) > 0.4)
