@@ -1,6 +1,13 @@
 import { create } from 'zustand';
 import {
+  DEFAULT_CLOUD_SYNC_CONFIG,
+  DEFAULT_LAYOUT_PARSER_CONFIG,
   DEFAULT_TRANSLATE_PROFILE,
+  type CloudSyncConfig,
+  type CloudSyncMode,
+  type ExternalParserPreset,
+  type LayoutEngineKind,
+  type LayoutParserConfig,
   type RubyTermMode,
   type Theme,
   type TranslateProfile,
@@ -16,6 +23,8 @@ interface PreferencesState {
   readingRulerEnabled: boolean;
   scholarLookupEnabled: boolean;
   translateProfile: TranslateProfile;
+  layoutParserConfig: LayoutParserConfig;
+  cloudSyncConfig: CloudSyncConfig;
   translateViewMode: TranslateViewMode;
   hydrated: boolean;
 
@@ -26,6 +35,8 @@ interface PreferencesState {
   setReadingRulerEnabled: (enabled: boolean) => void;
   setScholarLookupEnabled: (enabled: boolean) => void;
   setTranslateProfile: (profile: TranslateProfile) => void;
+  setLayoutParserConfig: (config: Partial<LayoutParserConfig>) => void;
+  setCloudSyncConfig: (config: Partial<CloudSyncConfig>) => void;
   setRubyTermMode: (mode: RubyTermMode) => void;
   setTranslateViewMode: (mode: TranslateViewMode) => void;
 }
@@ -38,6 +49,49 @@ function isValidProviderKind(value: unknown): value is TranslateProviderKind {
 
 function isValidRubyTermMode(value: unknown): value is RubyTermMode {
   return value === 'smart' || value === 'underline' || value === 'all' || value === 'off';
+}
+
+function isValidLayoutEngine(value: unknown): value is LayoutEngineKind {
+  return value === 'builtin' || value === 'local_onnx' || value === 'external_api';
+}
+
+function isValidExternalPreset(value: unknown): value is ExternalParserPreset {
+  return value === 'mineru' || value === 'babeldoc' || value === 'docling' || value === 'custom';
+}
+
+function isValidCloudSyncMode(value: unknown): value is CloudSyncMode {
+  return value === 'off' || value === 'folder' || value === 'webdav';
+}
+
+function normalizeLayoutParserConfig(partial?: Partial<LayoutParserConfig>): LayoutParserConfig {
+  const merged = { ...DEFAULT_LAYOUT_PARSER_CONFIG, ...partial };
+  return {
+    engine: isValidLayoutEngine(merged.engine) ? merged.engine : 'builtin',
+    onnxModelReady: Boolean(merged.onnxModelReady),
+    externalPreset: isValidExternalPreset(merged.externalPreset) ? merged.externalPreset : 'mineru',
+    externalEndpoint: (merged.externalEndpoint ?? DEFAULT_LAYOUT_PARSER_CONFIG.externalEndpoint).trim(),
+    externalApiKey: (merged.externalApiKey ?? '').trim(),
+    autoSuggestComplexPages: merged.autoSuggestComplexPages ?? true,
+  };
+}
+
+function normalizeCloudSyncConfig(partial?: Partial<CloudSyncConfig>): CloudSyncConfig {
+  const merged = { ...DEFAULT_CLOUD_SYNC_CONFIG, ...partial };
+  return {
+    mode: isValidCloudSyncMode(merged.mode) ? merged.mode : 'off',
+    folderPath: (merged.folderPath ?? '').trim(),
+    webdavUrl: (merged.webdavUrl ?? '').trim(),
+    webdavUsername: (merged.webdavUsername ?? '').trim(),
+    webdavPassword: merged.webdavPassword ?? '',
+    encryptE2e: Boolean(merged.encryptE2e),
+    syncNotes: merged.syncNotes ?? true,
+    syncTranslations: merged.syncTranslations ?? true,
+    syncPdfCache: Boolean(merged.syncPdfCache),
+    lastSyncedAt:
+      typeof merged.lastSyncedAt === 'number' && Number.isFinite(merged.lastSyncedAt)
+        ? merged.lastSyncedAt
+        : null,
+  };
 }
 
 function normalizeTranslateProfile(partial?: Partial<TranslateProfile>): TranslateProfile {
@@ -106,6 +160,8 @@ function persistPreferences(state: PreferencesState) {
     readingRulerEnabled: state.readingRulerEnabled,
     scholarLookupEnabled: state.scholarLookupEnabled,
     translateProfile: state.translateProfile,
+    layoutParserConfig: state.layoutParserConfig,
+    cloudSyncConfig: state.cloudSyncConfig,
   };
   try {
     window.localStorage?.setItem('refpin.theme.v1', state.theme);
@@ -122,6 +178,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   readingRulerEnabled: false,
   scholarLookupEnabled: false,
   translateProfile: DEFAULT_TRANSLATE_PROFILE,
+  layoutParserConfig: DEFAULT_LAYOUT_PARSER_CONFIG,
+  cloudSyncConfig: DEFAULT_CLOUD_SYNC_CONFIG,
   translateViewMode: 'off',
   hydrated: false,
 
@@ -133,6 +191,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       readingRulerEnabled?: boolean;
       scholarLookupEnabled?: boolean;
       translateProfile?: Partial<TranslateProfile>;
+      layoutParserConfig?: Partial<LayoutParserConfig>;
+      cloudSyncConfig?: Partial<CloudSyncConfig>;
     }>(PREFS_KV_KEY);
     if (!saved) {
       set({ hydrated: true });
@@ -146,6 +206,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       ...saved.translateProfile,
       rubyTermMode: saved.translateProfile?.rubyTermMode ?? 'smart',
     });
+    const layoutParserConfig = normalizeLayoutParserConfig(saved.layoutParserConfig);
+    const cloudSyncConfig = normalizeCloudSyncConfig(saved.cloudSyncConfig);
     set({
       theme,
       keepFigureColor,
@@ -153,6 +215,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       readingRulerEnabled: saved.readingRulerEnabled ?? false,
       scholarLookupEnabled: saved.scholarLookupEnabled ?? false,
       translateProfile,
+      layoutParserConfig,
+      cloudSyncConfig,
       hydrated: true,
     });
     if (!isValidRubyTermMode(saved.translateProfile?.rubyTermMode)) {
@@ -193,6 +257,26 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         ...translateProfile,
         rubyTermMode:
           translateProfile.rubyTermMode ?? state.translateProfile.rubyTermMode ?? 'smart',
+      }),
+    }));
+    persistPreferences(get());
+  },
+
+  setLayoutParserConfig: (partial) => {
+    set((state) => ({
+      layoutParserConfig: normalizeLayoutParserConfig({
+        ...state.layoutParserConfig,
+        ...partial,
+      }),
+    }));
+    persistPreferences(get());
+  },
+
+  setCloudSyncConfig: (partial) => {
+    set((state) => ({
+      cloudSyncConfig: normalizeCloudSyncConfig({
+        ...state.cloudSyncConfig,
+        ...partial,
       }),
     }));
     persistPreferences(get());

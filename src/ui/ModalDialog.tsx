@@ -73,7 +73,7 @@ export function ModalDialog({
       }}
       onClose={onClose}
       className={clsx(
-        'm-auto rounded-xl border border-paper-border bg-paper-card p-0 text-paper-ink shadow-float backdrop:bg-black/35',
+        'm-auto rounded-2xl border border-paper-border/90 bg-paper-card/95 p-0 text-paper-ink shadow-float backdrop-blur-md backdrop:bg-black/45 backdrop:backdrop-blur-[2px]',
         className,
       )}
     >

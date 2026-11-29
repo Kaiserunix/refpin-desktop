@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Loader2, Search, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Loader2, Search, Sparkles, X } from 'lucide-react';
 import type {
   ExplainTargetRequest,
   PaperTabSession,
@@ -58,6 +58,7 @@ export interface EvalTargetConfig {
 interface PaperWorkspaceProps {
   tab: PaperTabSession;
   evalTarget?: EvalTargetConfig | null;
+  onOpenLayoutSettings?: () => void;
 }
 
 const NEXT_TRANSLATE_MODE: Record<TranslateViewMode, TranslateViewMode> = {
@@ -284,7 +285,7 @@ function buildSynthesizedTermPayload(
   };
 }
 
-export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
+export function PaperWorkspace({ tab, evalTarget, onOpenLayoutSettings }: PaperWorkspaceProps) {
   const { t } = useI18n();
   const viewerRef = useRef<PdfViewportHandle>(null);
   const readerRef = useRef<ReflowReaderHandle>(null);
@@ -301,6 +302,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   const translateMode = usePreferencesStore((s) => s.translateViewMode);
   const translateProfile = usePreferencesStore((s) => s.translateProfile);
   const rubyTermMode = usePreferencesStore((s) => s.translateProfile.rubyTermMode ?? 'smart');
+  const layoutParserConfig = usePreferencesStore((s) => s.layoutParserConfig);
 
   const bilingualWidth = useLayoutStore((s) => s.bilingualWidth);
   const snipMode = useLayoutStore((s) => s.snipMode);
@@ -321,6 +323,7 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [matchIndex, setMatchIndex] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const [complexBannerDismissed, setComplexBannerDismissed] = useState(false);
 
   const paperTitle = useMemo(() => tab.fileName.replace(/\.pdf$/i, ''), [tab.fileName]);
 
@@ -1393,6 +1396,37 @@ export function PaperWorkspace({ tab, evalTarget }: PaperWorkspaceProps) {
         <PaperIndexDrawer {...indexDrawerProps} />
 
         <main ref={mainRef} className="relative min-h-0 min-w-0 flex-1">
+          {tab.isImageOnly &&
+            layoutParserConfig.autoSuggestComplexPages &&
+            !complexBannerDismissed && (
+              <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-paper-goldborder/80 bg-paper-card/92 px-3 py-1.5 text-xs shadow-float backdrop-blur-md">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
+                <span className="whitespace-nowrap text-paper-ink">{t('layout.complexBanner')}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (layoutParserConfig.engine === 'builtin') {
+                      if (onOpenLayoutSettings) onOpenLayoutSettings();
+                      else setTranslateSettingsOpen(true);
+                    } else {
+                      showToast({ key: 'layout.complexStubNotice' });
+                    }
+                  }}
+                  className="rounded-full bg-paper-goldbg px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft"
+                >
+                  {t('layout.complexAction')}
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('common.close')}
+                  onClick={() => setComplexBannerDismissed(true)}
+                  className="rounded-full p-0.5 text-paper-muted transition-colors hover:text-paper-ink"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
           {searchOpen && (
             <div className="absolute right-4 top-3 z-30 flex items-center gap-1 rounded-xl border border-paper-border bg-paper-card px-2.5 py-1.5 text-xs shadow-float">
               <Search className="h-3.5 w-3.5 text-paper-muted" />

@@ -135,7 +135,7 @@ export function TopBar({
   const rightPanelTitle = `${t('dock.tabTerms')} / ${t('dock.tabPins')} · ${t('dock.toggle')}`;
 
   return (
-    <header className="relative z-20 flex h-11 shrink-0 items-center gap-1.5 border-b border-paper-border bg-paper-card px-2.5">
+    <header className="relative z-20 flex h-11 shrink-0 items-center gap-1.5 border-b border-paper-border/80 bg-paper-card/92 px-2.5 backdrop-blur-md">
       <button
         type="button"
         aria-pressed={drawerOpen}

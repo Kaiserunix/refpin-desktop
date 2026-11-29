@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
+  Cloud,
   Cpu,
   KeyRound,
+  Languages,
+  Layers,
   Loader2,
   RefreshCw,
   Server,
@@ -13,8 +16,11 @@ import {
 import clsx from 'clsx';
 import {
   TRANSLATE_PRESETS,
+  type CloudSyncConfig,
+  type LayoutParserConfig,
   type OllamaModelInfo,
   type RubyTermMode,
+  type SettingsSectionTab,
   type TranslateProfile,
   type TranslateProviderKind,
 } from '../../domain/desktop';
@@ -26,10 +32,14 @@ import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTranslationStore } from '../../state/translationStore';
 import { ModalDialog } from '../../ui/ModalDialog';
+import { RefPinLogoMark } from '../reader/RefPinLogoMark';
+import { CloudSyncSettingsPanel } from './CloudSyncSettingsPanel';
+import { LayoutEngineSettingsPanel } from './LayoutEngineSettingsPanel';
 
 interface Props {
   open: boolean;
   onClose: () => void;
+  initialTab?: SettingsSectionTab;
 }
 
 interface OllamaTagsResponse {
@@ -88,16 +98,26 @@ function formatByteSize(bytes?: number): string | null {
   return `${Math.round(mb)} MB`;
 }
 
-export function TranslateSettingsDialog({ open, onClose }: Props) {
+export function TranslateSettingsDialog({ open, onClose, initialTab = 'translation' }: Props) {
   const { locale, t } = useI18n();
   const titleId = useId();
+  const tabTranslationId = useId();
+  const tabLayoutId = useId();
+  const tabSyncId = useId();
   const baseUrlInputRef = useRef<HTMLInputElement>(null);
 
   const profile = usePreferencesStore((s) => s.translateProfile);
   const setTranslateProfile = usePreferencesStore((s) => s.setTranslateProfile);
+  const layoutParserConfig = usePreferencesStore((s) => s.layoutParserConfig);
+  const setLayoutParserConfig = usePreferencesStore((s) => s.setLayoutParserConfig);
+  const cloudSyncConfig = usePreferencesStore((s) => s.cloudSyncConfig);
+  const setCloudSyncConfig = usePreferencesStore((s) => s.setCloudSyncConfig);
   const showToast = useOverlayStore((s) => s.showToast);
 
+  const [sectionTab, setSectionTab] = useState<SettingsSectionTab>(initialTab);
   const [draft, setDraft] = useState<TranslateProfile>(profile);
+  const [layoutDraft, setLayoutDraft] = useState<LayoutParserConfig>(layoutParserConfig);
+  const [syncDraft, setSyncDraft] = useState<CloudSyncConfig>(cloudSyncConfig);
   const draftBaseUrlRef = useRef(profile.apiBaseUrl);
   draftBaseUrlRef.current = draft.apiBaseUrl;
 
@@ -124,7 +144,10 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
   // Sync draft state whenever dialog opens so external 1-click changes are reflected accurately
   useEffect(() => {
     if (!open) return;
+    setSectionTab(initialTab);
     setDraft(profile);
+    setLayoutDraft(layoutParserConfig);
+    setSyncDraft(cloudSyncConfig);
     setTestResult(null);
     setCacheNotice(null);
     if (profile.providerKind === 'openai_compat') {
@@ -134,7 +157,7 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
         apiKey: profile.apiKey,
       };
     }
-  }, [open, profile]);
+  }, [open, initialTab, profile, layoutParserConfig, cloudSyncConfig]);
 
   const probeOllama = useCallback(async (baseUrl?: string) => {
     setOllamaProbing(true);
@@ -239,6 +262,8 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
             rubyTermMode,
           };
     setTranslateProfile(sanitized);
+    setLayoutParserConfig(layoutDraft);
+    setCloudSyncConfig(syncDraft);
     showToast(t('settings.saved'));
     onClose();
   };
@@ -326,22 +351,99 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
       className="w-[min(33rem,94vw)] max-h-[90vh] overflow-y-auto"
     >
       <form onSubmit={handleSave} className="p-5 text-xs text-paper-ink">
-        {/* Header */}
+        {/* Header aligned with RefPin Logo D optical design language */}
         <div className="flex items-center justify-between gap-2">
-          <h1 id={titleId} className="text-sm font-semibold text-paper-ink">
-            {t('translate.settings')}
-          </h1>
+          <div className="flex items-center gap-2">
+            <RefPinLogoMark variant="micro" className="h-5 w-5" />
+            <h1 id={titleId} className="text-sm font-semibold tracking-tight text-paper-ink">
+              {t('settings.dialogTitle')}
+            </h1>
+          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={t('common.close')}
-            className="rounded-md p-1 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+            className="rounded-lg p-1 text-paper-muted transition-colors hover:bg-paper-bg hover:text-paper-ink"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <p className="mt-1.5 leading-relaxed text-paper-muted">{t('translate.sqliteHint')}</p>
+        {/* Unified 3-Section Settings Tabs (shape-indicated via aria-selected) */}
+        <div
+          role="tablist"
+          aria-label={t('settings.dialogTitle')}
+          className="mt-3 flex items-center gap-1 border-b border-paper-border/80"
+        >
+          {(
+            [
+              {
+                id: 'translation' as const,
+                htmlId: tabTranslationId,
+                label: t('settings.tabTranslation'),
+                icon: Languages,
+              },
+              {
+                id: 'layout' as const,
+                htmlId: tabLayoutId,
+                label: t('settings.tabLayout'),
+                icon: Layers,
+              },
+              {
+                id: 'sync' as const,
+                htmlId: tabSyncId,
+                label: t('settings.tabSync'),
+                icon: Cloud,
+              },
+            ] as const
+          ).map(({ id, htmlId, label, icon: Icon }) => {
+            const active = sectionTab === id;
+            return (
+              <button
+                key={id}
+                id={htmlId}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSectionTab(id)}
+                className={clsx(
+                  'refpin-tab-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium transition-colors',
+                  active ? 'text-paper-goldtext' : 'text-paper-muted hover:text-paper-ink',
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          role="tabpanel"
+          aria-labelledby={tabLayoutId}
+          hidden={sectionTab !== 'layout'}
+        >
+          {sectionTab === 'layout' && (
+            <LayoutEngineSettingsPanel draft={layoutDraft} onChange={setLayoutDraft} />
+          )}
+        </div>
+
+        <div
+          role="tabpanel"
+          aria-labelledby={tabSyncId}
+          hidden={sectionTab !== 'sync'}
+        >
+          {sectionTab === 'sync' && (
+            <CloudSyncSettingsPanel draft={syncDraft} onChange={setSyncDraft} />
+          )}
+        </div>
+
+        <div
+          role="tabpanel"
+          aria-labelledby={tabTranslationId}
+          hidden={sectionTab !== 'translation'}
+        >
+        <p className="mt-3 leading-relaxed text-paper-muted">{t('translate.sqliteHint')}</p>
 
         {/* Provider Mode Tabs */}
         <div className="mt-3.5">
@@ -851,38 +953,43 @@ export function TranslateSettingsDialog({ open, onClose }: Props) {
             {cacheNotice}
           </div>
         )}
+        </div>
 
         {/* Footer Actions */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-paper-border pt-3">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-paper-border/80 pt-3">
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={testing}
-              onClick={() => void handleTest()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border px-2.5 py-1.5 text-paper-ink transition hover:bg-paper-bg disabled:opacity-50"
-            >
-              {testing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" />
-              ) : (
-                <Check className="h-3.5 w-3.5 text-paper-gold" />
-              )}
-              {testing ? t('translate.testingConnection') : t('translate.testConnection')}
-            </button>
+            {sectionTab === 'translation' && (
+              <>
+                <button
+                  type="button"
+                  disabled={testing}
+                  onClick={() => void handleTest()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-paper-border px-2.5 py-1.5 text-paper-ink transition-colors hover:bg-paper-bg disabled:opacity-50"
+                >
+                  {testing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5 text-paper-gold" />
+                  )}
+                  {testing ? t('translate.testingConnection') : t('translate.testConnection')}
+                </button>
 
-            <button
-              type="button"
-              disabled={clearingCache}
-              onClick={() => void handleClearCache()}
-              title={t('translate.clearCacheAll')}
-              className="inline-flex items-center gap-1 rounded-lg border border-paper-border px-2.5 py-1.5 text-paper-muted transition hover:border-paper-goldborder hover:bg-paper-bg hover:text-paper-ink disabled:opacity-50"
-            >
-              {clearingCache ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" />
-              )}
-              {t('translate.clearCache')}
-            </button>
+                <button
+                  type="button"
+                  disabled={clearingCache}
+                  onClick={() => void handleClearCache()}
+                  title={t('translate.clearCacheAll')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-paper-border px-2.5 py-1.5 text-paper-muted transition-colors hover:border-paper-goldborder hover:bg-paper-bg hover:text-paper-ink disabled:opacity-50"
+                >
+                  {clearingCache ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  {t('translate.clearCache')}
+                </button>
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

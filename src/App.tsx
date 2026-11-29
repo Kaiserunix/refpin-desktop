@@ -27,6 +27,7 @@ import {
 } from './services/paperSession';
 import { TabBar } from './features/tabs/TabBar';
 import { LandingView } from './features/reader/LandingView';
+import type { RefPinLogoState } from './features/reader/RefPinLogoMark';
 import { PaperWorkspace, type EvalTargetConfig } from './features/reader/PaperWorkspace';
 import { TranslateSettingsDialog } from './features/translation/TranslateSettingsDialog';
 import { ExplainPopover } from './features/explain/ExplainPopover';
@@ -195,6 +196,10 @@ export default function App() {
 
   const [recent, setRecent] = useState<RecentPaperRecord[]>([]);
   const [evalTarget, setEvalTarget] = useState<EvalTargetConfig | null>(null);
+  const [landingDemoState, setLandingDemoState] = useState<RefPinLogoState | null>(null);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'translation' | 'layout' | 'sync'>(
+    'translation',
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -221,6 +226,22 @@ export default function App() {
       if (!active) return;
 
       const evalQuery = parseDevEvalQuery();
+      if (!evalQuery && import.meta.env.DEV && typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        const demoTheme = params.get('landingTheme') ?? params.get('theme');
+        if (demoTheme === 'light' || demoTheme === 'sepia' || demoTheme === 'dark') {
+          usePreferencesStore.getState().setTheme(demoTheme);
+        }
+        const demo = params.get('landingDemo');
+        if (demo === 'empty' || demo === 'hovering' || demo === 'entering') {
+          setLandingDemoState(demo);
+        }
+        const openSettings = params.get('openSettings');
+        if (openSettings === 'translation' || openSettings === 'layout' || openSettings === 'sync') {
+          setSettingsInitialTab(openSettings);
+          useOverlayStore.getState().setTranslateSettingsOpen(true);
+        }
+      }
       if (evalQuery) {
         window.__REFPIN_EVAL_READY__ = false;
         const prefs = usePreferencesStore.getState();
@@ -438,19 +459,30 @@ export default function App() {
             key={activeTab.id}
             tab={activeTab}
             evalTarget={evalTarget?.tabId === activeTab.id ? evalTarget : null}
+            onOpenLayoutSettings={() => {
+              setSettingsInitialTab('layout');
+              setTranslateSettingsOpen(true);
+            }}
           />
         ) : (
           <LandingView
             recent={recent}
             onPickLocal={() => void handleOpenLocalPicker()}
             onDropFile={(file) => void openPdfFromFile(file)}
+            onDropPaths={(paths) => {
+              for (const path of paths) void openPdfFromPath(path);
+            }}
             onOpenSample={(id) => void openSamplePaper(id)}
             onOpenRecent={handleOpenRecent}
             onDeleteRecent={(hash) => void handleDeleteRecent(hash)}
             onOpenRemote={openRemotePaperInput}
-            onOpenTranslateSettings={() => setTranslateSettingsOpen(true)}
+            onOpenTranslateSettings={() => {
+              setSettingsInitialTab('translation');
+              setTranslateSettingsOpen(true);
+            }}
             onOpenBackup={() => setBackupOpen(true)}
             onOpenShortcuts={() => setShortcutsOpen(true)}
+            demoState={landingDemoState}
           />
         )}
       </div>
@@ -470,6 +502,7 @@ export default function App() {
 
       <TranslateSettingsDialog
         open={translateSettingsOpen}
+        initialTab={settingsInitialTab}
         onClose={() => setTranslateSettingsOpen(false)}
       />
       <BackupDialog

@@ -6,6 +6,7 @@ import type {
   RecentPaperRecord,
   RemotePdfPayload,
   SseChunkPayload,
+  WindowDragDropEvent,
 } from '../domain/desktop';
 
 export interface HttpJsonReply {
@@ -321,6 +322,49 @@ export const desktopAdapter = {
     });
     if (!result) return [];
     return Array.isArray(result) ? result : [result];
+  },
+
+  async pickDirectory(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const result = await open({
+      directory: true,
+      multiple: false,
+    });
+    return typeof result === 'string' && result.trim() ? result : null;
+  },
+
+  async subscribeWindowDragDrop(
+    handler: (event: WindowDragDropEvent) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    try {
+      const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+      const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (!payload) return;
+        const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+        const position =
+          'position' in payload && payload.position
+            ? {
+                x: payload.position.x / dpr,
+                y: payload.position.y / dpr,
+              }
+            : undefined;
+        if (payload.type === 'enter') {
+          handler({ type: 'enter', position, paths: payload.paths });
+        } else if (payload.type === 'over') {
+          handler({ type: 'over', position });
+        } else if (payload.type === 'drop') {
+          handler({ type: 'drop', position, paths: payload.paths });
+        } else {
+          handler({ type: 'leave' });
+        }
+      });
+      return unlisten;
+    } catch {
+      return () => {};
+    }
   },
 
   async readPdfFile(path: string): Promise<ArrayBuffer> {
@@ -839,6 +883,18 @@ export const desktopAdapter = {
             ? {
                 ...rawPrefs.translateProfile,
                 apiKey: includeApiKey ? rawPrefs.translateProfile.apiKey : '',
+              }
+            : undefined,
+          layoutParserConfig: rawPrefs.layoutParserConfig
+            ? {
+                ...rawPrefs.layoutParserConfig,
+                externalApiKey: includeApiKey ? rawPrefs.layoutParserConfig.externalApiKey : '',
+              }
+            : undefined,
+          cloudSyncConfig: rawPrefs.cloudSyncConfig
+            ? {
+                ...rawPrefs.cloudSyncConfig,
+                webdavPassword: '',
               }
             : undefined,
         }

@@ -1,0 +1,302 @@
+import { useState } from 'react';
+import { Check, Cloud, Cpu, Download, Loader2, Sparkles, Zap } from 'lucide-react';
+import clsx from 'clsx';
+import type {
+  ExternalParserPreset,
+  LayoutEngineKind,
+  LayoutParserConfig,
+} from '../../domain/desktop';
+import { useI18n } from '../../i18n';
+import { desktopAdapter } from '../../platform/desktopAdapter';
+
+interface LayoutEngineSettingsPanelProps {
+  draft: LayoutParserConfig;
+  onChange: (next: LayoutParserConfig) => void;
+}
+
+const PRESET_ENDPOINTS: Record<ExternalParserPreset, string> = {
+  mineru: 'http://127.0.0.1:8000',
+  babeldoc: 'http://127.0.0.1:8080',
+  docling: 'http://127.0.0.1:5001',
+  custom: '',
+};
+
+const PRESET_LABELS: Array<{ id: ExternalParserPreset; label: string }> = [
+  { id: 'mineru', label: 'MinerU' },
+  { id: 'babeldoc', label: 'BabelDOC' },
+  { id: 'docling', label: 'Docling' },
+  { id: 'custom', label: 'Custom' },
+];
+
+const fieldClass =
+  'mt-1 w-full rounded-lg border border-paper-border bg-paper-bg px-2.5 py-1.5 text-xs text-paper-ink outline-none transition-colors focus:border-paper-gold';
+
+export function LayoutEngineSettingsPanel({ draft, onChange }: LayoutEngineSettingsPanelProps) {
+  const { t } = useI18n();
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [onnxNotice, setOnnxNotice] = useState<string | null>(null);
+
+  const selectEngine = (engine: LayoutEngineKind) => {
+    setProbeResult(null);
+    setOnnxNotice(null);
+    onChange({ ...draft, engine });
+  };
+
+  const handlePresetSelect = (preset: ExternalParserPreset) => {
+    setProbeResult(null);
+    const defaultEndpoint = PRESET_ENDPOINTS[preset];
+    onChange({
+      ...draft,
+      externalPreset: preset,
+      externalEndpoint: defaultEndpoint || draft.externalEndpoint,
+    });
+  };
+
+  const handleProbeEndpoint = async () => {
+    const endpoint = draft.externalEndpoint.trim();
+    if (!endpoint) {
+      setProbeResult({ ok: false, msg: t('translate.invalidConfig') });
+      return;
+    }
+    setProbing(true);
+    setProbeResult(null);
+    try {
+      const reply = await desktopAdapter.getJson(endpoint, 4000);
+      if (reply.status > 0 && reply.status < 500) {
+        setProbeResult({ ok: true, msg: t('layout.testOk', { status: reply.status }) });
+      } else {
+        setProbeResult({
+          ok: false,
+          msg: t('layout.testFail', { reason: `HTTP ${reply.status || 'ERR'}` }),
+        });
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      setProbeResult({ ok: false, msg: t('layout.testFail', { reason }) });
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const cards: Array<{
+    kind: LayoutEngineKind;
+    title: string;
+    badge: string;
+    desc: string;
+    icon: typeof Zap;
+  }> = [
+    {
+      kind: 'builtin',
+      title: t('layout.builtinTitle'),
+      badge: t('layout.builtinBadge'),
+      desc: t('layout.builtinDesc'),
+      icon: Zap,
+    },
+    {
+      kind: 'local_onnx',
+      title: t('layout.onnxTitle'),
+      badge: t('layout.onnxBadge'),
+      desc: t('layout.onnxDesc'),
+      icon: Cpu,
+    },
+    {
+      kind: 'external_api',
+      title: t('layout.externalTitle'),
+      badge: t('layout.externalBadge'),
+      desc: t('layout.externalDesc'),
+      icon: Cloud,
+    },
+  ];
+
+  return (
+    <div className="mt-3.5 space-y-3">
+      <p className="leading-relaxed text-paper-muted">{t('layout.sectionHint')}</p>
+
+      <div role="radiogroup" aria-label={t('settings.tabLayout')} className="space-y-2">
+        {cards.map(({ kind, title, badge, desc, icon: Icon }) => {
+          const selected = draft.engine === kind;
+          return (
+            <div
+              key={kind}
+              className={clsx(
+                'rounded-xl border transition-colors',
+                selected
+                  ? 'border-paper-goldborder bg-paper-goldbg/55'
+                  : 'border-paper-border/80 bg-paper-bg/55 hover:border-paper-gold/45',
+              )}
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => selectEngine(kind)}
+                className="flex w-full items-start gap-3 p-3 text-left"
+              >
+                <span
+                  className={clsx(
+                    'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors',
+                    selected
+                      ? 'border-paper-goldborder bg-paper-goldbg text-paper-gold'
+                      : 'border-paper-border bg-paper-card text-paper-muted',
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="font-medium text-paper-ink">{title}</span>
+                    <span
+                      className={clsx(
+                        'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                        selected
+                          ? 'bg-paper-goldsoft text-paper-goldtext'
+                          : 'bg-paper-card text-paper-muted',
+                      )}
+                    >
+                      {badge}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-paper-muted">
+                    {desc}
+                  </span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={clsx(
+                    'mt-1 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+                    selected
+                      ? 'border-paper-gold bg-paper-gold text-white'
+                      : 'border-paper-border bg-paper-card',
+                  )}
+                >
+                  {selected && <Check className="h-2.5 w-2.5" />}
+                </span>
+              </button>
+
+              {/* Progressive disclosure: Local ONNX details */}
+              {selected && kind === 'local_onnx' && (
+                <div className="border-t border-paper-goldborder/40 px-3 pb-3 pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-paper-muted">
+                      <Sparkles className="h-3 w-3 text-paper-gold" />
+                      {draft.onnxModelReady ? t('layout.onnxReady') : 'DocLayout-YOLO · ONNX Runtime'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setOnnxNotice(t('layout.onnxPendingBackend'))}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-paper-goldborder bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold"
+                    >
+                      <Download className="h-3 w-3 text-paper-gold" />
+                      {t('layout.onnxDownload')}
+                    </button>
+                  </div>
+                  {onnxNotice && (
+                    <p
+                      role="status"
+                      className="mt-2 rounded-lg border border-paper-border/70 bg-paper-card/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted"
+                    >
+                      {onnxNotice}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Progressive disclosure: External MinerU / BabelDOC / Docling details */}
+              {selected && kind === 'external_api' && (
+                <div className="space-y-2.5 border-t border-paper-goldborder/40 px-3 pb-3 pt-2.5">
+                  <div>
+                    <span className="text-[11px] font-medium text-paper-muted">
+                      {t('layout.presetLabel')}
+                    </span>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {PRESET_LABELS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handlePresetSelect(preset.id)}
+                          className={clsx(
+                            'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
+                            draft.externalPreset === preset.id
+                              ? 'border-paper-gold bg-paper-card text-paper-goldtext'
+                              : 'border-paper-border bg-paper-card/60 text-paper-muted hover:text-paper-ink',
+                          )}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+                    <label className="block">
+                      <span className="text-[11px] font-medium text-paper-muted">
+                        {t('layout.endpointLabel')}
+                      </span>
+                      <input
+                        type="url"
+                        value={draft.externalEndpoint}
+                        onChange={(e) =>
+                          onChange({ ...draft, externalEndpoint: e.target.value })
+                        }
+                        placeholder="http://127.0.0.1:8000"
+                        className={fieldClass}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={probing}
+                      onClick={() => void handleProbeEndpoint()}
+                      className="inline-flex h-[30px] items-center justify-center gap-1.5 rounded-lg border border-paper-border bg-paper-card px-2.5 text-[11px] font-medium text-paper-ink transition-colors hover:border-paper-gold disabled:opacity-50"
+                    >
+                      {probing && <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />}
+                      {t('layout.testEndpoint')}
+                    </button>
+                  </div>
+
+                  <label className="block">
+                    <span className="text-[11px] font-medium text-paper-muted">
+                      {t('layout.apiKeyLabel')}
+                    </span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={draft.externalApiKey}
+                      onChange={(e) => onChange({ ...draft, externalApiKey: e.target.value })}
+                      placeholder="••••••••"
+                      className={fieldClass}
+                    />
+                  </label>
+
+                  {probeResult && (
+                    <p
+                      role="status"
+                      className={clsx(
+                        'rounded-lg border px-2.5 py-1.5 text-[11px]',
+                        probeResult.ok
+                          ? 'border-paper-goldborder bg-paper-card text-paper-goldtext'
+                          : 'border-paper-border bg-paper-card/80 text-paper-muted',
+                      )}
+                    >
+                      {probeResult.msg}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-paper-border/75 bg-paper-bg/45 px-3 py-2 text-[11px] text-paper-ink">
+        <input
+          type="checkbox"
+          checked={draft.autoSuggestComplexPages}
+          onChange={(e) => onChange({ ...draft, autoSuggestComplexPages: e.target.checked })}
+          className="h-3.5 w-3.5 accent-amber-600"
+        />
+        <span>{t('layout.autoSuggest')}</span>
+      </label>
+    </div>
+  );
+}

@@ -1,8 +1,9 @@
 import clsx from 'clsx';
-import { FileText, FolderOpen, Home, Loader2, Plus, X } from 'lucide-react';
+import { FileText, FolderOpen, Loader2, Plus, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useTabsStore } from '../../state/tabsStore';
 import { abortTabJob } from '../../services/paperSession';
+import { RefPinLogoMark } from '../reader/RefPinLogoMark';
 
 interface TabBarProps {
   onOpenLocalPicker: () => void;
@@ -28,14 +29,14 @@ export function TabBar({ onOpenLocalPicker }: TabBarProps) {
         role="tab"
         title={t('reader.home')}
         className={clsx(
-          'flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition',
+          'flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors',
           activeTabId === null
-            ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-border'
+            ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-paper-border/90'
             : 'text-paper-muted hover:bg-paper-card/60 hover:text-paper-ink',
         )}
       >
-        <Home className="h-3.5 w-3.5 text-paper-gold" />
-        <span>RefPin</span>
+        <RefPinLogoMark variant="micro" className="h-4 w-4" />
+        <span className="tracking-wide">RefPin</span>
       </button>
 
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">

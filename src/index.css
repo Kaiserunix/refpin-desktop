@@ -25,6 +25,18 @@
   --ruler-scrim: rgb(28 25 23 / 4.5%);
   --ruler-band: rgb(217 119 6 / 5%);
   --ruler-border: rgb(217 119 6 / 42%);
+  /* Logo D optical glass tokens (Light) */
+  --logo-ivory-hi: rgb(58 54 48 / 72%);
+  --logo-ivory-mid: rgb(92 84 74 / 22%);
+  --logo-ivory-lo: rgb(92 84 74 / 5%);
+  --logo-amber-hi: rgb(208 134 28 / 92%);
+  --logo-amber-mid: rgb(224 152 44 / 40%);
+  --logo-amber-lo: rgb(208 134 28 / 11%);
+  --logo-core-hi: rgb(226 154 46 / 90%);
+  --logo-core-lo: rgb(196 122 24 / 40%);
+  --logo-slot-stroke: rgb(196 128 26 / 34%);
+  --logo-line: #ffffff;
+  --logo-halo: radial-gradient(circle at 50% 42%, rgb(217 148 48 / 10%) 0%, transparent 62%);
 }
 
 :root[data-theme='sepia'] {
@@ -45,6 +57,18 @@
   --ruler-scrim: rgb(41 35 30 / 6%);
   --ruler-band: rgb(194 106 5 / 6%);
   --ruler-border: rgb(194 106 5 / 44%);
+  /* Logo D optical glass tokens (Sepia) */
+  --logo-ivory-hi: rgb(82 66 48 / 76%);
+  --logo-ivory-mid: rgb(120 100 76 / 24%);
+  --logo-ivory-lo: rgb(120 100 76 / 6%);
+  --logo-amber-hi: rgb(196 122 24 / 92%);
+  --logo-amber-mid: rgb(212 142 40 / 44%);
+  --logo-amber-lo: rgb(196 122 24 / 12%);
+  --logo-core-hi: rgb(216 142 38 / 90%);
+  --logo-core-lo: rgb(186 114 22 / 42%);
+  --logo-slot-stroke: rgb(186 118 26 / 36%);
+  --logo-line: #fffaf0;
+  --logo-halo: radial-gradient(circle at 50% 42%, rgb(196 132 42 / 13%) 0%, transparent 62%);
 }
 
 :root[data-theme='dark'] {
@@ -65,6 +89,18 @@
   --ruler-scrim: rgb(0 0 0 / 24%);
   --ruler-band: rgb(245 158 11 / 7%);
   --ruler-border: rgb(245 158 11 / 46%);
+  /* Logo D optical glass tokens (Dark) */
+  --logo-ivory-hi: rgb(252 248 240 / 90%);
+  --logo-ivory-mid: rgb(236 229 218 / 30%);
+  --logo-ivory-lo: rgb(210 200 188 / 6%);
+  --logo-amber-hi: rgb(255 212 130 / 94%);
+  --logo-amber-mid: rgb(228 156 58 / 46%);
+  --logo-amber-lo: rgb(184 108 24 / 10%);
+  --logo-core-hi: rgb(255 204 102 / 94%);
+  --logo-core-lo: rgb(218 140 36 / 52%);
+  --logo-slot-stroke: rgb(245 195 108 / 34%);
+  --logo-line: #fff6dc;
+  --logo-halo: radial-gradient(circle at 50% 42%, rgb(228 164 72 / 12%) 0%, transparent 62%);
 }
 
 .pdf-image {
@@ -468,6 +504,211 @@ select:focus-visible,
 
 .animate-fade-in-up {
   animation: fadeInUp 0.14s ease-out;
+}
+
+/* Frameless Landing Page & Logo D optical glass choreography */
+.refpin-landing-canvas {
+  background-image: var(--logo-halo);
+  background-repeat: no-repeat;
+}
+
+.refpin-landing-canvas::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 40;
+  box-shadow:
+    inset 0 0 0 1.5px rgb(var(--paper-gold-rgb) / 56%),
+    inset 0 0 54px rgb(var(--paper-gold-rgb) / 18%);
+  transition: opacity 260ms ease;
+}
+
+.refpin-landing-canvas[data-drag-state='hovering']::after {
+  opacity: 1;
+}
+
+@keyframes refpinShellBreathe {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes refpinSlotPulse {
+  0%,
+  100% {
+    opacity: 0.32;
+  }
+  50% {
+    opacity: 0.78;
+  }
+}
+
+@keyframes refpinRippleBurst {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.88;
+  }
+  100% {
+    transform: scale(3.2);
+    opacity: 0;
+  }
+}
+
+@keyframes refpinCoreBloom {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  45% {
+    opacity: 0.48;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.48);
+  }
+}
+
+.refpin-logo-shell {
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .refpin-logo-hero[data-logo-state='empty'] .refpin-logo-shell {
+    animation: refpinShellBreathe 5.8s ease-in-out infinite;
+  }
+  .refpin-logo-hero[data-logo-state='hovering'] .refpin-logo-slot {
+    animation: refpinSlotPulse 1.6s ease-in-out infinite;
+  }
+  .refpin-logo-hero[data-logo-state='entering'] .refpin-logo-ripple {
+    animation: refpinRippleBurst 760ms ease-out 140ms forwards;
+  }
+  .refpin-logo-hero[data-logo-state='entering'] .refpin-logo-bloom {
+    animation: refpinCoreBloom 820ms ease-out 80ms forwards;
+  }
+}
+
+.refpin-logo-hero {
+  --logo-proximity: 0;
+}
+
+.refpin-logo-wing-left,
+.refpin-logo-wing-right {
+  transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease;
+}
+
+.refpin-logo-hero[data-logo-state='hovering'] .refpin-logo-wing-left {
+  transform: translate(calc(-4px - var(--logo-proximity) * 5px), 1px);
+}
+
+.refpin-logo-hero[data-logo-state='hovering'] .refpin-logo-wing-right {
+  transform: translate(calc(4px + var(--logo-proximity) * 5px), -1px);
+}
+
+.refpin-logo-slot {
+  opacity: 0;
+  transition: opacity 260ms ease;
+}
+
+.refpin-logo-hero[data-logo-state='hovering'] .refpin-logo-slot {
+  opacity: calc(0.45 + var(--logo-proximity) * 0.55);
+}
+
+.refpin-logo-core {
+  transform-origin: 99px 101px;
+  opacity: 0;
+  transform: scale(0.9);
+  transition:
+    opacity 260ms ease,
+    transform 340ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.refpin-logo-hero[data-logo-state='entering'] .refpin-logo-core {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.refpin-logo-line {
+  stroke-dasharray: 42;
+  stroke-dashoffset: 42;
+  opacity: 0;
+  transition:
+    stroke-dashoffset 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease;
+}
+
+.refpin-logo-hero[data-logo-state='entering'] .refpin-logo-line-1 {
+  stroke-dashoffset: 0;
+  opacity: 0.96;
+  transition-delay: 100ms;
+}
+
+.refpin-logo-hero[data-logo-state='entering'] .refpin-logo-line-2 {
+  stroke-dashoffset: 0;
+  opacity: 0.96;
+  transition-delay: 185ms;
+}
+
+.refpin-logo-hero[data-logo-state='entering'] .refpin-logo-line-3 {
+  stroke-dashoffset: 0;
+  opacity: 0.96;
+  transition-delay: 270ms;
+}
+
+.refpin-logo-orb {
+  transform-origin: 146px 47px;
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 280ms ease;
+}
+
+.refpin-logo-hero[data-logo-state='empty'] .refpin-logo-orb {
+  opacity: 0.54;
+  transform: scale(0.86);
+}
+
+.refpin-logo-hero[data-logo-state='hovering'] .refpin-logo-orb {
+  opacity: 0.92;
+  transform: scale(calc(1 + var(--logo-proximity) * 0.12));
+}
+
+.refpin-logo-hero[data-logo-state='entering'] .refpin-logo-orb {
+  opacity: 1;
+  transform: scale(1.14);
+}
+
+.refpin-logo-ripple,
+.refpin-logo-bloom {
+  opacity: 0;
+  transform-origin: center;
+}
+
+.refpin-logo-ripple {
+  transform-origin: 146px 47px;
+}
+
+.refpin-logo-bloom {
+  transform-origin: 100px 100px;
+}
+
+/* Accessible settings tabs with shape indicator (WCAG 1.4.1 / Forced Colors safe) */
+.refpin-tab-btn {
+  position: relative;
+}
+
+.refpin-tab-btn[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset-inline: 10px;
+  inset-block-end: 0;
+  border-block-end: 2px solid rgb(var(--paper-gold-rgb));
+  border-radius: 999px;
 }
 
 /* PDF.js transparent text selection layer */

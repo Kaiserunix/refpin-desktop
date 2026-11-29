@@ -24,6 +24,60 @@ export type TranslateProviderKind = 'openai_compat' | 'ollama' | 'deterministic_
 export type RubyTermMode = 'smart' | 'underline' | 'all' | 'off';
 export type RightSidebarTab = 'terms' | 'pins';
 export type ReaderSourceMode = 'translated' | 'bilingual';
+export type SettingsSectionTab = 'translation' | 'layout' | 'sync';
+export type LayoutEngineKind = 'builtin' | 'local_onnx' | 'external_api';
+export type ExternalParserPreset = 'mineru' | 'babeldoc' | 'docling' | 'custom';
+export type CloudSyncMode = 'off' | 'folder' | 'webdav';
+
+export interface WindowDragDropEvent {
+  type: 'enter' | 'over' | 'drop' | 'leave';
+  position?: { x: number; y: number };
+  paths?: string[];
+}
+
+export interface LayoutParserConfig {
+  engine: LayoutEngineKind;
+  onnxModelReady: boolean;
+  externalPreset: ExternalParserPreset;
+  externalEndpoint: string;
+  externalApiKey: string;
+  autoSuggestComplexPages: boolean;
+}
+
+export const DEFAULT_LAYOUT_PARSER_CONFIG: LayoutParserConfig = {
+  engine: 'builtin',
+  onnxModelReady: false,
+  externalPreset: 'mineru',
+  externalEndpoint: 'http://127.0.0.1:8000',
+  externalApiKey: '',
+  autoSuggestComplexPages: true,
+};
+
+export interface CloudSyncConfig {
+  mode: CloudSyncMode;
+  folderPath: string;
+  webdavUrl: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  encryptE2e: boolean;
+  syncNotes: boolean;
+  syncTranslations: boolean;
+  syncPdfCache: boolean;
+  lastSyncedAt: number | null;
+}
+
+export const DEFAULT_CLOUD_SYNC_CONFIG: CloudSyncConfig = {
+  mode: 'off',
+  folderPath: '',
+  webdavUrl: '',
+  webdavUsername: '',
+  webdavPassword: '',
+  encryptE2e: false,
+  syncNotes: true,
+  syncTranslations: true,
+  syncPdfCache: false,
+  lastSyncedAt: null,
+};
 
 export interface TermLookupPayload {
   /** Stable dedup key for history trail (e.g. `id:scaled-dot-product-attention`, `gloss:MHA`, `sym:d_k`) */
@@ -237,6 +291,8 @@ export interface ArchiveBackupPayload {
     scholarLookupEnabled?: boolean;
     keepFigureColor?: boolean;
     translateProfile?: Partial<TranslateProfile>;
+    layoutParserConfig?: Partial<LayoutParserConfig>;
+    cloudSyncConfig?: Partial<CloudSyncConfig>;
   };
   kv?: Record<string, unknown>;
 }
