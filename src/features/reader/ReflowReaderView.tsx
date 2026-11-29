@@ -1,7 +1,60 @@
-import { forwardRef, useImperativeHandle } from 'react';
-import type { PaperTabSession, RubyTermMode, TermLookupPayload } from '../../domain/desktop';
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react';
+import clsx from 'clsx';
+import {
+  AlertCircle,
+  BookOpen,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Loader2,
+  Play,
+  RefreshCw,
+  Settings,
+  Square,
+} from 'lucide-react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type {
+  PaperTabSession,
+  ReaderSourceMode,
+  RubyTermMode,
+  TermLookupPayload,
+} from '../../domain/desktop';
+import {
+  extractPdfPageBlocks,
+  type PdfParagraphBlock,
+  type TranslatedBlock,
+} from '../../engine/pdfParagraphs';
+import { useI18n } from '../../i18n';
+import { isProfileReadyForTranslation } from '../../services/desktopTranslator';
 import type { DesktopTranslationController } from '../../services/useDesktopTranslation';
-import type { NormalizedRect, PaperAsset, ReaderMention } from '../../types/paper';
+import { useLayoutStore } from '../../state/layoutStore';
+import { usePreferencesStore } from '../../state/preferencesStore';
+import type {
+  GlossaryEntry,
+  NormalizedRect,
+  PageLayoutZones,
+  PaperAsset,
+  ReaderMention,
+  RichSegment,
+} from '../../types/paper';
+import { OverlayRichText } from './OverlayRichText';
+import {
+  ReaderAssetCard,
+  buildFallbackTermPayloadFromClick,
+  interleavePageContent,
+  type ReaderFlowItem,
+} from './ReaderAssetCard';
 
 export interface ReflowReaderHandle {
   scrollToPage: (pageNumber: number, rect?: NormalizedRect) => void;
@@ -22,22 +75,1141 @@ export interface ReflowReaderViewProps {
   onTermClick: (payload: TermLookupPayload, el: HTMLElement) => void;
 }
 
+type TranslationControllerWithOptionalPage = DesktopTranslationController & {
+  translatePage?: (pageNumber: number) => void | Promise<void>;
+};
+
+/**
+ * Multi-tab isolated fallback block cache keyed per PDFDocumentProxy (AGENTS.md Rule #2).
+ * Used only for pages not yet populated in `translation.blocksByPage` so scrolling never shows blank gaps.
+ */
+const fallbackBlocksCache = new WeakMap<PDFDocumentProxy, Map<number, PdfParagraphBlock[]>>();
+
+function getCachedFallbackBlocks(
+  pdfDoc: PDFDocumentProxy | null | undefined,
+  pageNumber: number,
+): PdfParagraphBlock[] | undefined {
+  if (!pdfDoc) return undefined;
+  return fallbackBlocksCache.get(pdfDoc)?.get(pageNumber);
+}
+
+function setCachedFallbackBlocks(
+  pdfDoc: PDFDocumentProxy,
+  pageNumber: number,
+  blocks: PdfParagraphBlock[],
+): void {
+  let docMap = fallbackBlocksCache.get(pdfDoc);
+  if (!docMap) {
+    docMap = new Map();
+    fallbackBlocksCache.set(pdfDoc, docMap);
+  }
+  docMap.set(pageNumber, blocks);
+}
+
+/**
+ * Strips `<rt>` ruby annotations from heading segments while preserving text,
+ * citations, and inline math so H1/H2/H3 headings stay clean and ruby-free.
+ */
+function sanitizeHeadingSegments(segments?: RichSegment[]): RichSegment[] | undefined {
+  if (!segments?.length) return segments;
+  return segments.map((seg) => {
+    if (seg.kind === 'ruby') {
+      return { kind: 'text', text: seg.text };
+    }
+    if (seg.kind === 'glossary' && seg.ruby) {
+      const { ruby: _removed, ...rest } = seg;
+      return rest;
+    }
+    return seg;
+  });
+}
+
+function isSubsectionHeading(text: string): boolean {
+  const trimmed = text.trim();
+  return /^(?:\d+\.\d+|[A-Z]\.\d+)/.test(trimmed);
+}
+
+function findNearestFlowItemId(items: ReaderFlowItem[], targetRect: NormalizedRect): string | null {
+  if (items.length === 0) return null;
+  const targetCy = targetRect.y + targetRect.height / 2;
+  const targetCx = targetRect.x + targetRect.width / 2;
+
+  let bestId: string | null = null;
+  let bestScore = Infinity;
+
+  for (const item of items) {
+    const r = item.rect;
+    const cy = r.y + r.height / 2;
+    const cx = r.x + r.width / 2;
+    const interW = Math.min(r.x + r.width, targetRect.x + targetRect.width) - Math.max(r.x, targetRect.x);
+    const interH =
+      Math.min(r.y + r.height, targetRect.y + targetRect.height) - Math.max(r.y, targetRect.y);
+    const overlapBonus = interW > 0 && interH > 0 ? -1 : 0;
+    const dist = Math.abs(cy - targetCy) + Math.abs(cx - targetCx) * 0.25 + overlapBonus;
+    if (dist < bestScore) {
+      bestScore = dist;
+      bestId = item.id;
+    }
+  }
+
+  return bestId;
+}
+
+interface ReaderParagraphBlockProps {
+  block: TranslatedBlock;
+  isPageTitle: boolean;
+  isHighlighted: boolean;
+  readerSourceMode: ReaderSourceMode;
+  rubyTermMode: RubyTermMode;
+  isExpandedOriginal: boolean;
+  isRetrying: boolean;
+  isTranslationRunning: boolean;
+  glossaryMap: Record<string, GlossaryEntry>;
+  onToggleOriginal: (blockId: string) => void;
+  onRetryBlock: (pageNumber: number, blockId: string) => void;
+  onMentionHover: (mention: ReaderMention, el: HTMLElement) => void;
+  onMentionLeave: () => void;
+  onMentionClick: (mention: ReaderMention, el: HTMLElement) => void;
+  onTermClick: (payload: TermLookupPayload, el: HTMLElement) => void;
+}
+
+const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
+  block,
+  isPageTitle,
+  isHighlighted,
+  readerSourceMode,
+  rubyTermMode,
+  isExpandedOriginal,
+  isRetrying,
+  isTranslationRunning,
+  glossaryMap,
+  onToggleOriginal,
+  onRetryBlock,
+  onMentionHover,
+  onMentionLeave,
+  onMentionClick,
+  onTermClick,
+}: ReaderParagraphBlockProps) {
+  const { t } = useI18n();
+
+  const hasTranslated = Boolean(block.translated && block.translated.trim().length > 0);
+  const differsFromSource =
+    hasTranslated && block.translated!.trim() !== block.text.trim();
+  const showOriginal =
+    differsFromSource &&
+    (readerSourceMode === 'bilingual' || isExpandedOriginal);
+  const canToggleOriginal = differsFromSource && readerSourceMode === 'translated';
+
+  const headingSegments = useMemo(
+    () => (block.isHeading ? sanitizeHeadingSegments(block.segments) : block.segments),
+    [block.isHeading, block.segments],
+  );
+
+  const handleRichMentionClick = useCallback(
+    (mention: ReaderMention, anchor: HTMLElement) => {
+      if ('targetKeys' in mention) {
+        onMentionClick(mention, anchor);
+        return;
+      }
+      const entry = glossaryMap[mention.term];
+      onTermClick(
+        {
+          key: `gloss:${mention.term}`,
+          sourceKind: 'glossary',
+          zh: mention.rawText || mention.term,
+          en: entry?.expansion || mention.term,
+          glossaryEntry: entry,
+          sourcePage: block.pageNumber,
+          sourceRect: block.rect,
+          sourceBlockId: block.id,
+          sourceBlockText: block.text,
+          translatedBlockText: block.translated,
+        },
+        anchor,
+      );
+    },
+    [block, glossaryMap, onMentionClick, onTermClick],
+  );
+
+  const handleContainerClick = useCallback(
+    (e: MouseEvent<HTMLElement>) => {
+      if (window.getSelection()?.toString().trim()) return;
+      const fallback = buildFallbackTermPayloadFromClick(
+        e.target as HTMLElement,
+        block,
+        glossaryMap,
+      );
+      if (fallback) {
+        e.stopPropagation();
+        onTermClick(fallback.payload, fallback.anchor);
+      }
+    },
+    [block, glossaryMap, onTermClick],
+  );
+
+  const richContent = (
+    <OverlayRichText
+      text={hasTranslated ? block.translated! : block.text}
+      segments={hasTranslated ? headingSegments : undefined}
+      rubyTermMode={block.isHeading ? 'off' : rubyTermMode}
+      isHeading={block.isHeading}
+      blockContext={{
+        pageNumber: block.pageNumber,
+        blockId: block.id,
+        rect: block.rect,
+        sourceText: block.text,
+        translatedText: block.translated,
+      }}
+      onMentionHover={onMentionHover}
+      onMentionLeave={onMentionLeave}
+      onMentionClick={handleRichMentionClick}
+      onTermClick={onTermClick}
+    />
+  );
+
+  const subHeading = block.isHeading && !isPageTitle && isSubsectionHeading(block.text);
+
+  return (
+    <div
+      data-reader-block-id={block.id}
+      data-reader-block-kind={
+        isPageTitle ? 'title' : block.isHeading ? 'heading' : block.isCaption ? 'caption' : 'body'
+      }
+      onClick={handleContainerClick}
+      className={clsx(
+        'group/para relative rounded-lg transition-all',
+        isPageTitle
+          ? 'mb-6 mt-1 px-2 py-1'
+          : block.isHeading
+            ? subHeading
+              ? 'mb-2.5 mt-6 px-1 py-0.5'
+              : 'mb-3 mt-7 px-1 py-0.5'
+            : block.isCaption
+              ? 'my-3 border-l-2 border-paper-border pl-3.5 py-0.5'
+              : 'mb-4 px-1 py-0.5',
+        isHighlighted && 'bg-paper-goldbg/45 ring-2 ring-paper-gold/55',
+      )}
+    >
+      {/* Inline hover/focus control strip in Translated-only mode */}
+      {(canToggleOriginal || block.error) && (
+        <div
+          className={clsx(
+            'mb-1 flex items-center justify-end gap-1.5 transition-opacity',
+            isExpandedOriginal || block.error
+              ? 'opacity-100'
+              : 'opacity-0 group-hover/para:opacity-100 group-focus-within/para:opacity-100',
+          )}
+        >
+          {block.error && (
+            <button
+              type="button"
+              disabled={isRetrying}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRetryBlock(block.pageNumber, block.id);
+              }}
+              title={block.error || t('translate.retryBlock')}
+              className="inline-flex items-center gap-1 rounded-md border border-paper-goldborder bg-paper-goldbg px-2 py-0.5 font-sans text-[11px] font-medium text-paper-goldtext transition hover:border-paper-gold disabled:opacity-50"
+            >
+              <RefreshCw className={clsx('h-3 w-3', isRetrying && 'animate-spin')} />
+              <span>{t('translate.blockError')}</span>
+            </button>
+          )}
+
+          {canToggleOriginal && (
+            <button
+              type="button"
+              data-reader-toggle-original={block.id}
+              aria-expanded={isExpandedOriginal}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleOriginal(block.id);
+              }}
+              className={clsx(
+                'inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-sans text-[11px] font-medium transition focus-visible:opacity-100',
+                isExpandedOriginal
+                  ? 'bg-paper-goldbg text-paper-goldtext'
+                  : 'bg-paper-bg/85 text-paper-muted hover:bg-paper-bg hover:text-paper-ink',
+              )}
+            >
+              {isExpandedOriginal ? (
+                <>
+                  <EyeOff className="h-3 w-3" />
+                  <span>{t('readerMode.hideOriginal')}</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3 w-3" />
+                  <span>{t('readerMode.showOriginal')}</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Main editorial typography block */}
+      {isPageTitle ? (
+        <h1 className="text-center font-serif text-[1.45rem] font-semibold leading-snug tracking-tight text-paper-ink">
+          {richContent}
+        </h1>
+      ) : block.isHeading ? (
+        subHeading ? (
+          <h3 className="text-left font-serif text-[1.06rem] font-semibold leading-snug tracking-tight text-paper-ink/95">
+            {richContent}
+          </h3>
+        ) : (
+          <h2 className="text-left font-serif text-[1.16rem] font-semibold leading-snug tracking-tight text-paper-ink">
+            {richContent}
+          </h2>
+        )
+      ) : block.isCaption ? (
+        <p className="font-serif text-[14px] leading-[1.72] text-paper-ink/85 text-justify [text-justify:inter-ideograph] [line-break:strict]">
+          {richContent}
+        </p>
+      ) : (
+        <p
+          className={clsx(
+            'font-serif text-[15.5px] leading-[1.85] text-justify [text-justify:inter-ideograph] [line-break:strict] sm:text-[16px]',
+            hasTranslated ? 'text-paper-ink' : 'text-paper-ink/75',
+          )}
+        >
+          {richContent}
+          {!hasTranslated && !block.error && isTranslationRunning && (
+            <span className="ml-2 inline-flex items-center gap-1 align-middle font-sans text-[11px] text-paper-muted">
+              <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
+              <span>{t('translate.busy')}</span>
+            </span>
+          )}
+        </p>
+      )}
+
+      {/* Soft indented left-bordered English original block */}
+      {showOriginal && (
+        <p
+          data-reader-original-text={block.id}
+          className={clsx(
+            'mt-2 border-l-2 border-paper-goldborder/70 pl-3.5 font-sans text-[13.5px] leading-[1.6] text-paper-muted',
+            isPageTitle && 'mx-auto max-w-[64ch] text-left',
+          )}
+        >
+          {block.text}
+        </p>
+      )}
+    </div>
+  );
+});
+
+interface ReaderPageSectionProps {
+  pageNumber: number;
+  totalPages: number;
+  flowItems: ReaderFlowItem[];
+  isObserved: boolean;
+  isExtracting: boolean;
+  isTranslationRunning: boolean;
+  pdfDoc: PDFDocumentProxy | null;
+  pinnedIdSet: Set<string>;
+  highlightedItemId: string | null;
+  readerSourceMode: ReaderSourceMode;
+  rubyTermMode: RubyTermMode;
+  expandedOriginalIds: Record<string, boolean>;
+  retryingIds: Record<string, boolean>;
+  glossaryMap: Record<string, GlossaryEntry>;
+  onToggleOriginal: (blockId: string) => void;
+  onRetryBlock: (pageNumber: number, blockId: string) => void;
+  onLocateInPdf: (page: number, rect?: NormalizedRect) => void;
+  onPinAsset: (asset: PaperAsset) => void;
+  onExplainAsset: (asset: PaperAsset) => void;
+  onMentionHover: (mention: ReaderMention, el: HTMLElement) => void;
+  onMentionLeave: () => void;
+  onMentionClick: (mention: ReaderMention, el: HTMLElement) => void;
+  onTermClick: (payload: TermLookupPayload, el: HTMLElement) => void;
+}
+
+const ReaderPageSection = memo(function ReaderPageSection({
+  pageNumber,
+  totalPages,
+  flowItems,
+  isObserved,
+  isExtracting,
+  isTranslationRunning,
+  pdfDoc,
+  pinnedIdSet,
+  highlightedItemId,
+  readerSourceMode,
+  rubyTermMode,
+  expandedOriginalIds,
+  retryingIds,
+  glossaryMap,
+  onToggleOriginal,
+  onRetryBlock,
+  onLocateInPdf,
+  onPinAsset,
+  onExplainAsset,
+  onMentionHover,
+  onMentionLeave,
+  onMentionClick,
+  onTermClick,
+}: ReaderPageSectionProps) {
+  const { t } = useI18n();
+
+  // Detect Page 1 title block (first heading near top of page 1)
+  const page1TitleId = useMemo(() => {
+    if (pageNumber !== 1) return null;
+    const candidate = flowItems.find(
+      (item): item is Extract<ReaderFlowItem, { kind: 'block' }> =>
+        item.kind === 'block' && item.block.isHeading && item.block.rect.y < 0.28,
+    );
+    return candidate?.id ?? null;
+  }, [pageNumber, flowItems]);
+
+  return (
+    <section
+      data-reader-page={pageNumber}
+      aria-label={t('readerMode.pageBadge', { page: pageNumber })}
+      className={clsx(pageNumber > 1 && 'mt-10 pt-2')}
+    >
+      {/* Subtle editorial folio / page divider */}
+      <div
+        className={clsx(
+          'mb-6 flex items-center gap-3',
+          pageNumber === 1 ? 'mb-5' : 'pt-2',
+        )}
+      >
+        <span className="h-px flex-1 bg-paper-border/75" />
+        <div className="flex items-center gap-2 font-sans text-[11px] text-paper-muted">
+          <span className="font-medium text-paper-ink/80">
+            {t('readerMode.pageBadge', { page: pageNumber })}
+          </span>
+          {totalPages > 1 && (
+            <span className="font-mono text-[10.5px] opacity-65">/ {totalPages}</span>
+          )}
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
+          <button
+            type="button"
+            data-reader-page-locate={pageNumber}
+            onClick={() => onLocateInPdf(pageNumber)}
+            title={t('readerMode.locatePdf', { page: pageNumber })}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-paper-muted transition hover:bg-paper-bg hover:text-paper-goldtext"
+          >
+            <Crosshair className="h-3 w-3 text-paper-gold" />
+            <span>{t('readerMode.locatePdf', { page: pageNumber })}</span>
+          </button>
+        </div>
+        <span className="h-px flex-1 bg-paper-border/75" />
+      </div>
+
+      {/* Page content */}
+      {flowItems.length > 0 ? (
+        <div>
+          {flowItems.map((item) => {
+            if (item.kind === 'asset') {
+              return (
+                <ReaderAssetCard
+                  key={item.id}
+                  item={item}
+                  pdfDoc={pdfDoc}
+                  shouldLoadCrop={isObserved}
+                  isPinned={pinnedIdSet.has(item.asset.key)}
+                  isHighlighted={highlightedItemId === item.id}
+                  readerSourceMode={readerSourceMode}
+                  rubyTermMode={rubyTermMode}
+                  glossaryMap={glossaryMap}
+                  onPinAsset={onPinAsset}
+                  onExplainAsset={onExplainAsset}
+                  onLocateInPdf={onLocateInPdf}
+                  onMentionHover={onMentionHover}
+                  onMentionLeave={onMentionLeave}
+                  onMentionClick={onMentionClick}
+                  onTermClick={onTermClick}
+                />
+              );
+            }
+
+            return (
+              <ReaderParagraphBlock
+                key={item.id}
+                block={item.block}
+                isPageTitle={item.id === page1TitleId}
+                isHighlighted={highlightedItemId === item.id}
+                readerSourceMode={readerSourceMode}
+                rubyTermMode={rubyTermMode}
+                isExpandedOriginal={Boolean(expandedOriginalIds[item.id])}
+                isRetrying={Boolean(retryingIds[item.id])}
+                isTranslationRunning={isTranslationRunning}
+                glossaryMap={glossaryMap}
+                onToggleOriginal={onToggleOriginal}
+                onRetryBlock={onRetryBlock}
+                onMentionHover={onMentionHover}
+                onMentionLeave={onMentionLeave}
+                onMentionClick={onMentionClick}
+                onTermClick={onTermClick}
+              />
+            );
+          })}
+        </div>
+      ) : isExtracting || (isObserved && isTranslationRunning) ? (
+        <div className="flex min-h-[180px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-paper-border/80 bg-paper-bg/35 py-10 text-xs text-paper-muted">
+          <Loader2 className="h-4 w-4 animate-spin text-paper-gold" />
+          <span>{t('translate.extractingPage', { page: pageNumber })}</span>
+        </div>
+      ) : !isObserved ? (
+        <div className="min-h-[220px] rounded-xl bg-paper-bg/20" aria-hidden="true" />
+      ) : (
+        <div className="flex min-h-[100px] items-center justify-center rounded-xl border border-dashed border-paper-border/60 bg-paper-bg/20 py-6 text-xs text-paper-muted">
+          <span>{t('translate.pageEmpty')}</span>
+        </div>
+      )}
+    </section>
+  );
+});
+
 export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewProps>(
-  function ReflowReaderView({ tab }, ref) {
+  function ReflowReaderView(
+    {
+      tab,
+      translation,
+      rubyTermMode,
+      onPageChange,
+      onLocateInPdf,
+      onPinAsset,
+      onExplainAsset,
+      onOpenSettings,
+      onMentionHover,
+      onMentionLeave,
+      onMentionClick,
+      onTermClick,
+    },
+    ref,
+  ) {
+    const { t } = useI18n();
+    const readerSourceMode = useLayoutStore((s) => s.readerSourceMode);
+    const setReaderSourceMode = useLayoutStore((s) => s.setReaderSourceMode);
+    const translateProfile = usePreferencesStore((s) => s.translateProfile);
+
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const rafRef = useRef<number | null>(null);
+    const highlightTimerRef = useRef<number | null>(null);
+    const lastReportedPageRef = useRef<number>(Math.max(1, tab.currentPage || 1));
+    const didInitialScrollTabRef = useRef<string | null>(null);
+    const triggeredTranslatePagesRef = useRef<Set<number>>(new Set());
+    const extractingPagesRef = useRef<Set<number>>(new Set());
+
+    const totalPages = useMemo(() => {
+      const translatedKeys = Object.keys(translation.blocksByPage)
+        .map(Number)
+        .filter((n) => Number.isFinite(n) && n >= 1);
+      const assetPages = Object.values(tab.assetsMap)
+        .map((a) => a.pageNumber)
+        .filter((n) => Number.isFinite(n) && n >= 1);
+      const zonePages = tab.zonesByPage
+        ? Object.keys(tab.zonesByPage)
+            .map(Number)
+            .filter((n) => Number.isFinite(n) && n >= 1)
+        : [];
+      return Math.max(
+        tab.numPages || 0,
+        tab.pdfDoc?.numPages || 0,
+        ...translatedKeys,
+        ...assetPages,
+        ...zonePages,
+        1,
+      );
+    }, [tab.numPages, tab.pdfDoc, tab.assetsMap, tab.zonesByPage, translation.blocksByPage]);
+
+    const pageNumbers = useMemo(
+      () => Array.from({ length: totalPages }, (_, idx) => idx + 1),
+      [totalPages],
+    );
+
+    const clampedInitialPage = Math.min(totalPages, Math.max(1, tab.currentPage || 1));
+    const [visiblePage, setVisiblePage] = useState<number>(clampedInitialPage);
+    const [observedPages, setObservedPages] = useState<Set<number>>(() => {
+      const seed = new Set<number>();
+      for (let p = Math.max(1, clampedInitialPage - 1); p <= Math.min(totalPages, clampedInitialPage + 1); p += 1) {
+        seed.add(p);
+      }
+      return seed;
+    });
+    const [fallbackVersion, setFallbackVersion] = useState(0);
+    const [extractingSet, setExtractingSet] = useState<Set<number>>(() => new Set());
+    const [expandedOriginalIds, setExpandedOriginalIds] = useState<Record<string, boolean>>({});
+    const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
+    const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
+
+    const initialPageRef = useRef(clampedInitialPage);
+    initialPageRef.current = clampedInitialPage;
+    const totalPagesRef = useRef(totalPages);
+    totalPagesRef.current = totalPages;
+
+    // Reset tab-local state only when switching tabs or document handles
+    useEffect(() => {
+      const initial = Math.min(totalPagesRef.current, Math.max(1, initialPageRef.current));
+      lastReportedPageRef.current = initial;
+      setVisiblePage(initial);
+      setExpandedOriginalIds({});
+      setRetryingIds({});
+      setHighlightedItemId(null);
+      triggeredTranslatePagesRef.current = new Set();
+      extractingPagesRef.current = new Set();
+      setExtractingSet(new Set());
+      const seed = new Set<number>();
+      for (
+        let p = Math.max(1, initial - 1);
+        p <= Math.min(totalPagesRef.current, initial + 1);
+        p += 1
+      ) {
+        seed.add(p);
+      }
+      setObservedPages(seed);
+    }, [tab.id, tab.pdfDoc]);
+
+    const markPagesObserved = useCallback(
+      (pages: number[]) => {
+        setObservedPages((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const raw of pages) {
+            const p = Math.min(totalPages, Math.max(1, raw));
+            if (!next.has(p)) {
+              next.add(p);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      [totalPages],
+    );
+
+    // Interleave prose blocks + visual assets/zones per page (memoized cleanly)
+    const flowByPage = useMemo(() => {
+      // Reference fallbackVersion so lazy block extraction refreshes memo cleanly
+      void fallbackVersion;
+      const result: Record<number, ReaderFlowItem[]> = {};
+      for (const pageNumber of pageNumbers) {
+        const translatedBlocks = translation.blocksByPage[pageNumber];
+        const fallbackBlocks = translatedBlocks
+          ? undefined
+          : getCachedFallbackBlocks(tab.pdfDoc, pageNumber);
+        const blocks: TranslatedBlock[] = translatedBlocks ?? fallbackBlocks ?? [];
+        const pageZones: PageLayoutZones | undefined = tab.zonesByPage?.[pageNumber];
+
+        result[pageNumber] = interleavePageContent({
+          pageNumber,
+          blocks,
+          assetsMap: tab.assetsMap,
+          pageZones,
+          docIsTwoCol: tab.docIsTwoCol,
+        });
+      }
+      return result;
+    }, [
+      pageNumbers,
+      translation.blocksByPage,
+      tab.pdfDoc,
+      tab.assetsMap,
+      tab.zonesByPage,
+      tab.docIsTwoCol,
+      fallbackVersion,
+    ]);
+
+    const flowByPageRef = useRef(flowByPage);
+    flowByPageRef.current = flowByPage;
+
+    const pinnedIdSet = useMemo(
+      () => new Set(tab.pinnedItems.map((item) => item.id)),
+      [tab.pinnedItems],
+    );
+
+    // Observe page sections via IntersectionObserver for lazy extraction & translation trigger
+    useEffect(() => {
+      const root = scrollRef.current;
+      if (!root || typeof IntersectionObserver === 'undefined') return;
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const toAdd: number[] = [];
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const p = Number((entry.target as HTMLElement).dataset.readerPage);
+            if (Number.isFinite(p) && p >= 1) {
+              toAdd.push(p - 1, p, p + 1);
+            }
+          }
+          if (toAdd.length > 0) {
+            markPagesObserved(toAdd);
+          }
+        },
+        { root, rootMargin: '700px 0px 700px 0px' },
+      );
+
+      root.querySelectorAll('[data-reader-page]').forEach((el) => observer.observe(el));
+      return () => observer.disconnect();
+    }, [totalPages, markPagesObserved]);
+
+    // Trigger optional translatePage(page) & lazy PDF block extraction for observed un-extracted pages
+    useEffect(() => {
+      const controller = new AbortController();
+      const ctrlWithPage = translation as TranslationControllerWithOptionalPage;
+
+      const pagesToProcess = [...observedPages].sort((a, b) => a - b);
+      for (const pageNumber of pagesToProcess) {
+        const hasTranslatedBlocks = Array.isArray(translation.blocksByPage[pageNumber]);
+
+        if (
+          !hasTranslatedBlocks &&
+          typeof ctrlWithPage.translatePage === 'function' &&
+          !triggeredTranslatePagesRef.current.has(pageNumber)
+        ) {
+          triggeredTranslatePagesRef.current.add(pageNumber);
+          void ctrlWithPage.translatePage(pageNumber);
+        }
+
+        if (
+          !hasTranslatedBlocks &&
+          tab.pdfDoc &&
+          typeof tab.pdfDoc.getPage === 'function' &&
+          !getCachedFallbackBlocks(tab.pdfDoc, pageNumber) &&
+          !extractingPagesRef.current.has(pageNumber)
+        ) {
+          extractingPagesRef.current.add(pageNumber);
+          setExtractingSet((prev) => {
+            const next = new Set(prev);
+            next.add(pageNumber);
+            return next;
+          });
+
+          const docRef = tab.pdfDoc;
+          void extractPdfPageBlocks(docRef, pageNumber, controller.signal, {
+            docIsTwoCol: tab.docIsTwoCol,
+            refRange: tab.refRange,
+            layoutZones: tab.zonesByPage?.[pageNumber],
+            zonesByPage: tab.zonesByPage,
+            assetsMap: tab.assetsMap,
+          })
+            .then((extracted) => {
+              if (controller.signal.aborted) return;
+              setCachedFallbackBlocks(docRef, pageNumber, extracted);
+              setFallbackVersion((v) => v + 1);
+            })
+            .catch(() => {
+              // Ignore aborted or unreadable page extraction
+            })
+            .finally(() => {
+              extractingPagesRef.current.delete(pageNumber);
+              if (!controller.signal.aborted) {
+                setExtractingSet((prev) => {
+                  if (!prev.has(pageNumber)) return prev;
+                  const next = new Set(prev);
+                  next.delete(pageNumber);
+                  return next;
+                });
+              }
+            });
+        }
+      }
+
+      return () => {
+        controller.abort();
+      };
+    }, [
+      observedPages,
+      translation,
+      tab.pdfDoc,
+      tab.docIsTwoCol,
+      tab.refRange,
+      tab.zonesByPage,
+      tab.assetsMap,
+    ]);
+
+    const detectVisiblePage = useCallback(() => {
+      const container = scrollRef.current;
+      if (!container) return;
+      const sections = container.querySelectorAll<HTMLElement>('[data-reader-page]');
+      if (sections.length === 0) return;
+
+      const anchorY = container.getBoundingClientRect().top + 96;
+      let low = 0;
+      let high = sections.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (sections[mid].getBoundingClientRect().top <= anchorY) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
+      const idx = Math.max(0, Math.min(sections.length - 1, low - 1));
+      const detected = Number(sections[idx].dataset.readerPage) || 1;
+
+      if (detected !== lastReportedPageRef.current) {
+        lastReportedPageRef.current = detected;
+        setVisiblePage(detected);
+        markPagesObserved([detected - 1, detected, detected + 1]);
+        onPageChange(detected);
+      }
+    }, [markPagesObserved, onPageChange]);
+
+    // rAF-throttled scroll sync (zero React state updates per scroll pixel)
+    const handleScroll = useCallback(() => {
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        detectVisiblePage();
+      });
+    }, [detectVisiblePage]);
+
+    const scrollToPage = useCallback<ReflowReaderHandle['scrollToPage']>(
+      (pageNumber, rect) => {
+        const targetPage = Math.min(totalPages, Math.max(1, Math.round(pageNumber)));
+        markPagesObserved([targetPage - 1, targetPage, targetPage + 1]);
+
+        const container = scrollRef.current;
+        if (container) {
+          const pageEl = container.querySelector<HTMLElement>(
+            `[data-reader-page="${targetPage}"]`,
+          );
+
+          let targetEl: HTMLElement | null = pageEl;
+          let matchedId: string | null = null;
+
+          if (rect) {
+            const pageItems = flowByPageRef.current[targetPage] ?? [];
+            matchedId = findNearestFlowItemId(pageItems, rect);
+            if (matchedId && pageEl) {
+              const blockNode =
+                pageEl.querySelector<HTMLElement>(`[data-reader-block-id="${matchedId}"]`) ??
+                pageEl.querySelector<HTMLElement>(
+                  `[data-reader-asset-key="${matchedId.replace(/^asset:/, '')}"]`,
+                );
+              if (blockNode) {
+                targetEl = blockNode;
+              }
+            }
+          }
+
+          if (targetEl) {
+            const cRect = container.getBoundingClientRect();
+            const tRect = targetEl.getBoundingClientRect();
+            const hasLayoutMetrics =
+              cRect.height > 0 && (tRect.height > 0 || tRect.top !== cRect.top);
+
+            if (hasLayoutMetrics && typeof container.scrollTo === 'function') {
+              const offset = tRect.top - cRect.top + container.scrollTop - 72;
+              container.scrollTo({ top: Math.max(0, offset), behavior: 'smooth' });
+            } else if (typeof targetEl.scrollIntoView === 'function') {
+              targetEl.scrollIntoView({
+                block: rect ? 'center' : 'start',
+                behavior: 'smooth',
+              });
+            }
+          }
+
+          if (matchedId) {
+            if (highlightTimerRef.current !== null) {
+              window.clearTimeout(highlightTimerRef.current);
+            }
+            setHighlightedItemId(matchedId);
+            highlightTimerRef.current = window.setTimeout(() => {
+              setHighlightedItemId(null);
+            }, 1800);
+          }
+        }
+
+        if (targetPage !== lastReportedPageRef.current) {
+          lastReportedPageRef.current = targetPage;
+          setVisiblePage(targetPage);
+          onPageChange(targetPage);
+        } else {
+          setVisiblePage(targetPage);
+        }
+      },
+      [totalPages, markPagesObserved, onPageChange],
+    );
+
     useImperativeHandle(
       ref,
       () => ({
-        scrollToPage: () => {},
+        scrollToPage,
       }),
+      [scrollToPage],
+    );
+
+    // On initial mount or tab switch, align viewport to tab.currentPage
+    useLayoutEffect(() => {
+      if (didInitialScrollTabRef.current === tab.id) return;
+      didInitialScrollTabRef.current = tab.id;
+      const targetPage = Math.min(totalPages, Math.max(1, tab.currentPage || 1));
+      if (targetPage > 1) {
+        const container = scrollRef.current;
+        const pageEl = container?.querySelector<HTMLElement>(
+          `[data-reader-page="${targetPage}"]`,
+        );
+        if (container && pageEl) {
+          const cRect = container.getBoundingClientRect();
+          const pRect = pageEl.getBoundingClientRect();
+          if (cRect.height > 0 && pRect.top !== cRect.top) {
+            container.scrollTop += pRect.top - cRect.top - 72;
+          } else if (typeof pageEl.scrollIntoView === 'function') {
+            pageEl.scrollIntoView({ block: 'start' });
+          }
+        }
+      }
+    }, [tab.id, tab.currentPage, totalPages]);
+
+    useEffect(
+      () => () => {
+        if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+        if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      },
       [],
     );
 
+    const handleToggleOriginal = useCallback((blockId: string) => {
+      setExpandedOriginalIds((prev) => ({
+        ...prev,
+        [blockId]: !prev[blockId],
+      }));
+    }, []);
+
+    const handleRetryBlock = useCallback(
+      (pageNumber: number, blockId: string) => {
+        if (retryingIds[blockId]) return;
+        setRetryingIds((prev) => ({ ...prev, [blockId]: true }));
+        void Promise.resolve(translation.retryBlock(pageNumber, blockId)).finally(() => {
+          setRetryingIds((prev) => {
+            const next = { ...prev };
+            delete next[blockId];
+            return next;
+          });
+        });
+      },
+      [retryingIds, translation],
+    );
+
+    const configured = isProfileReadyForTranslation(translateProfile);
+    const hasAnyTranslatedBlocks = useMemo(
+      () =>
+        Object.values(translation.blocksByPage).some((pageBlocks) =>
+          pageBlocks.some((b) => Boolean(b.translated)),
+        ),
+      [translation.blocksByPage],
+    );
+    const progressPct =
+      totalPages > 0 ? Math.min(100, Math.round((translation.donePages / totalPages) * 100)) : 0;
+    const isStreaming = translation.running || (configured && translation.donePages < totalPages);
+
     return (
       <div
+        ref={scrollRef}
         data-reader-root
-        data-reader-page={tab.currentPage}
-        className="flex h-full w-full flex-col overflow-auto bg-paper-bg"
-      />
+        data-reader-source-mode={readerSourceMode}
+        onScroll={handleScroll}
+        className="relative flex h-full w-full flex-col overflow-y-auto bg-paper-bg"
+      >
+        {/* Sticky Compact Editorial Sub-Toolbar */}
+        <header className="sticky top-0 z-20 shrink-0 border-b border-paper-border/85 bg-paper-card/90 backdrop-blur-md">
+          <div className="mx-auto flex h-10 w-full max-w-[860px] items-center justify-between gap-2 px-3 sm:px-6">
+            {/* Left: Global Translated / Bilingual Segmented Toggle + Streaming Status */}
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div
+                role="group"
+                aria-label={t('translate.modeReader')}
+                className="inline-flex shrink-0 items-center rounded-lg border border-paper-border bg-paper-bg p-0.5 text-[11.5px]"
+              >
+                {(
+                  [
+                    ['translated', t('readerMode.translatedOnly')],
+                    ['bilingual', t('readerMode.bilingual')],
+                  ] as const
+                ).map(([modeValue, label]) => (
+                  <button
+                    key={modeValue}
+                    type="button"
+                    data-reader-source-btn={modeValue}
+                    aria-pressed={readerSourceMode === modeValue}
+                    onClick={() => setReaderSourceMode(modeValue)}
+                    className={clsx(
+                      'rounded-md px-2.5 py-0.5 font-medium transition',
+                      readerSourceMode === modeValue
+                        ? 'bg-paper-card text-paper-ink shadow-sm'
+                        : 'text-paper-muted hover:text-paper-ink',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {isStreaming && (
+                <div className="hidden items-center gap-1.5 text-[11px] text-paper-muted sm:inline-flex">
+                  {translation.running ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
+                      <span className="truncate font-mono">
+                        {t('translate.done', {
+                          done: translation.donePages,
+                          total: totalPages,
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={translation.stop}
+                        title={t('translate.pause')}
+                        aria-label={t('translate.pause')}
+                        className="rounded p-0.5 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+                      >
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="truncate font-mono">
+                        {t('translate.done', {
+                          done: translation.donePages,
+                          total: totalPages,
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={translation.resume}
+                        title={t('translate.resume')}
+                        className="inline-flex items-center gap-0.5 rounded bg-paper-goldbg px-1.5 py-0.5 text-[10.5px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+                      >
+                        <Play className="h-2.5 w-2.5 fill-current" />
+                        <span>{t('translate.resume')}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Right: Live Page Badge + Locate Original PDF + Settings */}
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span
+                data-reader-current-page={visiblePage}
+                className="inline-flex items-center gap-1 rounded-md border border-paper-border/80 bg-paper-bg/80 px-2 py-0.5 font-sans text-[11px] font-medium text-paper-ink"
+              >
+                <BookOpen className="h-3 w-3 text-paper-gold" />
+                <span>{t('readerMode.pageBadge', { page: visiblePage })}</span>
+              </span>
+
+              <button
+                type="button"
+                data-reader-locate-pdf="toolbar"
+                onClick={() => onLocateInPdf(visiblePage)}
+                title={t('readerMode.locatePdf', { page: visiblePage })}
+                className="inline-flex items-center gap-1 rounded-md border border-paper-goldborder/85 bg-paper-goldbg px-2.5 py-1 text-[11px] font-medium text-paper-goldtext transition hover:bg-paper-gold hover:text-paper-card"
+              >
+                <Crosshair className="h-3 w-3" />
+                <span>{t('readerMode.locatePdf', { page: visiblePage })}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title={t('translate.overlaySettings')}
+                aria-label={t('translate.overlaySettings')}
+                className="rounded-md p-1 text-paper-muted transition hover:bg-paper-bg hover:text-paper-ink"
+              >
+                <Settings className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Subtle Streaming Progress Bar */}
+          {totalPages > 0 && (translation.running || translation.donePages < totalPages) && (
+            <div className="pointer-events-none h-[2px] w-full bg-transparent">
+              <div
+                className={clsx(
+                  'h-full bg-paper-gold transition-all duration-300',
+                  translation.running ? 'opacity-90' : 'opacity-45',
+                )}
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          )}
+        </header>
+
+        {/* Centered Editorial Reading Sheet */}
+        <div className="mx-auto w-full max-w-[860px] flex-1 px-3 py-5 sm:px-6 sm:py-8">
+          <article className="rounded-2xl border border-paper-border/75 bg-paper-surface shadow-paper">
+            <div className="mx-auto max-w-[74ch] px-6 py-8 sm:px-10 sm:py-10">
+              {/* Unconfigured API Prompt (non-blocking: still shows extracted prose & figures below) */}
+              {!configured && !hasAnyTranslatedBlocks && (
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-paper-goldborder bg-paper-goldbg/60 px-4 py-3 text-xs text-paper-ink">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-paper-goldtext" />
+                    <span className="leading-relaxed">{t('translate.evalPreviewBanner')}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-paper-ink px-2.5 py-1 text-[11px] font-medium text-paper-card transition hover:opacity-90"
+                  >
+                    <Settings className="h-3 w-3" />
+                    <span>{t('translate.settings')}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Runtime Translation Error Banner */}
+              {translation.error && configured && (
+                <div
+                  role="alert"
+                  className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-paper-goldborder bg-paper-goldbg/70 px-4 py-2.5 text-xs text-paper-ink"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-paper-goldtext" />
+                    <span className="truncate">{translation.error}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={translation.resume}
+                    className="shrink-0 rounded-md border border-paper-border bg-paper-card px-2.5 py-1 text-[11px] font-medium text-paper-ink transition hover:border-paper-gold"
+                  >
+                    {t('translate.resume')}
+                  </button>
+                </div>
+              )}
+
+              {/* Paginated Reflow Sections */}
+              {pageNumbers.map((pageNumber) => (
+                <ReaderPageSection
+                  key={pageNumber}
+                  pageNumber={pageNumber}
+                  totalPages={totalPages}
+                  flowItems={flowByPage[pageNumber] ?? []}
+                  isObserved={observedPages.has(pageNumber) || Array.isArray(translation.blocksByPage[pageNumber])}
+                  isExtracting={extractingSet.has(pageNumber)}
+                  isTranslationRunning={translation.running}
+                  pdfDoc={tab.pdfDoc}
+                  pinnedIdSet={pinnedIdSet}
+                  highlightedItemId={highlightedItemId}
+                  readerSourceMode={readerSourceMode}
+                  rubyTermMode={rubyTermMode}
+                  expandedOriginalIds={expandedOriginalIds}
+                  retryingIds={retryingIds}
+                  glossaryMap={tab.glossaryMap}
+                  onToggleOriginal={handleToggleOriginal}
+                  onRetryBlock={handleRetryBlock}
+                  onLocateInPdf={onLocateInPdf}
+                  onPinAsset={onPinAsset}
+                  onExplainAsset={onExplainAsset}
+                  onMentionHover={onMentionHover}
+                  onMentionLeave={onMentionLeave}
+                  onMentionClick={onMentionClick}
+                  onTermClick={onTermClick}
+                />
+              ))}
+            </div>
+          </article>
+        </div>
+      </div>
     );
   },
 );
