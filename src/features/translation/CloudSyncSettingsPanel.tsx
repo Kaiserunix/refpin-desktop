@@ -295,9 +295,9 @@ export function CloudSyncSettingsPanel({
                       className={fieldClass}
                     />
                   </label>
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid items-end gap-2 sm:grid-cols-2">
                     <label className="block">
-                      <span className="text-[11px] font-medium text-paper-muted">
+                      <span className="text-[11px] font-medium leading-snug text-paper-muted">
                         {t('sync.webdavUserLabel')}
                       </span>
                       <input
@@ -309,8 +309,8 @@ export function CloudSyncSettingsPanel({
                       />
                     </label>
                     <label className="block">
-                      <span className="flex items-center justify-between gap-1 text-[11px] font-medium text-paper-muted">
-                        <span className="truncate">{t('sync.webdavPassLabel')}</span>
+                      <span className="flex items-baseline justify-between gap-1.5 text-[11px] font-medium leading-snug text-paper-muted">
+                        <span>{t('sync.webdavPassLabel')}</span>
                         {credentialStatus?.webdavPassword && (
                           <button
                             type="button"
@@ -387,10 +387,10 @@ export function CloudSyncSettingsPanel({
 
           {draft.encryptE2e && (
             <label className="block pl-5">
-              <span className="flex items-center justify-between gap-1 text-[11px] font-medium text-paper-muted">
-                <span className="inline-flex items-center gap-1 truncate">
+              <span className="flex items-baseline justify-between gap-1.5 text-[11px] font-medium leading-snug text-paper-muted">
+                <span className="inline-flex items-center gap-1">
                   <KeyRound className="h-3 w-3 shrink-0" />
-                  {t('sync.e2ePassphraseLabel')}
+                  <span>{t('sync.e2ePassphraseLabel')}</span>
                 </span>
                 {credentialStatus?.syncE2ePassphrase && (
                   <button

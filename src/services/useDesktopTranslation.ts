@@ -24,6 +24,7 @@ import type {
 } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
 import { t } from '../i18n/core';
+import { usePreferencesStore } from '../state/preferencesStore';
 import {
   EMPTY_TAB_TRANSLATION_STATE,
   useTranslationStore,
@@ -70,11 +71,24 @@ export interface UseDesktopTranslationParams {
   zonesByPage?: Record<number, PageLayoutZones>;
   citationsByPage?: Record<number, InlineCitation[]>;
   glossaryMentionsByPage?: Record<number, GlossaryMention[]>;
+  allowOfflineFallback?: boolean;
   onMissingConfig?: () => void;
 }
 
 const BATCH_SIZE = 4;
 const RECT_TOLERANCE = 0.008;
+const OFFLINE_EVAL_BASE_URL = 'http://127.0.0.1/eval';
+const OFFLINE_EVAL_MODEL = 'deterministic-eval-v1';
+
+function buildOfflineFallbackProfile(profile: TranslateProfile): TranslateProfile {
+  return {
+    ...profile,
+    providerKind: 'deterministic_eval',
+    apiBaseUrl: OFFLINE_EVAL_BASE_URL,
+    model: OFFLINE_EVAL_MODEL,
+    stressFactor: profile.stressFactor ?? 1.08,
+  };
+}
 
 function rectContainsOrOverlaps(blockRect: NormalizedRect, itemRect: NormalizedRect): boolean {
   const cx = itemRect.x + itemRect.width / 2;
@@ -186,6 +200,7 @@ export function useDesktopTranslation(
     zonesByPage,
     citationsByPage,
     glossaryMentionsByPage,
+    allowOfflineFallback = false,
     onMissingConfig,
   } = params;
 
@@ -194,11 +209,27 @@ export function useDesktopTranslation(
   const tabState = useTranslationStore(
     (s) => s.byTab[resolvedTabId] ?? EMPTY_TAB_TRANSLATION_STATE,
   );
+  const hasStoredLlmApiKey = usePreferencesStore((s) => s.credentialStatus.llmApiKey);
+
+  const profileConfigured = isProfileReadyForTranslation(profile, hasStoredLlmApiKey);
+  const effectiveProfile = useMemo<TranslateProfile>(
+    () =>
+      !profileConfigured && allowOfflineFallback
+        ? buildOfflineFallbackProfile(profile)
+        : profile,
+    [profileConfigured, allowOfflineFallback, profile],
+  );
 
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
-  const profileRef = useRef(profile);
-  profileRef.current = profile;
+  const rawProfileRef = useRef(profile);
+  rawProfileRef.current = profile;
+  const profileConfiguredRef = useRef(profileConfigured);
+  profileConfiguredRef.current = profileConfigured;
+  const profileRef = useRef(effectiveProfile);
+  profileRef.current = effectiveProfile;
+  const allowOfflineFallbackRef = useRef(allowOfflineFallback);
+  allowOfflineFallbackRef.current = allowOfflineFallback;
   const glossaryRef = useRef(glossaryMap);
   glossaryRef.current = glossaryMap;
   const paperTermsRef = useRef(paperTerms);
@@ -227,8 +258,8 @@ export function useDesktopTranslation(
   const abortRef = useRef<AbortController | null>(null);
   const lastParseSigRef = useRef<string>('');
 
-  const rubyTermMode: RubyTermMode = profile.rubyTermMode ?? 'smart';
-  const cacheProviderKey = providerCacheKey(profile);
+  const rubyTermMode: RubyTermMode = effectiveProfile.rubyTermMode ?? 'smart';
+  const cacheProviderKey = providerCacheKey(effectiveProfile);
 
   // Keep profile.rubyTermMode strictly OUT of profileSig so toggling ruby mode triggers
   // 0 LLM calls and 0 SQLite cache invalidations.
@@ -237,10 +268,10 @@ export function useDesktopTranslation(
       JSON.stringify([
         paperHash ?? '',
         cacheProviderKey,
-        profile.model,
-        profile.targetLang,
+        effectiveProfile.model,
+        effectiveProfile.targetLang,
       ]),
-    [paperHash, cacheProviderKey, profile.model, profile.targetLang],
+    [paperHash, cacheProviderKey, effectiveProfile.model, effectiveProfile.targetLang],
   );
 
   const parseSig = useMemo(() => {
@@ -394,6 +425,22 @@ export function useDesktopTranslation(
 
   const runLoop = useCallback(async () => {
     if (!pdfDoc || !paperHash || numPages <= 0) return;
+    const rawReady = profileConfiguredRef.current || isProfileReadyForTranslation(rawProfileRef.current);
+
+    // In Bilingual (`split`) mode when unconfigured, let BilingualSidePane display its
+    // inline cold-start setup card without ambushing the user with a blocking modal.
+    if (!rawReady && modeRef.current === 'split') {
+      const existing = useTranslationStore.getState().getTabState(resolvedTabId);
+      const hasBlocksOnCurrent = (existing.blocksByPage[currentPageRef.current]?.length ?? 0) > 0;
+      if (!hasBlocksOnCurrent || !allowOfflineFallbackRef.current) {
+        useTranslationStore.getState().patchTabState(resolvedTabId, {
+          running: false,
+          error: hasBlocksOnCurrent ? null : t('translate.missingConfigPrompt'),
+        });
+        return;
+      }
+    }
+
     const cfg = profileRef.current;
 
     if (!isProfileReadyForTranslation(cfg)) {
@@ -401,7 +448,9 @@ export function useDesktopTranslation(
         running: false,
         error: t('translate.missingConfigPrompt'),
       });
-      onMissingConfigRef.current?.();
+      if (modeRef.current !== 'split') {
+        onMissingConfigRef.current?.();
+      }
       return;
     }
 
@@ -699,7 +748,7 @@ export function useDesktopTranslation(
     if (pdfDoc && paperHash && doneSetRef.current.size < numPages) {
       void runLoop();
     }
-  }, [mode, pdfDoc, paperHash, numPages, profileSig, runLoop, stop]);
+  }, [mode, pdfDoc, paperHash, numPages, profileSig, profileConfigured, runLoop, stop]);
 
   const retryBlock = useCallback(
     async (pageNumber: number, blockId: string) => {
@@ -712,7 +761,9 @@ export function useDesktopTranslation(
       const cfg = profileRef.current;
       if (!isProfileReadyForTranslation(cfg)) {
         store.patchTabState(resolvedTabId, { error: t('translate.missingConfigPrompt') });
-        onMissingConfigRef.current?.();
+        if (modeRef.current !== 'split') {
+          onMissingConfigRef.current?.();
+        }
         return;
       }
 

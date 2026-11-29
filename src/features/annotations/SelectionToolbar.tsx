@@ -298,7 +298,7 @@ export function SelectionToolbar({
   const recalcPosition = useCallback(() => {
     if (!active) return;
     const el = toolbarRef.current;
-    const width = el?.offsetWidth || (translation.open || noteOpen ? 340 : 320);
+    const width = el?.offsetWidth || (translation.open || noteOpen ? 360 : 460);
     const height = el?.offsetHeight || 44;
     setPos(
       clampFloatingPosition(active.anchorRect, width, height, {
@@ -527,11 +527,11 @@ export function SelectionToolbar({
           event.preventDefault();
         }
       }}
-      className="animate-fade-in-up fixed z-50 max-w-[min(26rem,calc(100vw-24px))] rounded-xl border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] text-paper-ink shadow-[var(--card-shadow-hover)] backdrop-blur-[18px]"
+      className="animate-fade-in-up fixed z-50 max-w-[min(36rem,calc(100vw-24px))] rounded-xl border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] text-paper-ink shadow-[var(--card-shadow-hover)] backdrop-blur-[18px]"
     >
       <div className="flex flex-wrap items-center gap-1 px-2 py-1.5">
         <div
-          className="flex items-center gap-1 pr-1"
+          className="flex shrink-0 items-center gap-1 pr-1"
           role="group"
           aria-label={t('highlight.colors')}
         >
@@ -548,7 +548,7 @@ export function SelectionToolbar({
           ))}
         </div>
 
-        <span className="h-4 w-px bg-[var(--hairline-strong)]" aria-hidden="true" />
+        <span className="h-4 w-px shrink-0 bg-[var(--hairline-strong)]" aria-hidden="true" />
 
         <button
           type="button"
@@ -556,13 +556,13 @@ export function SelectionToolbar({
           title={t('selection.addNote')}
           onClick={() => setNoteOpen((open) => !open)}
           className={clsx(
-            'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors',
+            'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium transition-colors',
             noteOpen
               ? 'bg-[var(--amber-soft)] text-paper-goldtext'
               : 'text-paper-ink hover:bg-[var(--hover-wash)]',
           )}
         >
-          <MessageSquarePlus className="h-3.5 w-3.5" />
+          <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
           <span className="sr-only sm:not-sr-only">{t('highlight.note')}</span>
         </button>
 
@@ -570,9 +570,9 @@ export function SelectionToolbar({
           type="button"
           title={t('copy.clean')}
           onClick={() => void handleCleanCopy()}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-paper-ink transition-colors hover:bg-[var(--hover-wash)]"
         >
-          <Copy className="h-3.5 w-3.5" />
+          <Copy className="h-3.5 w-3.5 shrink-0" />
           <span>{t('copy.clean')}</span>
         </button>
 
@@ -582,9 +582,9 @@ export function SelectionToolbar({
             data-selection-pin="true"
             title={t('canvas.pinToCanvas')}
             onClick={handlePinSelection}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-paper-ink transition-colors hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-paper-ink transition-colors hover:bg-[var(--amber-soft)] hover:text-paper-goldtext"
           >
-            <Pin className="h-3.5 w-3.5 text-paper-gold" />
+            <Pin className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
             <span>{t('common.pin')}</span>
           </button>
         )}
@@ -601,16 +601,16 @@ export function SelectionToolbar({
             }
           }}
           className={clsx(
-            'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors',
+            'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium transition-colors',
             translation.open
               ? 'bg-[var(--amber-soft)] text-paper-goldtext'
               : 'text-paper-ink hover:bg-[var(--hover-wash)]',
           )}
         >
           {translation.loading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" />
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-paper-gold" />
           ) : (
-            <Languages className="h-3.5 w-3.5" />
+            <Languages className="h-3.5 w-3.5 shrink-0" />
           )}
           <span>{t('translate.action')}</span>
         </button>
@@ -619,9 +619,9 @@ export function SelectionToolbar({
           type="button"
           title={t('selection.explain')}
           onClick={handleExplain}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-paper-goldtext transition-colors hover:bg-[var(--amber-soft)]"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-paper-goldtext transition-colors hover:bg-[var(--amber-soft)]"
         >
-          <Sparkles className="h-3.5 w-3.5 text-paper-gold" />
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
           <span>{t('selection.explain')}</span>
         </button>
       </div>

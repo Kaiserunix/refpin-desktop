@@ -31,7 +31,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type { ExplainTargetRequest, TermLookupPayload } from '../../domain/desktop';
+import type { ExplainTargetRequest, PaperTermRecord, TermLookupPayload } from '../../domain/desktop';
 import { glossaryPinId } from '../../engine/backlinks';
 import { getCachedPageLines, type CompactTextLine } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
@@ -53,6 +53,7 @@ import type {
   GlossaryEntry,
   GlossaryMention,
   NormalizedRect,
+  PinnedItem,
 } from '../../types/paper';
 import { InlineMath, normalizeMathSymbol } from '../reader/InlineMath';
 
@@ -82,6 +83,15 @@ export interface TermMentionItem {
 }
 
 const DEFAULT_PIN_RECT: NormalizedRect = { x: 0.08, y: 0.1, width: 0.24, height: 0.03 };
+const EMPTY_GLOSSARY_MAP: Record<string, GlossaryEntry> = {};
+const EMPTY_MENTIONS_BY_PAGE: Record<number, GlossaryMention[]> = {};
+const EMPTY_BACKLINKS_MAP: Record<
+  string,
+  Array<{ pageNumber: number; rect: NormalizedRect; rawText?: string; citationId?: string }>
+> = {};
+const EMPTY_TERM_HISTORY: TermLookupPayload[] = [];
+const EMPTY_PINNED_ITEMS: PinnedItem[] = [];
+const EMPTY_PAPER_TERMS: PaperTermRecord[] = [];
 const HAN_RE = /\p{Script=Han}/u;
 const PURE_HAN_RE = /^[\p{Script=Han}]+$/u;
 const SHORT_UPPER_ACRONYM_RE = /^[A-Z0-9]{1,3}$/;
@@ -802,24 +812,24 @@ export function TermInspectorPane({
   const setTranslateSettingsOpen = useOverlayStore((s) => s.setTranslateSettingsOpen);
 
   const effectiveGlossaryMap = useMemo(
-    () => glossaryMap ?? tab?.glossaryMap ?? {},
+    () => glossaryMap ?? tab?.glossaryMap ?? EMPTY_GLOSSARY_MAP,
     [glossaryMap, tab?.glossaryMap],
   );
   const effectiveMentionsByPage = useMemo(
-    () => glossaryMentionsByPage ?? tab?.glossaryMentionsByPage ?? {},
+    () => glossaryMentionsByPage ?? tab?.glossaryMentionsByPage ?? EMPTY_MENTIONS_BY_PAGE,
     [glossaryMentionsByPage, tab?.glossaryMentionsByPage],
   );
   const effectiveBacklinksMap = useMemo(
-    () => backlinksMap ?? tab?.backlinksMap ?? {},
+    () => backlinksMap ?? tab?.backlinksMap ?? EMPTY_BACKLINKS_MAP,
     [backlinksMap, tab?.backlinksMap],
   );
   const effectivePaperHash = paperHash ?? tab?.paperHash ?? 'local';
   const effectivePaperTitle = paperTitle ?? tab?.fileName.replace(/\.pdf$/i, '') ?? '';
 
   const activeTerm = tab?.activeTermLookup ?? null;
-  const termHistory = tab?.termHistory ?? [];
-  const pinnedItems = tab?.pinnedItems ?? [];
-  const paperTerms = tab?.paperTerms ?? [];
+  const termHistory = tab?.termHistory ?? EMPTY_TERM_HISTORY;
+  const pinnedItems = tab?.pinnedItems ?? EMPTY_PINNED_ITEMS;
+  const paperTerms = tab?.paperTerms ?? EMPTY_PAPER_TERMS;
 
   const [copiedTerm, setCopiedTerm] = useState(false);
   const [copiedAi, setCopiedAi] = useState(false);
@@ -1546,14 +1556,20 @@ export function TermInspectorPane({
                 data-term-lock-toggle="true"
                 onClick={() => setLockEditorOpen((prev) => !prev)}
                 className={clsx(
-                  'inline-flex max-w-[55%] items-center gap-1 truncate rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors',
-                  existingLockedTerm
-                    ? 'text-paper-goldtext hover:bg-[var(--amber-soft)]'
-                    : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
+                  'inline-flex max-w-[55%] shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition-colors',
+                  lockEditorOpen
+                    ? 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink'
+                    : existingLockedTerm
+                      ? 'text-paper-goldtext hover:bg-[var(--amber-soft)]'
+                      : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                 )}
               >
                 <span className="truncate">
-                  {existingLockedTerm ? existingLockedTerm.translation : t('terms.lockSave')}
+                  {lockEditorOpen
+                    ? t('common.cancel')
+                    : existingLockedTerm
+                      ? existingLockedTerm.translation
+                      : t('terms.lockSave')}
                 </span>
               </button>
             </div>
@@ -1602,8 +1618,8 @@ export function TermInspectorPane({
                     </div>
                   </div>
                 ) : existingLockedTerm ? (
-                  <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                    <span className="min-w-0 truncate text-paper-muted">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1.5 text-[11.5px]">
+                    <span className="min-w-0 break-words leading-snug text-paper-muted">
                       <span className="font-mono text-[11px] text-[var(--paper-ink-2)]">
                         {existingLockedTerm.term}
                       </span>{' '}
@@ -1612,11 +1628,11 @@ export function TermInspectorPane({
                         {existingLockedTerm.translation}
                       </span>
                     </span>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="ml-auto flex shrink-0 items-center gap-2">
                       <button
                         type="button"
                         onClick={handleUnlockTerm}
-                        className="inline-flex items-center gap-0.5 text-[10.5px] text-paper-muted transition-colors hover:text-paper-ink"
+                        className="inline-flex items-center gap-0.5 whitespace-nowrap text-[10.5px] text-paper-muted transition-colors hover:text-paper-ink"
                       >
                         <LockOpen className="h-2.5 w-2.5" />
                         {t('terms.unlock')}
@@ -1624,7 +1640,7 @@ export function TermInspectorPane({
                       <button
                         type="button"
                         onClick={() => setLockEditorOpen(true)}
-                        className="text-[10.5px] font-medium text-paper-goldtext hover:underline"
+                        className="whitespace-nowrap text-[10.5px] font-medium text-paper-goldtext hover:underline"
                       >
                         {t('common.edit')}
                       </button>

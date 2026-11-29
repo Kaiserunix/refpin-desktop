@@ -315,10 +315,9 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       setTestResult({ ok: true, text: sample });
     } catch (err) {
       if (draft.providerKind === 'deterministic_eval') {
-        const factor = (draft.stressFactor ?? 1.08).toFixed(2);
         setTestResult({
           ok: true,
-          text: `${t('translate.providerEval')} (${factor}×)`,
+          text: t('translate.providerEval'),
         });
       } else {
         const rawMsg = err instanceof Error ? err.message : String(err);
@@ -363,7 +362,6 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     return fallback;
   };
 
-  const currentStress = draft.stressFactor ?? 1.08;
   const currentRubyMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
   const shortSpecimenStyle = resolveTermDisplayStyle({
     baseZh: '词元',
@@ -381,82 +379,88 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       open={open}
       onClose={onClose}
       titleId={titleId}
-      className="w-[min(33rem,94vw)] max-h-[90vh] overflow-y-auto"
+      className="w-[min(36rem,94vw)] overflow-hidden"
     >
-      <form onSubmit={handleSave} className="p-5 text-xs text-paper-ink">
-        {/* Header aligned with RefPin Logo D optical design language */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <RefPinLogoMark variant="micro" className="h-5 w-5" />
-            <h1 id={titleId} className="text-sm font-semibold tracking-tight text-paper-ink">
-              {t('settings.dialogTitle')}
-            </h1>
+      <form onSubmit={handleSave} className="flex max-h-[85vh] flex-col text-xs text-paper-ink">
+        {/* Pinned Header + Unified 3-Section Settings Tabs */}
+        <div className="shrink-0 px-5 pt-5">
+          {/* Header aligned with RefPin Logo D optical design language */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <RefPinLogoMark variant="micro" className="h-5 w-5" />
+              <h1 id={titleId} className="text-sm font-semibold tracking-tight text-paper-ink">
+                {t('settings.dialogTitle')}
+              </h1>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t('common.close')}
+              className="rounded-lg p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t('common.close')}
-            className="rounded-lg p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+
+          {/* Unified 3-Section Settings Tabs (shape-indicated via aria-selected) */}
+          <div
+            role="tablist"
+            aria-label={t('settings.dialogTitle')}
+            className="mt-3 flex items-center gap-1 border-b border-[color:var(--hairline)]"
           >
-            <X className="h-4 w-4" />
-          </button>
+            {(
+              [
+                {
+                  id: 'translation' as const,
+                  htmlId: tabTranslationId,
+                  label: t('settings.tabTranslation'),
+                  icon: Languages,
+                },
+                {
+                  id: 'layout' as const,
+                  htmlId: tabLayoutId,
+                  label: t('settings.tabLayout'),
+                  icon: Layers,
+                },
+                {
+                  id: 'sync' as const,
+                  htmlId: tabSyncId,
+                  label: t('settings.tabSync'),
+                  icon: Cloud,
+                },
+              ] as const
+            ).map(({ id, htmlId, label, icon: Icon }) => {
+              const active = sectionTab === id;
+              return (
+                <button
+                  key={id}
+                  id={htmlId}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSectionTab(id)}
+                  className={clsx(
+                    'refpin-tab-btn inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2 text-xs transition-colors',
+                    active
+                      ? 'font-medium text-paper-ink'
+                      : 'text-paper-muted hover:text-paper-ink',
+                  )}
+                >
+                  <Icon
+                    className={clsx(
+                      'h-3.5 w-3.5 shrink-0',
+                      active ? 'text-paper-gold' : 'text-paper-muted',
+                    )}
+                  />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Unified 3-Section Settings Tabs (shape-indicated via aria-selected) */}
-        <div
-          role="tablist"
-          aria-label={t('settings.dialogTitle')}
-          className="mt-3 flex items-center gap-1 border-b border-[color:var(--hairline)]"
-        >
-          {(
-            [
-              {
-                id: 'translation' as const,
-                htmlId: tabTranslationId,
-                label: t('settings.tabTranslation'),
-                icon: Languages,
-              },
-              {
-                id: 'layout' as const,
-                htmlId: tabLayoutId,
-                label: t('settings.tabLayout'),
-                icon: Layers,
-              },
-              {
-                id: 'sync' as const,
-                htmlId: tabSyncId,
-                label: t('settings.tabSync'),
-                icon: Cloud,
-              },
-            ] as const
-          ).map(({ id, htmlId, label, icon: Icon }) => {
-            const active = sectionTab === id;
-            return (
-              <button
-                key={id}
-                id={htmlId}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setSectionTab(id)}
-                className={clsx(
-                  'refpin-tab-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs transition-colors',
-                  active
-                    ? 'font-medium text-paper-ink'
-                    : 'text-paper-muted hover:text-paper-ink',
-                )}
-              >
-                <Icon
-                  className={clsx(
-                    'h-3.5 w-3.5',
-                    active ? 'text-paper-gold' : 'text-paper-muted',
-                  )}
-                />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* Scrollable Middle Tab Body */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">
 
         <div
           role="tabpanel"
@@ -542,7 +546,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   aria-selected={selected}
                   onClick={() => switchProviderKind(kind)}
                   className={clsx(
-                    'inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition-colors',
+                    'inline-flex min-h-[34px] items-center justify-center gap-1.5 whitespace-normal rounded-lg px-2 py-1.5 text-center text-[11px] font-medium leading-tight transition-colors',
                     selected
                       ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-[color:var(--hairline-strong)]'
                       : 'text-paper-muted hover:text-paper-ink',
@@ -554,7 +558,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                       selected ? 'text-paper-gold' : 'text-paper-muted',
                     )}
                   />
-                  <span className="truncate">{label}</span>
+                  <span>{label}</span>
                   {kind === 'ollama' && ollamaModels.length > 0 && (
                     <span className="shrink-0 rounded-full bg-[var(--amber-soft)] px-1.5 font-mono text-[10px] text-paper-goldtext">
                       {ollamaModels.length}
@@ -787,56 +791,8 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
 
         {/* Mode 3: Built-in Offline Layout Preview (deterministic_eval) */}
         {draft.providerKind === 'deterministic_eval' && (
-          <div className="mt-4 space-y-2.5 rounded-xl border border-[color:var(--amber-line)] bg-[var(--amber-soft)] p-3.5">
+          <div className="mt-4 rounded-xl border border-[color:var(--amber-line)] bg-[var(--amber-soft)] p-3.5">
             <p className="leading-relaxed text-paper-ink">{t('translate.evalPreviewHint')}</p>
-            <div>
-              <span className="text-[11px] font-medium text-paper-muted">
-                {t('translate.stressFactor', { factor: currentStress.toFixed(2) })}
-              </span>
-              <div className="mt-1.5 grid grid-cols-2 gap-2">
-                {(
-                  [
-                    {
-                      factor: 1.08,
-                      badge: '1.08×',
-                      desc: locale === 'zh-CN' ? '标准排版' : 'Normal',
-                    },
-                    {
-                      factor: 1.25,
-                      badge: '1.25×',
-                      desc: locale === 'zh-CN' ? '长文压测' : 'Verbose Stress',
-                    },
-                  ] as const
-                ).map(({ factor, badge, desc }) => {
-                  const selected = Math.abs(currentStress - factor) < 0.02;
-                  return (
-                    <button
-                      key={badge}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          providerKind: 'deterministic_eval',
-                          stressFactor: factor,
-                        }))
-                      }
-                      className={clsx(
-                        'flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors',
-                        selected
-                          ? 'border-[color:var(--amber-line)] bg-paper-card text-paper-ink shadow-sm'
-                          : 'border-[color:var(--hairline)] bg-paper-card/55 text-paper-muted hover:border-[color:var(--hairline-strong)] hover:text-paper-ink',
-                      )}
-                    >
-                      <span className="font-mono text-xs font-semibold text-paper-goldtext">
-                        {badge}
-                      </span>
-                      <span className="text-[11px] font-medium">{desc}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
           </div>
         )}
 
@@ -997,6 +953,38 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           </div>
         </div>
 
+        {/* Translation Utilities: Connection Test & Cache Maintenance */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[color:var(--hairline)] pt-3.5">
+          <button
+            type="button"
+            disabled={testing}
+            onClick={() => void handleTest()}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-paper-ink transition-colors hover:bg-[var(--hover-wash)] disabled:opacity-50"
+          >
+            {testing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" />
+            ) : (
+              <Check className="h-3.5 w-3.5 text-paper-gold" />
+            )}
+            {testing ? t('translate.testingConnection') : t('translate.testConnection')}
+          </button>
+
+          <button
+            type="button"
+            disabled={clearingCache}
+            onClick={() => void handleClearCache()}
+            title={t('translate.clearCacheAll')}
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink disabled:opacity-50"
+          >
+            {clearingCache ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" />
+            )}
+            {t('translate.clearCache')}
+          </button>
+        </div>
+
         {/* Connection Test Result */}
         {testResult && (
           <div
@@ -1023,59 +1011,23 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           </div>
         )}
         </div>
+        </div>
 
-        {/* Footer Actions */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-[color:var(--hairline)] pt-3.5">
-          <div className="flex items-center gap-1.5">
-            {sectionTab === 'translation' && (
-              <>
-                <button
-                  type="button"
-                  disabled={testing}
-                  onClick={() => void handleTest()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-paper-ink transition-colors hover:bg-[var(--hover-wash)] disabled:opacity-50"
-                >
-                  {testing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" />
-                  ) : (
-                    <Check className="h-3.5 w-3.5 text-paper-gold" />
-                  )}
-                  {testing ? t('translate.testingConnection') : t('translate.testConnection')}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={clearingCache}
-                  onClick={() => void handleClearCache()}
-                  title={t('translate.clearCacheAll')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--hairline-strong)] px-2.5 py-1.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink disabled:opacity-50"
-                >
-                  {clearingCache ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-3.5 w-3.5" />
-                  )}
-                  {t('translate.clearCache')}
-                </button>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-[color:var(--hairline-strong)] px-3 py-1.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-amber-700 px-3.5 py-1.5 font-medium text-[#fffaf2] transition-colors hover:bg-amber-800"
-            >
-              {t('settings.save')}
-            </button>
-          </div>
+        {/* Pinned Right-Aligned Footer Actions */}
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[color:var(--hairline)] px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="whitespace-nowrap rounded-lg border border-[color:var(--hairline-strong)] px-3 py-1.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="submit"
+            className="whitespace-nowrap rounded-lg bg-amber-700 px-3.5 py-1.5 font-medium text-[#fffaf2] transition-colors hover:bg-amber-800"
+          >
+            {t('settings.save')}
+          </button>
         </div>
       </form>
     </ModalDialog>

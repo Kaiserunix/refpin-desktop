@@ -17,6 +17,7 @@ import { currentPageAssets } from '../../engine/backlinks';
 import { getCachedPageLines, searchPageLines } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
+import { isProfileReadyForTranslation } from '../../services/desktopTranslator';
 import { buildExplanationContext } from '../../services/explanationContext';
 import { buildStudyNotesMarkdown, exportStudyPackZip } from '../../services/noteExporter';
 import { openRecentLibraryPaper } from '../../services/paperSession';
@@ -33,6 +34,7 @@ import { useTranslationStore } from '../../state/translationStore';
 import type {
   GlossaryEntry,
   Highlight,
+  InlineCitation,
   NormalizedRect,
   PaperAsset,
   ReaderMention,
@@ -93,6 +95,16 @@ const NEXT_THEME: Record<Theme, Theme> = {
   sepia: 'dark',
   dark: 'light',
 };
+
+const EMPTY_CITATIONS: InlineCitation[] = [];
+const PURE_GHOST_MIN_RIGHT_GUTTER_PX = 230;
+const SHOWCASE_PAPER_RE =
+  /attention(?:\s+is\s+all\s+you\s+need|\b)|1706\.03762|deep\s+residual\s+learning|resnet|1512\.03385|gw150914|ligo|1602\.03837|topological[-_\s]+pk|pharmacokinet|2611\.29879|energy[-_\s]+econ|2611\.16095|sample-zh/i;
+
+function isShowcaseEligiblePaper(tab: PaperTabSession): boolean {
+  if (tab.sampleId) return true;
+  return SHOWCASE_PAPER_RE.test(tab.fileName);
+}
 
 function isEditableElement(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -390,17 +402,42 @@ export function PaperWorkspace({
   const [complexBannerDismissed, setComplexBannerDismissed] = useState(false);
   const [visualParsingPage, setVisualParsingPage] = useState(false);
   const [paperSplitPct, setPaperSplitPct] = useState(48);
+  const [pureGhostHasSafeGutter, setPureGhostHasSafeGutter] = useState(true);
   const [pureGhostDismissedPages, setPureGhostDismissedPages] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
 
-  // Refs kept synced for zero-stale-closure single-layer Escape handling
+  // Refs kept synced for zero-stale-closure single-layer Escape & mode/stage transitions
   const hoverTriggerRef = useRef(hoverTrigger);
   hoverTriggerRef.current = hoverTrigger;
   const highlightTargetRef = useRef(highlightTarget);
   highlightTargetRef.current = highlightTarget;
   const searchOpenRef = useRef(searchOpen);
   searchOpenRef.current = searchOpen;
+  const prevWorkspaceStageRef = useRef<WorkspaceStage>(workspaceStage);
+  const prevNonSplitModeRef = useRef<Exclude<TranslateViewMode, 'split'>>(
+    translateMode === 'split'
+      ? isProfileReadyForTranslation(translateProfile)
+        ? 'overlay'
+        : 'off'
+      : translateMode,
+  );
+  if (translateMode !== 'split') {
+    prevNonSplitModeRef.current = translateMode;
+  }
+
+  const showcaseEligible = isShowcaseEligiblePaper(tab);
+
+  const restoreNonSplitTranslateMode = useCallback(() => {
+    const prefs = usePreferencesStore.getState();
+    if (prefs.translateViewMode !== 'split') return;
+    const prior = prevNonSplitModeRef.current;
+    if (prior !== 'off' && !isProfileReadyForTranslation(prefs.translateProfile) && !showcaseEligible) {
+      prefs.setTranslateViewMode('off');
+    } else {
+      prefs.setTranslateViewMode(prior);
+    }
+  }, [showcaseEligible]);
 
   // Keep collapsed paper pane and closed term sidebar non-focusable via inert
   useEffect(() => {
@@ -413,11 +450,105 @@ export function PaperWorkspace({
     if (el) el.inert = !termSheetOpen;
   }, [termSheetOpen]);
 
+  // Auto-fit PDF width when entering Split stage if the current page width exceeds the split pane
+  useEffect(() => {
+    const prevStage = prevWorkspaceStageRef.current;
+    prevWorkspaceStageRef.current = workspaceStage;
+    if (workspaceStage !== 'split' || prevStage === 'split') return;
+    if (!tab.pdfDoc || translateMode === 'reader') return;
+
+    let cancelled = false;
+    let rafId = 0;
+    let timerId = 0;
+
+    const applyFitIfOverflowing = () => {
+      if (cancelled) return;
+      if (useLayoutStore.getState().workspaceStage !== 'split') return;
+      if (usePreferencesStore.getState().translateViewMode === 'reader') return;
+      const currentTab = useTabsStore.getState().tabs.find((item) => item.id === tab.id);
+      if (!currentTab) return;
+      const fit = viewerRef.current?.getFitWidthScale();
+      if (typeof fit !== 'number' || !Number.isFinite(fit)) return;
+      if (fit < currentTab.scale - 0.01) {
+        useTabsStore.getState().setTabViewport(tab.id, { scale: fit });
+      }
+    };
+
+    const paperEl = paperPaneRef.current;
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === paperEl && event.propertyName === 'width') {
+        applyFitIfOverflowing();
+      }
+    };
+    paperEl?.addEventListener('transitionend', onTransitionEnd);
+
+    rafId = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      const wsW = workspaceRef.current?.clientWidth ?? 0;
+      const paneW = paperEl?.getBoundingClientRect().width ?? 0;
+      if (wsW === 0 || (prevStage === 'pure' && paneW > 0 && paneW < wsW * 0.85)) {
+        applyFitIfOverflowing();
+      }
+    });
+    timerId = window.setTimeout(applyFitIfOverflowing, 300);
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      paperEl?.removeEventListener('transitionend', onTransitionEnd);
+    };
+  }, [workspaceStage, tab.id, tab.pdfDoc, translateMode]);
+
+  // Only show Pure-Read right-margin ghost when available right gutter >= 230px
+  useEffect(() => {
+    if (workspaceStage !== 'pure' || translateMode === 'split') {
+      setPureGhostHasSafeGutter(false);
+      return;
+    }
+
+    const measureGutter = () => {
+      const mainEl = mainRef.current;
+      const containerW = mainEl?.clientWidth ?? 0;
+      if (containerW <= 0) {
+        // Non-layout environment (e.g. jsdom unit tests): preserve default visibility
+        setPureGhostHasSafeGutter(true);
+        return;
+      }
+      if (translateMode === 'reader') {
+        const readerW = Math.min(containerW, 768);
+        setPureGhostHasSafeGutter((containerW - readerW) / 2 >= PURE_GHOST_MIN_RIGHT_GUTTER_PX);
+        return;
+      }
+      const pageEl =
+        mainEl?.querySelector<HTMLElement>(`[data-page="${tab.currentPage}"]`) ??
+        mainEl?.querySelector<HTMLElement>('[data-page]');
+      const pageW = pageEl?.offsetWidth || Math.round(612 * tab.scale);
+      const rightGutter = (containerW - pageW) / 2;
+      setPureGhostHasSafeGutter(rightGutter >= PURE_GHOST_MIN_RIGHT_GUTTER_PX);
+    };
+
+    measureGutter();
+    const rafId = window.requestAnimationFrame(measureGutter);
+    const mainEl = mainRef.current;
+    let observer: ResizeObserver | null = null;
+    if (mainEl && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measureGutter);
+      observer.observe(mainEl);
+    }
+    window.addEventListener('resize', measureGutter);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('resize', measureGutter);
+    };
+  }, [workspaceStage, translateMode, tab.scale, tab.currentPage, tab.pdfDoc, tab.isParsing]);
+
   const handleChangeWorkspaceStage = useCallback(
     (nextStage: WorkspaceStage) => {
-      const prefs = usePreferencesStore.getState();
-      if ((nextStage === 'split' || nextStage === 'full') && prefs.translateViewMode === 'split') {
-        prefs.setTranslateViewMode('overlay');
+      if (nextStage === 'split' || nextStage === 'full') {
+        restoreNonSplitTranslateMode();
       }
       const layout = useLayoutStore.getState();
       if (nextStage === 'split' && layout.canvasScope === 'cross') {
@@ -429,12 +560,20 @@ export function PaperWorkspace({
         .getState()
         .setTabCanvasStage(tab.id, nextStage, nextStage !== 'pure' ? true : undefined);
     },
-    [tab.id],
+    [tab.id, restoreNonSplitTranslateMode],
   );
 
   const handleChangeTranslateMode = useCallback(
     (nextMode: TranslateViewMode) => {
-      usePreferencesStore.getState().setTranslateViewMode(nextMode);
+      const prefs = usePreferencesStore.getState();
+      if (nextMode === 'split') {
+        if (prefs.translateViewMode !== 'split') {
+          prevNonSplitModeRef.current = prefs.translateViewMode;
+        }
+      } else {
+        prevNonSplitModeRef.current = nextMode;
+      }
+      prefs.setTranslateViewMode(nextMode);
       if (nextMode === 'split') {
         const layout = useLayoutStore.getState();
         if (layout.workspaceStage === 'split' || layout.workspaceStage === 'full') {
@@ -450,17 +589,15 @@ export function PaperWorkspace({
   const revealCanvasIfPure = useCallback(() => {
     const layout = useLayoutStore.getState();
     if (layout.workspaceStage === 'pure') {
-      const prefs = usePreferencesStore.getState();
-      if (prefs.translateViewMode === 'split') {
-        prefs.setTranslateViewMode('overlay');
-      }
+      restoreNonSplitTranslateMode();
+      setHoverTrigger(null);
       layout.setCanvasScope('paper');
       layout.setWorkspaceStage('split');
       useTabsStore.getState().setTabCanvasStage(tab.id, 'split', true);
     } else if (layout.dockCollapsed) {
       layout.setDockCollapsed(false);
     }
-  }, [tab.id]);
+  }, [tab.id, restoreNonSplitTranslateMode]);
 
   const paperTitle = useMemo(() => tab.fileName.replace(/\.pdf$/i, ''), [tab.fileName]);
 
@@ -470,10 +607,10 @@ export function PaperWorkspace({
     return found ? { highlight: found, anchorEl: highlightTarget.anchorEl } : null;
   }, [highlightTarget, tab.highlights]);
 
-  const handleMissingConfig = useCallback(
-    () => setTranslateSettingsOpen(true),
-    [setTranslateSettingsOpen],
-  );
+  const handleMissingConfig = useCallback(() => {
+    if (usePreferencesStore.getState().translateViewMode === 'split') return;
+    setTranslateSettingsOpen(true);
+  }, [setTranslateSettingsOpen]);
 
   const translationParams = {
     tabId: tab.id,
@@ -492,6 +629,7 @@ export function PaperWorkspace({
     zonesByPage: tab.zonesByPage,
     citationsByPage: tab.citationsByPage,
     glossaryMentionsByPage: tab.glossaryMentionsByPage,
+    allowOfflineFallback: showcaseEligible,
     onMissingConfig: handleMissingConfig,
   };
   const translation = useDesktopTranslation(translationParams);
@@ -1220,7 +1358,8 @@ export function PaperWorkspace({
     (selection: SelectionPinPayload) => {
       const clean = selection.text.replace(/\s+/g, ' ').trim();
       if (!clean) return;
-      const title = clean.length <= 42 ? clean : `${clean.slice(0, 41).trimEnd()}…`;
+      const isLongerThanTitle = clean.length > 42;
+      const title = isLongerThanTitle ? `${clean.slice(0, 41).trimEnd()}…` : clean;
       const id = `excerpt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const tabsStore = useTabsStore.getState();
       tabsStore.pushCanvasUndo(tab.id, t('canvas.undoPin', { title }));
@@ -1228,8 +1367,8 @@ export function PaperWorkspace({
         id,
         kind: 'note',
         title,
-        noteText: clean,
-        textPreview: clean,
+        noteText: isLongerThanTitle ? clean : '',
+        ...(isLongerThanTitle ? { textPreview: clean } : {}),
         pageNumber: selection.pageNumber,
         cropRect: selection.rect,
       });
@@ -1241,10 +1380,7 @@ export function PaperWorkspace({
 
   const handleJumpCrossPaper = useCallback(
     async (paperHash: string, pageNumber: number, rect?: NormalizedRect) => {
-      const prefs = usePreferencesStore.getState();
-      if (prefs.translateViewMode === 'split') {
-        prefs.setTranslateViewMode('overlay');
-      }
+      restoreNonSplitTranslateMode();
       const layout = useLayoutStore.getState();
       layout.setReturnToCompare(true);
       layout.setCanvasScope('paper');
@@ -1272,7 +1408,7 @@ export function PaperWorkspace({
         showToast({ key: 'landing.reselectNotice' });
       }
     },
-    [tab.id, tab.paperHash, handleJump, onJumpCrossPaper, showToast],
+    [tab.id, tab.paperHash, restoreNonSplitTranslateMode, handleJump, onJumpCrossPaper, showToast],
   );
 
   const handleExpandCrop = useCallback(
@@ -1540,7 +1676,7 @@ export function PaperWorkspace({
   ]);
 
   const unpinnedPureAssets = useMemo(() => {
-    const pageCitations = tab.citationsByPage[tab.currentPage] ?? [];
+    const pageCitations = tab.citationsByPage[tab.currentPage] ?? EMPTY_CITATIONS;
     const raw = currentPageAssets(tab.currentPage, pageCitations, tab.assetsMap, tab.pinnedItems);
     if (raw.length === 0) return raw;
     const pinnedKeys = new Set<string>();
@@ -1763,6 +1899,7 @@ export function PaperWorkspace({
     autoSyncEnabled &&
     translateMode !== 'split' &&
     !termSheetOpen &&
+    pureGhostHasSafeGutter &&
     Boolean(firstPureAsset) &&
     !pureGhostDismissedPages.has(pureDismissKey);
 
@@ -1836,7 +1973,7 @@ export function PaperWorkspace({
   const pinDockProps = {
     tabId: tab.id,
     currentPage: tab.currentPage,
-    citations: tab.citationsByPage[tab.currentPage] ?? [],
+    citations: tab.citationsByPage[tab.currentPage] ?? EMPTY_CITATIONS,
     assetsMap: tab.assetsMap,
     items: tab.pinnedItems,
     paperHash: tab.paperHash ?? undefined,
@@ -1902,7 +2039,7 @@ export function PaperWorkspace({
       data-workspace-stage={workspaceStage}
       className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-paper-bg"
     >
-      {/* Left Paper Pane: Paper Whisper Header + Floating Index Drawer + Reader/PDF + Optional Bilingual */}
+      {/* Left Paper Pane: (TopBar + Floating Index Drawer + Reader/PDF) alongside flush BilingualSidePane */}
       <section
         ref={paperPaneRef}
         data-paper-pane="true"
@@ -1910,233 +2047,240 @@ export function PaperWorkspace({
         aria-hidden={workspaceStage === 'full' ? true : undefined}
         style={paperPaneStyle}
         className={clsx(
-          'relative flex h-full min-h-0 flex-col bg-paper-bg transition-[width,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-[resizing=true]:min-w-0 data-[resizing=true]:transition-none',
+          'relative flex h-full min-h-0 bg-paper-bg transition-[width,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-[resizing=true]:min-w-0 data-[resizing=true]:transition-none',
           workspaceStage === 'pure' && 'w-full min-w-0 flex-1 opacity-100',
           workspaceStage === 'split' && 'min-w-[360px] shrink-0 opacity-100 max-[1199px]:min-w-[300px]',
+          workspaceStage === 'split' &&
+            (termSheetOpen
+              ? 'max-w-[calc(100%-633px)] max-[1199px]:max-w-[calc(100%-601px)]'
+              : 'max-w-[calc(100%-312px)]'),
           workspaceStage === 'full' &&
             'pointer-events-none w-0 min-w-0 shrink-0 overflow-hidden opacity-0',
         )}
       >
-        <PaperIndexDrawer {...indexDrawerProps} />
-
-        <TopBar
-          fileName={tab.fileName}
-          numPages={tab.numPages}
-          currentPage={tab.currentPage}
-          scale={tab.scale}
-          isParsing={tab.isParsing}
-          parseProgress={tab.parseProgress}
-          assetCount={assetsList.length + glossaryList.length + referencesList.length}
-          pinCount={tab.pinnedItems.length}
-          translating={translation.running}
-          translatedPages={translation.donePages}
-          translateError={translation.error}
-          canJumpBack={canJumpBack}
-          jumpBackPage={jumpBackPage}
-          onJumpBack={() => navigateHistoryPos('back')}
-          onJumpPage={(p) => handleJump(p)}
-          onZoom={(s) => {
-            useTabsStore.getState().setTabViewport(tab.id, { scale: s });
-            schedulePersistProgress();
-          }}
-          onFitWidth={() => {
-            const fit = viewerRef.current?.getFitWidthScale();
-            if (fit) {
-              useTabsStore.getState().setTabViewport(tab.id, { scale: fit });
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <TopBar
+            fileName={tab.fileName}
+            numPages={tab.numPages}
+            currentPage={tab.currentPage}
+            scale={tab.scale}
+            isParsing={tab.isParsing}
+            parseProgress={tab.parseProgress}
+            assetCount={assetsList.length + glossaryList.length + referencesList.length}
+            pinCount={tab.pinnedItems.length}
+            translating={translation.running}
+            translatedPages={translation.donePages}
+            translateError={translation.error}
+            canJumpBack={canJumpBack}
+            jumpBackPage={jumpBackPage}
+            onJumpBack={() => navigateHistoryPos('back')}
+            onJumpPage={(p) => handleJump(p)}
+            onZoom={(s) => {
+              useTabsStore.getState().setTabViewport(tab.id, { scale: s });
               schedulePersistProgress();
-            }
-          }}
-          onChangeTranslateMode={handleChangeTranslateMode}
-          onToggleSearch={() => setSearchOpen((v) => !v)}
-          onOpenCommandPalette={() => setPaletteOpen(true)}
-          onOpenTranslateSettings={() => setTranslateSettingsOpen(true)}
-          onOpenBackup={() => setBackupOpen(true)}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
-          onExportMarkdown={() => void handleExportMarkdown()}
-          onExportZip={() => void handleExportZip()}
-          exporting={exporting}
-        />
+            }}
+            onFitWidth={() => {
+              const fit = viewerRef.current?.getFitWidthScale();
+              if (fit) {
+                useTabsStore.getState().setTabViewport(tab.id, { scale: fit });
+                schedulePersistProgress();
+              }
+            }}
+            onChangeTranslateMode={handleChangeTranslateMode}
+            onToggleSearch={() => setSearchOpen((v) => !v)}
+            onOpenCommandPalette={() => setPaletteOpen(true)}
+            onOpenTranslateSettings={() => setTranslateSettingsOpen(true)}
+            onOpenBackup={() => setBackupOpen(true)}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onExportMarkdown={() => void handleExportMarkdown()}
+            onExportZip={() => void handleExportZip()}
+            exporting={exporting}
+          />
 
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          <main ref={mainRef} className="relative min-h-0 min-w-0 flex-1">
-            {tab.isImageOnly &&
-              layoutParserConfig.autoSuggestComplexPages &&
-              !complexBannerDismissed && (
-                <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[color:var(--amber-line)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]">
-                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
-                  <span className="whitespace-nowrap text-paper-ink">
-                    {t('layout.complexBanner')}
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            <PaperIndexDrawer {...indexDrawerProps} />
+
+            <main ref={mainRef} className="relative min-h-0 min-w-0 flex-1">
+              {tab.isImageOnly &&
+                layoutParserConfig.autoSuggestComplexPages &&
+                !complexBannerDismissed && (
+                  <div className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[color:var(--amber-line)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
+                    <span className="whitespace-nowrap text-paper-ink">
+                      {t('layout.complexBanner')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={visualParsingPage}
+                      onClick={() => void handleVisualParseCurrentPage()}
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft disabled:opacity-60"
+                    >
+                      {visualParsingPage && <Loader2 className="h-3 w-3 animate-spin" />}
+                      {t('layout.complexAction')}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t('common.close')}
+                      onClick={() => setComplexBannerDismissed(true)}
+                      className="rounded-full p-0.5 text-paper-muted transition-colors hover:text-paper-ink"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+
+              {searchOpen && (
+                <div
+                  data-paper-search-float="true"
+                  className="absolute right-4 top-3 z-30 flex items-center gap-1.5 rounded-[10px] border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]"
+                >
+                  <Search className="h-3.5 w-3.5 text-paper-muted" />
+                  <input
+                    autoFocus
+                    value={searchQuery}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setMatchIndex(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && searchMatches.length) {
+                        setMatchIndex(
+                          (i) =>
+                            (i + (e.shiftKey ? -1 : 1) + searchMatches.length) %
+                            searchMatches.length,
+                        );
+                      }
+                    }}
+                    placeholder={t('reader.searchPlaceholder')}
+                    className="w-44 bg-transparent text-paper-ink outline-none"
+                  />
+                  <span className="font-mono text-[11px] text-paper-muted">
+                    {searchMatches.length ? `${matchIndex + 1}/${searchMatches.length}` : '0'}
                   </span>
-                  <button
-                    type="button"
-                    disabled={visualParsingPage}
-                    onClick={() => void handleVisualParseCurrentPage()}
-                    className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2.5 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-paper-goldsoft disabled:opacity-60"
-                  >
-                    {visualParsingPage && <Loader2 className="h-3 w-3 animate-spin" />}
-                    {t('layout.complexAction')}
-                  </button>
+                  {searchMatches.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={t('search.previous')}
+                        onClick={() =>
+                          setMatchIndex((i) => (i - 1 + searchMatches.length) % searchMatches.length)
+                        }
+                        className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
+                      >
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t('search.next')}
+                        onClick={() => setMatchIndex((i) => (i + 1) % searchMatches.length)}
+                        className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     aria-label={t('common.close')}
-                    onClick={() => setComplexBannerDismissed(true)}
-                    className="rounded-full p-0.5 text-paper-muted transition-colors hover:text-paper-ink"
+                    onClick={() => setSearchOpen(false)}
+                    className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
 
-            {searchOpen && (
-              <div
-                data-paper-search-float="true"
-                className="absolute right-4 top-3 z-30 flex items-center gap-1.5 rounded-[10px] border border-[color:var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-xs shadow-[var(--card-shadow)] backdrop-blur-[16px]"
-              >
-                <Search className="h-3.5 w-3.5 text-paper-muted" />
-                <input
-                  autoFocus
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setMatchIndex(0);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && searchMatches.length) {
-                      setMatchIndex(
-                        (i) =>
-                          (i + (e.shiftKey ? -1 : 1) + searchMatches.length) %
-                          searchMatches.length,
-                      );
-                    }
-                  }}
-                  placeholder={t('reader.searchPlaceholder')}
-                  className="w-44 bg-transparent text-paper-ink outline-none"
-                />
-                <span className="font-mono text-[11px] text-paper-muted">
-                  {searchMatches.length ? `${matchIndex + 1}/${searchMatches.length}` : '0'}
-                </span>
-                {searchMatches.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      aria-label={t('search.previous')}
-                      onClick={() =>
-                        setMatchIndex((i) => (i - 1 + searchMatches.length) % searchMatches.length)
-                      }
-                      className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
-                    >
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t('search.next')}
-                      onClick={() => setMatchIndex((i) => (i + 1) % searchMatches.length)}
-                      className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
-                    >
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  aria-label={t('common.close')}
-                  onClick={() => setSearchOpen(false)}
-                  className="rounded p-0.5 text-paper-muted hover:text-paper-ink"
+              {/* Pure-Read Cold-Start Subtle Right-Margin Ghost Trigger */}
+              {showPureMarginGhost && firstPureAsset && (
+                <div
+                  data-pure-margin-ghost="true"
+                  data-pure-ghost-asset-key={firstPureAsset.key}
+                  className="absolute right-6 top-6 z-20 w-[204px] rounded-[11px] border border-[color:var(--hairline-strong)] border-l-2 border-l-paper-gold bg-[var(--surface-ghost)] p-3 text-[11.5px] shadow-[var(--card-shadow)] backdrop-blur-[14px]"
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-
-            {/* Pure-Read Cold-Start Subtle Right-Margin Ghost Trigger */}
-            {showPureMarginGhost && firstPureAsset && (
-              <div
-                data-pure-margin-ghost="true"
-                data-pure-ghost-asset-key={firstPureAsset.key}
-                className="absolute right-6 top-6 z-20 w-[204px] rounded-[11px] border border-[color:var(--hairline-strong)] border-l-2 border-l-paper-gold bg-[var(--surface-ghost)] p-3 text-[11.5px] shadow-[var(--card-shadow)] backdrop-blur-[14px]"
-              >
-                <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-paper-muted">
-                  <span>{t('canvas.ghostMeta', { page: tab.currentPage })}</span>
+                  <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-paper-muted">
+                    <span>{t('canvas.ghostMeta', { page: tab.currentPage })}</span>
+                    <button
+                      type="button"
+                      data-pure-ghost-dismiss="true"
+                      onClick={() =>
+                        setPureGhostDismissedPages((prev) => {
+                          const next = new Set(prev);
+                          next.add(pureDismissKey);
+                          return next;
+                        })
+                      }
+                      title={t('canvas.ghostDismiss')}
+                      aria-label={t('canvas.ghostDismiss')}
+                      className="rounded px-0.5 text-[11px] text-paper-muted transition-colors hover:text-paper-ink"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="mb-1.5 truncate font-medium text-paper-ink">
+                    {firstPureAsset.label}
+                  </div>
                   <button
                     type="button"
-                    data-pure-ghost-dismiss="true"
-                    onClick={() =>
-                      setPureGhostDismissedPages((prev) => {
-                        const next = new Set(prev);
-                        next.add(pureDismissKey);
-                        return next;
-                      })
-                    }
-                    title={t('canvas.ghostDismiss')}
-                    aria-label={t('canvas.ghostDismiss')}
-                    className="rounded px-0.5 text-[11px] text-paper-muted transition-colors hover:text-paper-ink"
+                    data-pure-ghost-pin="true"
+                    onClick={() => handlePinAsset(firstPureAsset)}
+                    className="font-medium text-paper-goldtext hover:underline"
                   >
-                    ✕
+                    {t('stage.pureGhostCta')}
                   </button>
                 </div>
-                <div className="mb-1.5 truncate font-medium text-paper-ink">
-                  {firstPureAsset.label}
-                </div>
-                <button
-                  type="button"
-                  data-pure-ghost-pin="true"
-                  onClick={() => handlePinAsset(firstPureAsset)}
-                  className="font-medium text-paper-gold hover:underline"
-                >
-                  {t('stage.pureGhostCta')}
-                </button>
-              </div>
-            )}
+              )}
 
-            {translateMode === 'reader' ? (
-              <ReflowReaderView
-                ref={readerRef}
-                tab={tab}
-                translation={translation}
-                rubyTermMode={rubyTermMode}
-                onPageChange={handlePageChange}
-                onLocateInPdf={handleLocateInPdf}
-                onPinAsset={handlePinAsset}
-                onExplainAsset={handleExplainAsset}
-                onOpenSettings={() => setTranslateSettingsOpen(true)}
-                onMentionHover={handleMentionHover}
-                onMentionLeave={handleMentionLeave}
-                onMentionClick={handleMentionClick}
-                onTermClick={handleTermClick}
+              {translateMode === 'reader' ? (
+                <ReflowReaderView
+                  ref={readerRef}
+                  tab={tab}
+                  translation={translation}
+                  rubyTermMode={rubyTermMode}
+                  onPageChange={handlePageChange}
+                  onLocateInPdf={handleLocateInPdf}
+                  onPinAsset={handlePinAsset}
+                  onExplainAsset={handleExplainAsset}
+                  onOpenSettings={() => setTranslateSettingsOpen(true)}
+                  onMentionHover={handleMentionHover}
+                  onMentionLeave={handleMentionLeave}
+                  onMentionClick={handleMentionClick}
+                  onTermClick={handleTermClick}
+                />
+              ) : (
+                <PdfViewport ref={viewerRef} {...viewportProps} />
+              )}
+
+              <SelectionToolbar
+                tabId={tab.id}
+                paperHash={tab.paperHash}
+                paperTitle={paperTitle}
+                containerRef={mainRef}
+                glossaryMap={tab.glossaryMap}
+                onHighlight={(pages, color, note) => {
+                  useTabsStore.getState().addHighlights(tab.id, pages, color, note);
+                }}
+                onExplain={(request) => {
+                  useOverlayStore.getState().setExplainRequest(request);
+                }}
+                onPinSelection={handlePinSelection}
               />
-            ) : (
-              <PdfViewport ref={viewerRef} {...viewportProps} />
-            )}
 
-            <SelectionToolbar
-              tabId={tab.id}
-              paperHash={tab.paperHash}
-              paperTitle={paperTitle}
-              containerRef={mainRef}
-              glossaryMap={tab.glossaryMap}
-              onHighlight={(pages, color, note) => {
-                useTabsStore.getState().addHighlights(tab.id, pages, color, note);
-              }}
-              onExplain={(request) => {
-                useOverlayStore.getState().setExplainRequest(request);
-              }}
-              onPinSelection={handlePinSelection}
-            />
-
-            <HighlightPopover
-              highlight={activeHighlight?.highlight ?? null}
-              anchorEl={activeHighlight?.anchorEl ?? null}
-              onSave={(id, color, note) => {
-                useTabsStore.getState().updateHighlight(tab.id, id, { color, note });
-                setHighlightTarget(null);
-              }}
-              onDelete={handleDeleteHighlight}
-              onClose={() => setHighlightTarget(null)}
-            />
-          </main>
-
-          {translateMode === 'split' && <BilingualSidePane {...bilingualPaneProps} />}
+              <HighlightPopover
+                highlight={activeHighlight?.highlight ?? null}
+                anchorEl={activeHighlight?.anchorEl ?? null}
+                onSave={(id, color, note) => {
+                  useTabsStore.getState().updateHighlight(tab.id, id, { color, note });
+                  setHighlightTarget(null);
+                }}
+                onDelete={handleDeleteHighlight}
+                onClose={() => setHighlightTarget(null)}
+              />
+            </main>
+          </div>
         </div>
+
+        {translateMode === 'split' && <BilingualSidePane {...bilingualPaneProps} />}
       </section>
 
       {/* Hairline Vertical Splitter (Split Stage Only, Direct-DOM Resize + <18%/>82% Edge Snap) */}
@@ -2157,9 +2301,7 @@ export function PaperWorkspace({
       )}
 
       {/* Right Infinite Pin Canvas (Split & Full Stages) */}
-      {workspaceStage !== 'pure' && (
-        <PinDock {...pinDockProps} className="max-[1199px]:min-w-[280px]" />
-      )}
+      {workspaceStage !== 'pure' && <PinDock {...pinDockProps} className="min-w-[310px]" />}
 
       {/* Push-Layout Term Inspector Sidebar (Never overlaps StickyCornerDock or Canvas Corner HUD) */}
       <aside

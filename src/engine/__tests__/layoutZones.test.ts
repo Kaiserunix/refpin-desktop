@@ -392,4 +392,79 @@ describe('detectPageLayoutZones', () => {
     expect(result.figureRects).toHaveLength(1);
     expect(result.figureRects[0].y).toBeLessThanOrEqual(0.216);
   });
+
+  it('rejects stacked math-fraction equations (LIGO p.3 chirp mass) from borderless tables and classifies them as equations', async () => {
+    // Fraction bars for c^3 / G and 5 / 96 (mathBars: width < 0.06) + main fraction bar (width = 0.0927)
+    const page = mockOpPage(
+      3,
+      [
+        OPS.constructPath,
+        OPS.fill,
+        OPS.constructPath,
+        OPS.fill,
+        OPS.constructPath,
+        OPS.fill,
+      ],
+      [
+        [[OPS.rectangle], [165.4, 400.4, 92.7, 0.6], [165.4, 400.4, 258.1, 401.0]],
+        [],
+        [[OPS.rectangle], [281.0, 400.4, 15.2, 0.6], [281.0, 400.4, 296.2, 401.0]],
+        [],
+        [[OPS.rectangle], [307.9, 400.4, 17.1, 0.6], [307.9, 400.4, 325.0, 401.0]],
+        [],
+      ],
+    );
+    const lines: TextLine[] = [
+      // Left-column prose above and below
+      ...[0.28, 0.296, 0.312, 0.328, 0.344].map((y) =>
+        textLine('the lower frequencies, such evolution is characterized by', {
+          pageNumber: 3,
+          x: 0.085,
+          y,
+          width: 0.4,
+        }),
+      ),
+      textLine('the chirp mass [11]', { pageNumber: 3, x: 0.085, y: 0.3515, width: 0.1356 }),
+      // Right-column prose establishing two-column layout
+      ...[0.54, 0.556, 0.572, 0.588, 0.604].map((y) =>
+        textLine('Right column prose establishing two-column PRL layout cleanly.', {
+          pageNumber: 3,
+          x: 0.515,
+          y,
+          width: 0.4,
+        }),
+      ),
+      // Stacked chirp-mass equation fragments (overlapping vertical y-bands)
+      { ...textLine('3 \u0014', { pageNumber: 3, x: 0.2893, y: 0.3721, width: 0.0186 }), rect: { x: 0.2893, y: 0.3721, width: 0.0186, height: 0.0183 } },
+      { ...textLine('\u0015', { pageNumber: 3, x: 0.4158, y: 0.3721, width: 0.0089 }), rect: { x: 0.4158, y: 0.3721, width: 0.0089, height: 0.0133 } },
+      { ...textLine('3=5', { pageNumber: 3, x: 0.229, y: 0.3811, width: 0.018 }), rect: { x: 0.229, y: 0.3811, width: 0.018, height: 0.0093 } },
+      { ...textLine('ðm_1 m_2Þ', { pageNumber: 3, x: 0.1758, y: 0.3817, width: 0.0532 }), rect: { x: 0.1758, y: 0.3817, width: 0.0532, height: 0.0159 } },
+      { ...textLine('c', { pageNumber: 3, x: 0.281, y: 0.3817, width: 0.0084 }), rect: { x: 0.281, y: 0.3817, width: 0.0084, height: 0.0133 } },
+      { ...textLine('5 −8=3 −11=3 _', { pageNumber: 3, x: 0.3122, y: 0.3817, width: 0.1017 }), rect: { x: 0.3122, y: 0.3817, width: 0.1017, height: 0.019 }, hasMathFontOrPua: true },
+      { ...textLine('3=5', { pageNumber: 3, x: 0.4247, y: 0.3821, width: 0.018 }), rect: { x: 0.4247, y: 0.3821, width: 0.018, height: 0.0093 } },
+      { ...textLine('M 1⁄4', { pageNumber: 3, x: 0.1222, y: 0.3907, width: 0.0385 }), rect: { x: 0.1222, y: 0.3907, width: 0.0385, height: 0.0133 } },
+      { ...textLine('1=5 1⁄4', { pageNumber: 3, x: 0.2395, y: 0.3907, width: 0.0367 }), rect: { x: 0.2395, y: 0.3907, width: 0.0367, height: 0.0184 } },
+      { ...textLine('π', { pageNumber: 3, x: 0.3278, y: 0.3907, width: 0.0086 }), rect: { x: 0.3278, y: 0.3907, width: 0.0086, height: 0.0133 } },
+      { ...textLine('f', { pageNumber: 3, x: 0.3641, y: 0.3907, width: 0.0089 }), rect: { x: 0.3641, y: 0.3907, width: 0.0089, height: 0.0133 } },
+      { ...textLine('f', { pageNumber: 3, x: 0.4064, y: 0.3907, width: 0.0089 }), rect: { x: 0.4064, y: 0.3907, width: 0.0089, height: 0.0133 } },
+      { ...textLine(';', { pageNumber: 3, x: 0.4435, y: 0.3907, width: 0.0046 }), rect: { x: 0.4435, y: 0.3907, width: 0.0046, height: 0.0133 } },
+      { ...textLine('G 96', { pageNumber: 3, x: 0.2822, y: 0.3998, width: 0.0429 }), rect: { x: 0.2822, y: 0.3998, width: 0.0429, height: 0.0133 } },
+      { ...textLine('ðm_1 þ m_2Þ', { pageNumber: 3, x: 0.1654, y: 0.4005, width: 0.074 }), rect: { x: 0.1654, y: 0.4005, width: 0.074, height: 0.0159 } },
+      textLine('where f and f_ are the observed frequency and its time', {
+        pageNumber: 3,
+        x: 0.085,
+        y: 0.4283,
+        width: 0.4002,
+      }),
+    ];
+
+    const result = await detectPageLayoutZones(page, lines, { docIsTwoCol: true });
+    expect(result.zones.filter((z) => z.kind === 'table')).toHaveLength(0);
+    const eqZones = result.zones.filter((z) => z.kind === 'equation');
+    expect(eqZones).toHaveLength(1);
+    expect(eqZones[0].rect.x).toBeLessThan(0.13);
+    expect(eqZones[0].rect.y).toBeLessThan(0.375);
+    expect(eqZones[0].rect.width).toBeGreaterThan(0.31);
+    expect(eqZones[0].rect.height).toBeGreaterThan(0.04);
+  });
 });

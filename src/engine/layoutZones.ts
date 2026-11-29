@@ -1065,13 +1065,15 @@ function detectRuledTableZones(
   return { tableRects, consumedRuleIndices };
 }
 
-/** 无边框表格检测：严格要求 >= 3 行 × >= 3 对齐短单元格列，绝不误伤双栏正文。 */
+/** 无边框表格检测：严格要求 >= 3 行 × >= 3 对齐短单元格列，绝不误伤双栏正文或分式展示公式。 */
 function detectBorderlessTableZones(
   lines: TextLine[],
   isTwoCol: boolean,
   existingZones: NormalizedRect[],
   captionSet: Set<TextLine>,
   proseSet: Set<TextLine>,
+  mathBars: NormalizedRect[],
+  captions: PageCaptionSpan[],
 ): NormalizedRect[] {
   const candidates = lines.filter((l) => {
     if (captionSet.has(l) || proseSet.has(l)) return false;
@@ -1152,7 +1154,46 @@ function detectBorderlessTableZones(
       if (hasThreePlusCols || halfColTable) {
         let hull = allCells[0].rect;
         for (let k = 1; k < allCells.length; k += 1) hull = unionRect(hull, allCells[k].rect);
-        if (hull.width >= 0.18 && hull.height >= 0.03) {
+
+        const nearTableCaption = captions.some(
+          (cap) =>
+            cap.kind === 'table' &&
+            horizontalOverlap(cap.rect, hull) > 0.04 &&
+            ((cap.rect.y >= hull.y + hull.height - 0.01 &&
+              cap.rect.y - (hull.y + hull.height) <= 0.07) ||
+              (hull.y >= cap.rect.y + cap.rect.height - 0.01 &&
+                hull.y - (cap.rect.y + cap.rect.height) <= 0.07)),
+        );
+
+        let rejectAsMathFormula = false;
+        if (!nearTableCaption) {
+          // Stacked display-equation fragments (numerator / fraction bar / denominator / exponents)
+          // vertically overlap and collapse into < 3 distinct tabular rows.
+          let distinctRows = 0;
+          let bandBottom = -Infinity;
+          for (const row of slice) {
+            const rowTop = Math.min(...row.map((c) => c.rect.y));
+            const rowBot = Math.max(...row.map((c) => c.rect.y + c.rect.height));
+            if (distinctRows === 0 || rowTop >= bandBottom - 0.0015) {
+              distinctRows += 1;
+              bandBottom = rowBot;
+            } else {
+              bandBottom = Math.max(bandBottom, rowBot);
+            }
+          }
+          const hasMathBarInside = mathBars.some((mb) => rectsOverlap(mb, hull, 0.006, 0.006));
+          const hasMathCell = allCells.some(
+            (c) =>
+              c.hasMathFontOrPua ||
+              lineLooksLikeMathExpression(c) ||
+              /[\u2044π∑∫∏√∂∇≈≠≤≥≡∝]/.test(c.text),
+          );
+          if (distinctRows < 3 || (hasMathBarInside && hasMathCell && hull.height < 0.085)) {
+            rejectAsMathFormula = true;
+          }
+        }
+
+        if (!rejectAsMathFormula && hull.width >= 0.18 && hull.height >= 0.03) {
           results.push(
             clampRect({
               x: hull.x - 0.004,
@@ -1471,6 +1512,22 @@ function detectEquationZones(
     for (let k = 1; k < group.length; k += 1) hull = unionRect(hull, group[k].rect);
     for (const mb of mathBars) {
       if (rectsOverlap(mb, hull, 0.015, 0.018)) hull = unionRect(hull, mb);
+    }
+    // Absorb indented superscript / tall-bracket top fragments sitting right above the formula hull
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const prev = ordered[j];
+      if (hull.y - (prev.rect.y + prev.rect.height) > 0.014) break;
+      if (used.has(prev) || captionSet.has(prev) || proseSet.has(prev) || insideSkip(prev)) continue;
+      if (prev.rect.x + prev.rect.width < bandL || prev.rect.x > bandR) continue;
+      if (
+        prev.rect.x - colLeft >= 0.025 &&
+        prev.rect.width < 0.06 &&
+        prev.rect.x >= hull.x - 0.02 &&
+        prev.rect.x + prev.rect.width <= hull.x + hull.width + 0.02
+      ) {
+        used.add(prev);
+        hull = unionRect(hull, prev.rect);
+      }
     }
     eqRects.push(
       clampRect({
@@ -1851,6 +1908,8 @@ export async function detectPageLayoutZones(
     [...activeFigureRects, ...tableRects],
     captionSet,
     proseSet,
+    ops.mathBars,
+    captions,
   );
   tableRects.push(...borderlessTables);
 
