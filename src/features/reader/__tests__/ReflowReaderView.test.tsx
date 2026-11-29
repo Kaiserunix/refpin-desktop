@@ -17,6 +17,7 @@ import {
   rectOverlapRatio,
 } from '../ReaderAssetCard';
 import {
+  differsFromSourceText,
   ReflowReaderView,
   type ReflowReaderHandle,
   type ReflowReaderViewProps,
@@ -797,7 +798,7 @@ describe('ReflowReaderView component', () => {
     expect(figCard).not.toBeNull();
     expect(figCard?.querySelector('figcaption')?.textContent).toContain('图 1：架构总览。');
 
-    // Clicking figure image opens Lightbox via overlayStore
+    // Clicking figure image opens Lightbox via overlayStore and forwards asset.kind
     const imgBtn = figCard?.querySelector<HTMLButtonElement>('img')?.closest('button');
     expect(imgBtn).not.toBeNull();
     act(() => {
@@ -807,6 +808,7 @@ describe('ReflowReaderView component', () => {
       imageUrl: 'data:image/png;base64,FIG1_IMG',
       title: 'Figure 1',
       pageNumber: 1,
+      kind: 'figure',
     });
 
     // Clicking Pin, AI Explain, and Locate on the figure card fires callbacks
@@ -996,5 +998,73 @@ describe('ReflowReaderView component', () => {
     const page5Divider = container.querySelector('[data-reader-page-divider="5"]')!;
     expect(page5Divider.textContent).toContain('p.5');
     expect(page5Divider.textContent).not.toContain('/ 15');
+  });
+
+  it('normalizes CJK Compatibility Ideographs with NFKC in differsFromSourceText so Bilingual mode never duplicates Chinese paragraphs, and passes asset.kind to Lightbox for tables', () => {
+    // PDF CJK Compatibility Ideographs: 力(U+F98A), 句(U+F906), 了(U+F9BA), 年(U+F98E), 更(U+F901)
+    expect(
+      differsFromSourceText(
+        '近年来，神经机器翻译显著提升了长句的表达能力并带来更高精度。',
+        '近年来，神经机器翻译显著提升了长句的表达能力并带来更高精度。',
+      ),
+    ).toBe(false);
+    expect(
+      differsFromSourceText('Attention Is All You Need', '注意力即你所需'),
+    ).toBe(true);
+
+    useLayoutStore.getState().setReaderSourceMode('bilingual');
+    const zhCompatBlock = makeBlock({
+      id: 'zh-compat-1',
+      pageNumber: 1,
+      text: '近年来，神经机器翻译显著提升了长句的表达能力并带来更好效果。',
+      translated: '近年来，神经机器翻译显著提升了长句的表达能力并带来更好效果。',
+      rect: { x: 0.1, y: 0.15, width: 0.8, height: 0.08 },
+    });
+    const enTranslatedBlock = makeBlock({
+      id: 'en-trans-1',
+      pageNumber: 1,
+      text: 'The Transformer relies entirely on self-attention.',
+      translated: 'Transformer 完全依赖自注意力机制。',
+      rect: { x: 0.1, y: 0.3, width: 0.8, height: 0.08 },
+    });
+    const renamedTable = makeAsset({
+      key: 'tab-1',
+      kind: 'table',
+      label: 'Figure comparison',
+      caption: 'Table 1: Renamed table comparison.',
+      pageNumber: 1,
+      cropRect: { x: 0.1, y: 0.5, width: 0.8, height: 0.2 },
+      imageUrl: 'data:image/png;base64,TAB1_IMG',
+    });
+
+    const props = makeProps({
+      tab: makeTab({
+        numPages: 1,
+        assetsMap: { 'tab-1': renamedTable },
+      }),
+      translation: makeTranslation({ 1: [zhCompatBlock, enTranslatedBlock] }),
+    });
+
+    const { container } = renderIntoDom(<ReflowReaderView {...props} />);
+    // NFKC-identical Chinese block must NOT duplicate original text in Bilingual mode
+    expect(container.querySelector('[data-reader-original-text="zh-compat-1"]')).toBeNull();
+    // Genuine EN -> ZH block DOES show original English text in Bilingual mode
+    expect(container.querySelector('[data-reader-original-text="en-trans-1"]')?.textContent).toContain(
+      'Transformer relies entirely',
+    );
+
+    // Clicking a Table card (even if titled "Figure comparison") passes kind: 'table' to Lightbox
+    const tableCard = container.querySelector<HTMLElement>('[data-reader-asset-key="tab-1"]')!;
+    const tableImgBtn = tableCard.querySelector<HTMLButtonElement>('img')?.closest('button');
+    expect(tableImgBtn).not.toBeNull();
+    act(() => {
+      tableImgBtn?.click();
+    });
+    expect(useOverlayStore.getState().lightboxItem).toMatchObject({
+      imageUrl: 'data:image/png;base64,TAB1_IMG',
+      title: 'Figure comparison',
+      pageNumber: 1,
+      kind: 'table',
+    });
   });
 });

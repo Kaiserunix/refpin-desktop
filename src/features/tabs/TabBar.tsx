@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import clsx from 'clsx';
 import { Loader2, Plus, X } from 'lucide-react';
 import type { CanvasScope, Theme, WorkspaceStage } from '../../domain/desktop';
@@ -32,6 +32,8 @@ export interface TabBarProps {
 const THEME_OPTIONS: Theme[] = ['light', 'sepia', 'dark'];
 const STAGE_OPTIONS: WorkspaceStage[] = ['pure', 'split', 'full'];
 const CANVAS_SCOPES: CanvasScope[] = ['paper', 'cross'];
+const MORE_MENU_ITEM_SELECTOR =
+  '[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled]), [role="menuitemradio"]:not([disabled])';
 
 function supportsNativePopoverApi(): boolean {
   return (
@@ -90,21 +92,38 @@ export function TabBar({
   const [moreOpen, setMoreOpen] = useState(false);
   const nativePopover = supportsNativePopoverApi();
 
-  const closeMoreMenu = useCallback(() => {
-    const menu = moreMenuRef.current as
-      | (HTMLDivElement & { hidePopover?: () => void })
-      | null;
-    if (nativePopover && menu) {
-      try {
-        if (menu.matches(':popover-open')) {
-          menu.hidePopover?.();
+  const clearMoreMenuStyles = useCallback((el?: HTMLDivElement | null) => {
+    const menu = el ?? moreMenuRef.current;
+    if (!menu) return;
+    menu.style.position = '';
+    menu.style.inset = '';
+    menu.style.top = '';
+    menu.style.right = '';
+    menu.style.left = '';
+  }, []);
+
+  const closeMoreMenu = useCallback(
+    (options?: { restoreFocus?: boolean }) => {
+      const menu = moreMenuRef.current as
+        | (HTMLDivElement & { hidePopover?: () => void })
+        | null;
+      if (nativePopover && menu) {
+        try {
+          if (menu.matches(':popover-open')) {
+            menu.hidePopover?.();
+          }
+        } catch {
+          // Ignore popover state errors in non-standard environments
         }
-      } catch {
-        // Ignore popover state errors in non-standard environments
       }
-    }
-    setMoreOpen(false);
-  }, [nativePopover]);
+      clearMoreMenuStyles(menu);
+      setMoreOpen(false);
+      if (options?.restoreFocus) {
+        moreBtnRef.current?.focus();
+      }
+    },
+    [nativePopover, clearMoreMenuStyles],
+  );
 
   const positionMoreMenu = useCallback(() => {
     const btn = moreBtnRef.current;
@@ -122,10 +141,74 @@ export function TabBar({
     if (nativePopover) return;
     setMoreOpen((prev) => {
       const next = !prev;
-      if (next) positionMoreMenu();
+      if (next) {
+        positionMoreMenu();
+      } else {
+        clearMoreMenuStyles();
+      }
       return next;
     });
-  }, [nativePopover, positionMoreMenu]);
+  }, [nativePopover, positionMoreMenu, clearMoreMenuStyles]);
+
+  const handleMoreTriggerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'ArrowDown' || moreOpen) return;
+      event.preventDefault();
+      const menu = moreMenuRef.current as
+        | (HTMLDivElement & { showPopover?: () => void })
+        | null;
+      if (nativePopover && menu?.showPopover) {
+        try {
+          positionMoreMenu();
+          menu.showPopover();
+          return;
+        } catch {
+          // Fall back to controlled state below
+        }
+      }
+      positionMoreMenu();
+      setMoreOpen(true);
+    },
+    [moreOpen, nativePopover, positionMoreMenu],
+  );
+
+  const handleMoreMenuKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMoreMenu({ restoreFocus: true });
+        return;
+      }
+      if (
+        event.key !== 'ArrowDown' &&
+        event.key !== 'ArrowUp' &&
+        event.key !== 'Home' &&
+        event.key !== 'End'
+      ) {
+        return;
+      }
+      const menu = moreMenuRef.current;
+      if (!menu) return;
+      const items = Array.from(menu.querySelectorAll<HTMLElement>(MORE_MENU_ITEM_SELECTOR));
+      if (items.length === 0) return;
+
+      event.preventDefault();
+      const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+      let nextIdx = 0;
+      if (event.key === 'ArrowDown') {
+        nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+      } else if (event.key === 'ArrowUp') {
+        nextIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+      } else if (event.key === 'Home') {
+        nextIdx = 0;
+      } else if (event.key === 'End') {
+        nextIdx = items.length - 1;
+      }
+      items[nextIdx]?.focus();
+    },
+    [closeMoreMenu],
+  );
 
   // Position before opening & keep aria-expanded synced with native Popover API events
   useEffect(() => {
@@ -140,7 +223,11 @@ export function TabBar({
     const onToggle = (event: Event) => {
       const newState = (event as Event & { newState?: string }).newState;
       const open = newState === 'open';
-      if (open) positionMoreMenu();
+      if (open) {
+        positionMoreMenu();
+      } else {
+        clearMoreMenuStyles(menu);
+      }
       setMoreOpen(open);
     };
     menu.addEventListener('beforetoggle', onBeforeToggle);
@@ -148,8 +235,27 @@ export function TabBar({
     return () => {
       menu.removeEventListener('beforetoggle', onBeforeToggle);
       menu.removeEventListener('toggle', onToggle);
+      clearMoreMenuStyles(menu);
     };
-  }, [nativePopover, positionMoreMenu, activeTabId]);
+  }, [nativePopover, positionMoreMenu, clearMoreMenuStyles, activeTabId]);
+
+  // Clear any inline fixed positioning on unmount or Home transition even when native Popover API is absent
+  useEffect(() => {
+    const menu = moreMenuRef.current;
+    return () => {
+      clearMoreMenuStyles(menu);
+    };
+  }, [activeTabId, clearMoreMenuStyles]);
+
+  // Focus first enabled menuitem when the overflow menu opens (works for both native popover & fallback)
+  useEffect(() => {
+    if (!moreOpen) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const first = moreMenuRef.current?.querySelector<HTMLElement>(MORE_MENU_ITEM_SELECTOR);
+      first?.focus();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [moreOpen]);
 
   // Fallback outside-click & Escape dismiss when native Popover API is absent (e.g. jsdom)
   useEffect(() => {
@@ -162,12 +268,12 @@ export function TabBar({
       ) {
         return;
       }
-      setMoreOpen(false);
+      closeMoreMenu();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        setMoreOpen(false);
+        closeMoreMenu({ restoreFocus: true });
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -176,7 +282,7 @@ export function TabBar({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [nativePopover, moreOpen]);
+  }, [nativePopover, moreOpen, closeMoreMenu]);
 
   const scrollActiveTabIntoView = useCallback(() => {
     const activeEl = tabListRef.current?.querySelector<HTMLElement>(
@@ -257,7 +363,7 @@ export function TabBar({
   };
 
   const handleOpenBackup = () => {
-    closeMoreMenu();
+    closeMoreMenu({ restoreFocus: Boolean(moreBtnRef.current) });
     if (onOpenBackup) {
       onOpenBackup();
     } else {
@@ -266,7 +372,7 @@ export function TabBar({
   };
 
   const handleOpenShortcuts = () => {
-    closeMoreMenu();
+    closeMoreMenu({ restoreFocus: Boolean(moreBtnRef.current) });
     if (onOpenShortcuts) {
       onOpenShortcuts();
     } else {
@@ -275,12 +381,36 @@ export function TabBar({
   };
 
   const handleOpenSettings = () => {
-    closeMoreMenu();
+    closeMoreMenu({ restoreFocus: Boolean(moreBtnRef.current) });
     if (onOpenSettings) {
       onOpenSettings();
     } else {
       useOverlayStore.getState().setTranslateSettingsOpen(true);
     }
+  };
+
+  const handleTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (tabs.length <= 1) return;
+    let nextIdx: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIdx = (index + 1) % tabs.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIdx = (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = tabs.length - 1;
+    }
+    if (nextIdx === null) return;
+    event.preventDefault();
+    const nextTab = tabs[nextIdx];
+    if (!nextTab) return;
+    activateTab(nextTab.id);
+    const tabButtons = tabListRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    tabButtons?.[nextIdx]?.focus();
   };
 
   const hasActiveTermDot = Boolean(activeTab?.activeTermLookup) && !termSheetOpen;
@@ -313,7 +443,7 @@ export function TabBar({
       data-shell-bar="true"
       className={clsx(
         'relative z-30 grid h-10 shrink-0 select-none items-center gap-2.5 border-b border-[var(--hairline)] bg-paper-bg px-3.5',
-        activeTabId === null
+        !showCanvasScope
           ? 'grid-cols-[minmax(0,1fr)_auto_auto]'
           : 'grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]',
       )}
@@ -346,13 +476,13 @@ export function TabBar({
               tabs.length > 0 && 'pr-4',
             )}
           >
-            {tabs.map((tab) => {
+            {tabs.map((tab, idx) => {
               const active = tab.id === activeTabId;
+              const tabIndex = active || (activeTabId === null && idx === 0) ? 0 : -1;
               return (
                 <div
                   key={tab.id}
-                  role="tab"
-                  aria-selected={active}
+                  role="presentation"
                   onAuxClick={(e) => {
                     if (e.button === 1) {
                       e.preventDefault();
@@ -369,7 +499,11 @@ export function TabBar({
                 >
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={active}
+                    tabIndex={tabIndex}
                     onClick={() => activateTab(tab.id)}
+                    onKeyDown={(e) => handleTabKeyDown(e, idx)}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     title={tab.filePath || tab.fileName}
                   >
@@ -456,6 +590,7 @@ export function TabBar({
       <div className="flex min-w-0 items-center justify-end gap-2">
         {activeTabId === null ? (
           <div
+            key="landing-utilities"
             data-landing-utilities="true"
             className="flex shrink-0 items-center gap-3 text-[11.5px] text-paper-muted"
           >
@@ -514,7 +649,7 @@ export function TabBar({
 
             <span aria-hidden="true" className="h-3 w-px bg-[var(--hairline-strong)]" />
 
-            <div className="inline-flex items-center gap-1.5">
+            <div key="landing-actions" className="inline-flex items-center gap-1.5">
               <button
                 type="button"
                 data-landing-action="backup"
@@ -547,6 +682,7 @@ export function TabBar({
           </div>
         ) : (
           <div
+            key="workspace-toolbar"
             role="toolbar"
             aria-label={t('stage.groupLabel')}
             className="flex min-w-0 items-center gap-2"
@@ -635,17 +771,20 @@ export function TabBar({
               aria-label={t('stage.more')}
               title={t('stage.more')}
               onClick={handleFallbackToggleMoreMenu}
+              onKeyDown={handleMoreTriggerKeyDown}
               className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-[13px] leading-none text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
             >
               ⋯
             </button>
 
             <div
+              key="more-menu"
               ref={moreMenuRef}
               id={moreMenuId}
               {...popoverAttrs}
               role="menu"
               aria-label={t('stage.more')}
+              onKeyDown={handleMoreMenuKeyDown}
               className={clsx(
                 'quiet-popover fixed inset-auto z-50',
                 !nativePopover && !moreOpen && 'hidden',

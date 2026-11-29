@@ -409,6 +409,20 @@ describe('InlineMath React component rendering & interaction', () => {
     expect(sumStacked?.querySelector('sub')?.textContent).toBe('i=1');
     expect(sumStacked?.querySelector('sup')?.textContent).toBe('dk');
     expect(sumStacked?.querySelector('sup sub')?.textContent).toBe('k');
+
+    // Verify stacked sub+sup (W_i^Q / W_i^K / W_i^V) aligns via verticalAlign: middle rather than -0.25em baseline drop
+    for (const expr of ['W_i^Q', 'W_i^K', 'W_i^V']) {
+      const { container: wContainer, unmount } = renderIntoDom(<InlineMath text={expr} />);
+      const stackEl = wContainer.querySelector<HTMLElement>('[data-math-part="stacked-scripts"]')!;
+      expect(stackEl).not.toBeNull();
+      expect(stackEl.style.flexDirection).toBe('column-reverse');
+      expect(stackEl.style.verticalAlign).toBe('middle');
+      expect(stackEl.style.position).toBe('relative');
+      expect(parseFloat(stackEl.style.lineHeight)).toBeLessThanOrEqual(0.92);
+      expect(stackEl.querySelector('sub')?.textContent).toBe('i');
+      expect(stackEl.querySelector('sup')?.textContent).toBe(expr.slice(-1));
+      unmount();
+    }
   });
 
   it('renders radical sign √ with border-t vinculum overbar over radicand', () => {

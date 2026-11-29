@@ -418,7 +418,7 @@ export const PdfPageSheet = memo(function PdfPageSheet({
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         target.width = Math.ceil(viewport.width * dpr);
         target.height = Math.ceil(viewport.height * dpr);
-        const ctx = target.getContext('2d');
+        const ctx = target.getContext('2d', { willReadFrequently: true });
         if (!ctx) return;
         renderTask = page.render({
           canvasContext: ctx,

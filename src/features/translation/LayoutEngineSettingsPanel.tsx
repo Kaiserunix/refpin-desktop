@@ -211,7 +211,7 @@ export function LayoutEngineSettingsPanel({
                     <span className="font-medium text-paper-ink">{title}</span>
                     <span
                       className={clsx(
-                        'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                        'rounded-md px-2 py-0.5 text-[10px] font-medium',
                         selected
                           ? 'bg-paper-card/85 text-paper-goldtext'
                           : 'bg-[var(--hover-wash)] text-paper-muted',
@@ -288,7 +288,7 @@ export function LayoutEngineSettingsPanel({
                           type="button"
                           onClick={() => handlePresetSelect(preset.id)}
                           className={clsx(
-                            'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
+                            'rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
                             draft.externalPreset === preset.id
                               ? 'border-[color:var(--amber-line)] bg-paper-card text-paper-goldtext'
                               : 'border-[color:var(--hairline)] bg-paper-card/55 text-paper-muted hover:border-[color:var(--hairline-strong)] hover:text-paper-ink',

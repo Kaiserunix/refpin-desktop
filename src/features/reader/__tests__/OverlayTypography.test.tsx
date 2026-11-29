@@ -9,7 +9,8 @@ import { annotateRubySegments } from '../../../services/termRuby';
 import type { GlossaryEntry, RichSegment } from '../../../types/paper';
 import { OverlayBlockView } from '../OverlayBlockView';
 import { OverlayRichText } from '../OverlayRichText';
-import { computePageTypographyScale } from '../PdfPageSheet';
+import { computePageTypographyScale, PdfPageSheet } from '../PdfPageSheet';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -681,5 +682,191 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     expect(narrowControls).not.toBeNull();
     expect(narrowControls?.className).toContain('bottom-full');
     expect(narrowControls?.className).not.toContain('top-0.5');
+  });
+
+  it('(h) anchors centered page-1 headings to symmetric block.rect rather than right-expanded safeSlotRect, and guards ruby+citation blocks against overlap', () => {
+    const pageWidth = 744;
+    const pageHeight = 1052;
+    const centeredTitle: TranslatedBlock = {
+      id: 'p1-top-1',
+      pageNumber: 1,
+      text: '基于注意力机制的神经机器翻译研究',
+      translated: '基于注意力机制的神经机器翻译研究',
+      rect: { x: 170 / pageWidth, y: 0.08, width: 404 / pageWidth, height: 28 / pageHeight },
+      // Simulates right-expanded safeSlotRect (width=505) that previously shifted title ~50px right
+      safeSlotRect: { x: 170 / pageWidth, y: 0.08, width: 505 / pageWidth, height: 34 / pageHeight },
+      lineCount: 1,
+      isHeading: true,
+      isCaption: false,
+    };
+
+    const rubyCitationBlock: TranslatedBlock = {
+      id: 'p2-col-1',
+      pageNumber: 2,
+      text: 'As shown in Fig. 1, the decoder applies Eq. (1) over value vectors.',
+      translated: '如 图 1 所示，解码器通过 式(1) 对值向量加权求和。',
+      segments: [
+        { kind: 'text', text: '如 ' },
+        {
+          kind: 'citation',
+          label: '图 1',
+          citation: {
+            id: 'c-fig-1',
+            kind: 'figure',
+            rawText: '图 1',
+            targetKeys: ['fig-1'],
+            pageNumber: 2,
+            lineY: 0.2,
+            rect: { x: 0.1, y: 0.2, width: 0.04, height: 0.015 },
+          },
+        },
+        { kind: 'text', text: ' 所示，' },
+        { kind: 'ruby', text: '解码器', ruby: 'decoder', termId: 'decoder', displayStyle: 'ruby' },
+        { kind: 'text', text: '通过 ' },
+        {
+          kind: 'citation',
+          label: '式(1)',
+          citation: {
+            id: 'c-eq-1',
+            kind: 'equation',
+            rawText: '式(1)',
+            targetKeys: ['eq-1'],
+            pageNumber: 2,
+            lineY: 0.22,
+            rect: { x: 0.12, y: 0.22, width: 0.05, height: 0.015 },
+          },
+        },
+        { kind: 'text', text: ' 对' },
+        { kind: 'ruby', text: '值', ruby: 'value', termId: 'value', displayStyle: 'ruby' },
+        { kind: 'text', text: '向量加权求和。' },
+      ],
+      rect: { x: 0.08, y: 0.2, width: 0.4, height: 0.08 },
+      lineCount: 4,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const plainRubyBlock: TranslatedBlock = {
+      id: 'p2-col-2',
+      pageNumber: 2,
+      text: 'Each token is mapped into an embedding.',
+      translated: '每个词元被映射为向量表示。',
+      segments: [
+        { kind: 'text', text: '每个' },
+        { kind: 'ruby', text: '词元', ruby: 'token', termId: 'token', displayStyle: 'ruby' },
+        { kind: 'text', text: '被映射为向量表示。' },
+      ],
+      rect: { x: 0.52, y: 0.2, width: 0.4, height: 0.06 },
+      lineCount: 3,
+      isHeading: false,
+      isCaption: false,
+    };
+
+    const scale = computePageTypographyScale([rubyCitationBlock, plainRubyBlock], pageWidth, pageHeight);
+    const view = renderIntoDom(
+      <div>
+        <OverlayBlockView
+          block={centeredTitle}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+          pageTypoScale={scale}
+          rubyTermMode="smart"
+        />
+        <OverlayBlockView
+          block={rubyCitationBlock}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+          pageTypoScale={scale}
+          rubyTermMode="smart"
+        />
+        <OverlayBlockView
+          block={plainRubyBlock}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+          pageTypoScale={scale}
+          rubyTermMode="smart"
+        />
+      </div>,
+    );
+
+    // Centered heading keeps symmetric block.rect width (404 + 4 = 408px), NOT expanded safeSlotRect width (505 + 5 = 510px)
+    const titleEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p1-top-1"]')!;
+    expect(titleEl.getAttribute('data-centered')).toBe('true');
+    const titleLeft = parseFloat(titleEl.style.left);
+    const titleWidth = parseFloat(titleEl.style.width);
+    expect(titleLeft).toBeCloseTo(168, 0);
+    expect(titleWidth).toBeCloseTo(408, 0);
+    expect(titleLeft + titleWidth / 2).toBeCloseTo(pageWidth / 2, 1);
+    // Vertical height still preserves safeSlotRect height (34 + 2 = 36px)
+    expect(parseFloat(titleEl.style.height)).toBeCloseTo(36, 0);
+
+    // Dual-column ruby + citation block activates compact ruby/citation clearance guard; plain ruby block does not
+    const rcEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p2-col-1"]')!;
+    const plainEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p2-col-2"]')!;
+    expect(rcEl.getAttribute('data-ruby-citation-guard')).toBe('true');
+    expect(rcEl.className).toContain('[&_.overlay-citation-chip]:leading-[1.02]');
+    expect(rcEl.className).toContain('[&_.overlay-ruby-rt]:top-[0.14em]');
+    expect(plainEl.getAttribute('data-ruby-citation-guard')).toBeNull();
+  });
+
+  it('(i) PdfPageSheet passes { willReadFrequently: true } on the initial main canvas getContext("2d") call', async () => {
+    const contextCalls: Array<{ type: string; options: unknown }> = [];
+    const fakeCtx = {
+      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([255, 255, 255, 255]) })),
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      clip: vi.fn(),
+      drawImage: vi.fn(),
+      stroke: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+        contextCalls.push({ type, options });
+        return fakeCtx as unknown as ReturnType<HTMLCanvasElement['getContext']>;
+      });
+
+    const mockPdf = {
+      numPages: 1,
+      getPage: vi.fn(async () => ({
+        getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale, scale }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        streamTextContent: () =>
+          new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+      })),
+    } as unknown as PDFDocumentProxy;
+
+    renderIntoDom(
+      <PdfPageSheet
+        pdfDoc={mockPdf}
+        pageNumber={1}
+        scale={1}
+        isVisible={true}
+        pageWidth={600}
+        pageHeight={800}
+        citations={[]}
+        glossaryMentions={[]}
+        showTranslationOverlay={false}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(contextCalls.length).toBeGreaterThanOrEqual(1);
+    expect(contextCalls[0]).toEqual({ type: '2d', options: { willReadFrequently: true } });
+    getContextSpy.mockRestore();
   });
 });

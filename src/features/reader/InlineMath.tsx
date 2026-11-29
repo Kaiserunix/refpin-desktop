@@ -1148,11 +1148,13 @@ function renderNode(
                 flexDirection: 'column-reverse',
                 alignItems: 'flex-start',
                 justifyContent: 'center',
-                verticalAlign: '-0.25em',
-                fontSize: scriptDepth === 0 ? '0.64em' : '0.74em',
-                lineHeight: 0.96,
-                marginLeft: '0.05em',
-                rowGap: '0.04em',
+                verticalAlign: 'middle',
+                position: 'relative',
+                top: '-0.04em',
+                fontSize: scriptDepth === 0 ? '0.62em' : '0.72em',
+                lineHeight: 0.88,
+                marginLeft: '0.04em',
+                rowGap: 0,
               }}
             >
               <sub
@@ -1161,7 +1163,7 @@ function renderNode(
                   position: 'static',
                   verticalAlign: 'baseline',
                   fontSize: '1em',
-                  lineHeight: 1,
+                  lineHeight: 0.88,
                 }}
               >
                 {renderNodeList(node.sub!, nextDepth, `${key}-sub`)}
@@ -1172,7 +1174,7 @@ function renderNode(
                   position: 'static',
                   verticalAlign: 'baseline',
                   fontSize: '1em',
-                  lineHeight: 1,
+                  lineHeight: 0.88,
                 }}
               >
                 {renderNodeList(node.sup!, nextDepth, `${key}-sup`)}

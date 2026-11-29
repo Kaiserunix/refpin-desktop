@@ -582,7 +582,7 @@ export function LandingView({
             <button
               type="submit"
               disabled={openingRemote}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-paper-gold px-3.5 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-paper-goldtext px-3.5 py-1.5 text-xs font-medium text-[#fffaf2] transition hover:opacity-90 disabled:opacity-50 [[data-theme='dark']_&]:bg-paper-gold [[data-theme='dark']_&]:text-paper-bg"
             >
               <span>{openingRemote ? t('landing.remoteFetching') : t('landing.remoteSubmit')}</span>
               <ArrowRight className="h-3 w-3" />

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   Check,
   Cloud,
@@ -429,8 +437,22 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   icon: Cloud,
                 },
               ] as const
-            ).map(({ id, htmlId, label, icon: Icon }) => {
+            ).map(({ id, htmlId, label, icon: Icon }, idx, list) => {
               const active = sectionTab === id;
+              const onSectionTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+                let nextIdx: number | null = null;
+                if (event.key === 'ArrowRight') nextIdx = (idx + 1) % list.length;
+                else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + list.length) % list.length;
+                else if (event.key === 'Home') nextIdx = 0;
+                else if (event.key === 'End') nextIdx = list.length - 1;
+                if (nextIdx === null) return;
+                event.preventDefault();
+                setSectionTab(list[nextIdx].id);
+                const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                  '[role="tab"]',
+                );
+                buttons?.[nextIdx]?.focus();
+              };
               return (
                 <button
                   key={id}
@@ -438,7 +460,9 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => setSectionTab(id)}
+                  onKeyDown={onSectionTabKeyDown}
                   className={clsx(
                     'refpin-tab-btn inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2 text-xs transition-colors',
                     active
@@ -536,15 +560,31 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   icon: Sparkles,
                 },
               ] as const
-            ).map(({ kind, label, icon: Icon }) => {
+            ).map(({ kind, label, icon: Icon }, idx, list) => {
               const selected = draft.providerKind === kind;
+              const onProviderTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+                let nextIdx: number | null = null;
+                if (event.key === 'ArrowRight') nextIdx = (idx + 1) % list.length;
+                else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + list.length) % list.length;
+                else if (event.key === 'Home') nextIdx = 0;
+                else if (event.key === 'End') nextIdx = list.length - 1;
+                if (nextIdx === null) return;
+                event.preventDefault();
+                switchProviderKind(list[nextIdx].kind);
+                const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                  '[role="tab"]',
+                );
+                buttons?.[nextIdx]?.focus();
+              };
               return (
                 <button
                   key={kind}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
                   onClick={() => switchProviderKind(kind)}
+                  onKeyDown={onProviderTabKeyDown}
                   className={clsx(
                     'inline-flex min-h-[32px] items-center justify-center gap-1.5 whitespace-normal rounded-lg px-2 py-1 text-center text-[11px] font-medium leading-tight transition-colors',
                     selected

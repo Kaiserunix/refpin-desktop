@@ -130,6 +130,20 @@ function isSubsectionHeading(text: string): boolean {
   return /^(?:\d+\.\d+|[A-Z]\.\d+)/.test(trimmed);
 }
 
+/**
+ * Compares translated text against source text using NFKC + collapsed whitespace
+ * so PDF CJK Compatibility Ideographs (e.g. `力`/`句`/`了`/`年`/`更`) never duplicate
+ * Chinese source paragraphs in Bilingual mode.
+ */
+export function differsFromSourceText(source: string, translated?: string | null): boolean {
+  const tr = translated?.trim() ?? '';
+  if (!tr) return false;
+  return (
+    tr.normalize('NFKC').replace(/\s+/g, ' ') !==
+    source.trim().normalize('NFKC').replace(/\s+/g, ' ')
+  );
+}
+
 function findNearestFlowItemId(items: ReaderFlowItem[], targetRect: NormalizedRect): string | null {
   if (items.length === 0) return null;
   const targetCy = targetRect.y + targetRect.height / 2;
@@ -194,8 +208,7 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
   const { t } = useI18n();
 
   const hasTranslated = Boolean(block.translated && block.translated.trim().length > 0);
-  const differsFromSource =
-    hasTranslated && block.translated!.trim() !== block.text.trim();
+  const differsFromSource = differsFromSourceText(block.text, block.translated);
   const showOriginal =
     differsFromSource &&
     (readerSourceMode === 'bilingual' || isExpandedOriginal);

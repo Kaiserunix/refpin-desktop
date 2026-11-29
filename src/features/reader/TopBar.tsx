@@ -45,6 +45,21 @@ const NEXT_RUBY_MODE: Record<RubyTermMode, RubyTermMode> = {
 const whisperModeBtn =
   'relative inline-flex shrink-0 items-center whitespace-nowrap py-0.5 text-[11.5px] transition-colors';
 
+function hasOpenExternalPopover(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    if (document.querySelector('[popover]:popover-open')) return true;
+  } catch {
+    // Ignore unsupported :popover-open selector (e.g. jsdom)
+  }
+  if (document.querySelector('[data-shell-more-btn="true"][aria-expanded="true"]')) {
+    return true;
+  }
+  const cardPop = document.querySelector<HTMLElement>('[data-card-popover="true"]');
+  if (cardPop && cardPop.style.display === 'block') return true;
+  return false;
+}
+
 function ActiveMicroDot() {
   return (
     <span
@@ -221,13 +236,16 @@ export function TopBar({
                   commitPageDraft(pageDraft ?? '');
                   e.currentTarget.blur();
                 } else if (e.key === 'Escape') {
-                  e.preventDefault();
+                  const externalPopoverOpen = hasOpenExternalPopover();
                   setPageDraft(null);
                   e.currentTarget.blur();
+                  if (!externalPopoverOpen) {
+                    e.preventDefault();
+                  }
                 }
               }}
               aria-label={t('reader.goToPage')}
-              className="w-6 rounded bg-transparent px-0.5 py-0.5 text-center font-mono text-[11px] text-paper-ink outline-none transition-colors hover:bg-[var(--hover-wash)] focus:bg-[var(--hover-wash)]"
+              className="w-6 rounded bg-transparent px-0.5 py-0.5 text-center font-mono text-[11px] text-paper-ink transition-colors hover:bg-[var(--hover-wash)] focus:bg-[var(--hover-wash)] focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-gold"
             />
             <span>/ {numPages}</span>
           </span>
@@ -255,7 +273,7 @@ export function TopBar({
                       aria-pressed={active}
                       onClick={(e) => {
                         setReaderSourceMode(modeValue);
-                        e.currentTarget.blur();
+                        if (e.detail > 0) e.currentTarget.blur();
                       }}
                       className={clsx(
                         whisperModeBtn,
@@ -336,7 +354,7 @@ export function TopBar({
                   aria-pressed={active}
                   onClick={(e) => {
                     handleSelectTranslateMode(mode);
-                    e.currentTarget.blur();
+                    if (e.detail > 0) e.currentTarget.blur();
                   }}
                   className={clsx(
                     whisperModeBtn,

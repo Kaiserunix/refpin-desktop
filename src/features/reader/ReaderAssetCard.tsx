@@ -916,8 +916,9 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
       title: asset.label,
       subtitle: captionBlock?.translated || captionBlock?.text || asset.caption || undefined,
       pageNumber: asset.pageNumber,
+      kind: asset.kind,
     });
-  }, [resolvedImageUrl, asset.label, asset.caption, asset.pageNumber, captionBlock]);
+  }, [resolvedImageUrl, asset.label, asset.caption, asset.pageNumber, asset.kind, captionBlock]);
 
   const handleCaptionRichMentionClick = useCallback(
     (mention: ReaderMention, anchor: HTMLElement) => {
@@ -1076,7 +1077,9 @@ export const ReaderAssetCard = memo(function ReaderAssetCard({
   }
 
   const hasTranslatedCaption = Boolean(
-    captionBlock?.translated && captionBlock.translated.trim() !== captionBlock.text.trim(),
+    captionBlock?.translated &&
+      captionBlock.translated.trim().normalize('NFKC').replace(/\s+/g, ' ') !==
+        captionBlock.text.trim().normalize('NFKC').replace(/\s+/g, ' '),
   );
   const showOriginalCaption =
     hasTranslatedCaption && (readerSourceMode === 'bilingual' || captionOriginalOpen);

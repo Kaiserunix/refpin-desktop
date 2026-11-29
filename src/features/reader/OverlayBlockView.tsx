@@ -341,16 +341,30 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   const [hovered, setHovered] = useState(false);
   const [localPeek, setLocalPeek] = useState(false);
 
+  const origLinePx = (block.rect.height * pageHeight) / Math.max(1, block.lineCount);
+  const overlayKind = useMemo(
+    () => detectOverlayBlockKind(block, origLinePx, pageTypoScale),
+    [block, origLinePx, pageTypoScale],
+  );
+  const isEffectiveHeading = overlayKind === 'heading';
+  const isCenteredHeading =
+    isEffectiveHeading &&
+    block.pageNumber === 1 &&
+    block.rect.x >= 0.14 &&
+    Math.abs(block.rect.x + block.rect.width / 2 - 0.5) <= 0.09;
+
   const slot = block.safeSlotRect ?? block.rect;
+  // Anchor centered page-1 titles horizontally to symmetric block.rect rather than right-expanded safeSlotRect
+  const horizRect = isCenteredHeading ? block.rect : slot;
   const padLeft = 2;
-  const padRight = 3;
+  const padRight = isCenteredHeading ? 2 : 3;
   const padTop = block.isCaption ? 0 : 1;
   const padBottom = 1;
-  const slotLeft = Math.max(0, slot.x * pageWidth - padLeft);
+  const slotLeft = Math.max(0, horizRect.x * pageWidth - padLeft);
   const slotTop = Math.max(0, slot.y * pageHeight - padTop);
   const slotW = Math.max(
     12,
-    Math.min(pageWidth - slotLeft, slot.width * pageWidth + padLeft + padRight),
+    Math.min(pageWidth - slotLeft, horizRect.width * pageWidth + padLeft + padRight),
   );
   const slotH = Math.max(
     10,
@@ -367,23 +381,12 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     return citations.filter((cite) => isRectCenterInside(cite.rect, block.rect));
   }, [hasSegments, hasTranslated, citations, block.rect]);
 
-  const origLinePx = (block.rect.height * pageHeight) / Math.max(1, block.lineCount);
-  const overlayKind = useMemo(
-    () => detectOverlayBlockKind(block, origLinePx, pageTypoScale),
-    [block, origLinePx, pageTypoScale],
-  );
-  const isEffectiveHeading = overlayKind === 'heading';
-  const isCenteredHeading =
-    isEffectiveHeading &&
-    block.pageNumber === 1 &&
-    block.rect.x >= 0.14 &&
-    Math.abs(block.rect.x + block.rect.width / 2 - 0.5) <= 0.09;
-
-  const { visualUnits, mathUnits, rubyCount, rubySignature } = useMemo(() => {
+  const { visualUnits, mathUnits, rubyCount, citationCount, rubySignature } = useMemo(() => {
     if (block.segments?.length) {
       let total = 0;
       let mathTotal = 0;
       let count = 0;
+      let citeCount = 0;
       let rtChars = 0;
       for (const seg of block.segments) {
         if (seg.kind === 'ruby') {
@@ -424,6 +427,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         } else if (seg.kind === 'text') {
           total += measureVisualEmUnits(seg.text);
         } else if (seg.kind === 'citation') {
+          citeCount += 1;
           total += measureVisualEmUnits(seg.label || seg.citation.rawText) * 0.9 + 0.9;
         }
       }
@@ -431,6 +435,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         visualUnits: Math.max(1, total),
         mathUnits: mathTotal,
         rubyCount: count,
+        citationCount: citeCount,
         rubySignature: `${rubyTermMode}:${count}:${rtChars}`,
       };
     }
@@ -442,6 +447,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       visualUnits: Math.max(1, total),
       mathUnits: 0,
       rubyCount: 0,
+      citationCount: trailingCitations.length,
       rubySignature: `${rubyTermMode}:0:0`,
     };
   }, [
@@ -457,8 +463,10 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     overlayKind === 'body' &&
     mathUnits > 0 &&
     (visualUnits < 24 || mathUnits / Math.max(1, visualUnits) > 0.42);
+  const isSingleLineMath = !isEffectiveHeading && block.lineCount === 1 && mathUnits > 0;
 
   const hasRuby = rubyCount > 0;
+  const hasRubyWithCitations = hasRuby && citationCount > 0;
   const canonicalTarget = useMemo(
     () =>
       resolveCanonicalTypography({
@@ -532,7 +540,11 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     el.style.fontSize = `${fs}px`;
     el.style.lineHeight = String(lh);
 
-    const loopMinPrefLh = hasRuby ? MIN_RUBY_TIGHT_LH : MIN_PREFERRED_LH;
+    const loopMinPrefLh = hasRuby
+      ? MIN_RUBY_TIGHT_LH
+      : isSingleLineMath
+        ? MIN_EMERGENCY_LH
+        : MIN_PREFERRED_LH;
     const loopMinEmergLh = hasRuby ? MIN_RUBY_EMERGENCY_LH : MIN_EMERGENCY_LH;
     const maxIters = hasRuby ? 14 : 10;
 
@@ -698,6 +710,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     hasErrorOnly,
     hasTranslated,
     hasRuby,
+    isSingleLineMath,
     slotH,
     pageTypoScale,
     canonicalTarget.fontSize,
@@ -814,6 +827,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       data-overlay-peeking={isPeeking ? 'true' : 'false'}
       data-overlay-overflow={activeFit.clipped ? 'true' : 'false'}
       data-ruby-suppressed={activeFit.rubySuppressed ? 'true' : undefined}
+      data-ruby-citation-guard={hasRubyWithCitations ? 'true' : undefined}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       style={boxStyle}
@@ -833,6 +847,8 @@ export const OverlayBlockView = memo(function OverlayBlockView({
             : 'text-justify',
         overlayKind === 'caption' && 'text-paper-ink/90',
         overlayKind === 'footnote' && 'text-paper-ink/85',
+        hasRubyWithCitations &&
+          '[&_.overlay-citation-chip]:text-[0.78em] [&_.overlay-citation-chip]:leading-[1.02] [&_.overlay-citation-chip]:align-[0.08em] [&_.overlay-citation-chip]:py-0 [&_.overlay-ruby-rt]:text-[max(6px,0.44em)] [&_.overlay-ruby-rt]:relative [&_.overlay-ruby-rt]:top-[0.14em]',
       )}
     >
       <span

@@ -24,16 +24,58 @@ export function ModalDialog({
   children,
 }: ModalDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  // Capture trigger focus synchronously before `<dialog>` children mount or claim autoFocus
+  if (open && !wasOpenRef.current && previousFocusRef.current === null && typeof document !== 'undefined') {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && active !== document.documentElement) {
+      previousFocusRef.current = active;
+    }
+  }
 
   useEffect(() => {
     const dialog = ref.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
+    if (open) {
+      wasOpenRef.current = true;
+      if (dialog && !dialog.open) {
+        dialog.showModal();
+      }
+      return;
+    }
+    if (dialog && dialog.open) {
       dialog.close();
     }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      const activeInDialog =
+        document.activeElement instanceof HTMLElement &&
+        Boolean(document.activeElement.closest('dialog[open]'));
+      if (target && target.isConnected && !activeInDialog) {
+        target.focus({ preventScroll: true });
+      }
+    }
   }, [open]);
+
+  // Restore focus if the modal component itself unmounts while open
+  useEffect(() => {
+    return () => {
+      if (!wasOpenRef.current) return;
+      wasOpenRef.current = false;
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      const activeInDialog =
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof HTMLElement &&
+        Boolean(document.activeElement.closest('dialog[open]'));
+      if (target && target.isConnected && !activeInDialog) {
+        target.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   // Prevent Escape inside an open modal from leaking to underlying workspace keydown listeners
   useEffect(() => {

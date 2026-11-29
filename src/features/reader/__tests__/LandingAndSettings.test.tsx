@@ -7,6 +7,7 @@ import { TopBar } from '../TopBar';
 import { TabBar } from '../../tabs/TabBar';
 import { BilingualSidePane } from '../../translation/BilingualSidePane';
 import { TranslateSettingsDialog } from '../../translation/TranslateSettingsDialog';
+import { ModalDialog } from '../../../ui/ModalDialog';
 import { ToastViewport } from '../../../ui/ToastViewport';
 import { desktopAdapter } from '../../../platform/desktopAdapter';
 import { useLayoutStore } from '../../../state/layoutStore';
@@ -474,7 +475,7 @@ describe('LandingView & Unified Settings UI', () => {
       globalThis.ResizeObserver = origRO;
     }
 
-    // 2b. TopBar: adds bottom hairline in reader/split modes and blurs mode button on click
+    // 2b. TopBar: adds bottom hairline in reader/split modes, blurs on pointer click (detail > 0), and preserves focus on keyboard activation (detail === 0)
     usePreferencesStore.setState({ translateViewMode: 'overlay' });
     const topBarView = render(
       <TopBar
@@ -491,17 +492,21 @@ describe('LandingView & Unified Settings UI', () => {
     const splitModeBtn = topBarView.container.querySelector<HTMLButtonElement>('[data-translate-mode="split"]')!;
     act(() => {
       splitModeBtn.focus();
-      splitModeBtn.click();
+      splitModeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
     });
     expect(document.activeElement).not.toBe(splitModeBtn);
     expect(headerEl.className).toContain('border-b');
     const readerModeBtn = topBarView.container.querySelector<HTMLButtonElement>('[data-translate-mode="reader"]')!;
     act(() => {
       readerModeBtn.focus();
-      readerModeBtn.click();
+      readerModeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }));
+    });
+    expect(document.activeElement).toBe(readerModeBtn);
+    expect(headerEl.className).toContain('border-b');
+    act(() => {
+      readerModeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
     });
     expect(document.activeElement).not.toBe(readerModeBtn);
-    expect(headerEl.className).toContain('border-b');
     topBarView.unmount();
 
     // 3. LandingView: no duplicate header, ghost dragleave clears inline opacity + guards (0,0), omits duplicate filename snippet
@@ -665,5 +670,318 @@ describe('LandingView & Unified Settings UI', () => {
     expect(bilingualEval.container.textContent).not.toContain('1.08×');
     bilingualEval.unmount();
     getJsonSpy.mockRestore();
+  });
+
+  it('enforces Wave 3 WCAG AA Landing CTA, TabBar keys/grid/ARIA/menu, TopBar focus/Esc, ModalDialog focus return, Settings tab arrows, and rounded-md chips', async () => {
+    // 1. LandingView Spotlight URL CTA uses WCAG AA >= 5.0:1 theme tokens across Light/Sepia/Dark
+    const landingView = render(
+      <LandingView
+        recent={[]}
+        onPickLocal={vi.fn()}
+        onDropFile={vi.fn()}
+        onOpenSample={vi.fn()}
+        onOpenRecent={vi.fn()}
+        onDeleteRecent={vi.fn()}
+        onOpenRemote={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const urlInput = landingView.container.querySelector('input') as HTMLInputElement;
+    const setInputVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setInputVal.call(urlInput, '1706.03762');
+      urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const submitCta = landingView.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submitCta).toBeTruthy();
+    expect(submitCta.className).toContain('bg-paper-goldtext');
+    expect(submitCta.className).toContain('text-[#fffaf2]');
+    expect(submitCta.className).toContain("[[data-theme='dark']_&]:bg-paper-gold");
+    expect(submitCta.className).toContain("[[data-theme='dark']_&]:text-paper-bg");
+    expect(submitCta.className).not.toContain('text-white');
+    landingView.unmount();
+
+    // 2. TabBar: 4-tab Pure/Split grid, non-nested role="tab" with Arrow/Home/End nav, overflow menu focus/keys/Esc, and zero inline fixed leak onto Landing
+    useTabsStore.setState({ tabs: [], activeTabId: null });
+    useLayoutStore.setState({ workspaceStage: 'split', canvasScope: 'paper' });
+    const t1 = useTabsStore.getState().createTab({ fileName: 'Attention.pdf', persist: false });
+    const t2 = useTabsStore.getState().createTab({ fileName: 'ResNet.pdf', persist: false });
+    const t3 = useTabsStore.getState().createTab({ fileName: 'Sample-ZH.pdf', persist: false });
+    const t4 = useTabsStore.getState().createTab({ fileName: 'LIGO.pdf', persist: false });
+    useTabsStore.getState().activateTab(t1);
+
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const rafQueue: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+
+    const tabBar = render(<TabBar onOpenLocalPicker={vi.fn()} />);
+    try {
+      const shellHeader = tabBar.container.querySelector<HTMLElement>('[data-shell-bar="true"]')!;
+      // Split stage (!showCanvasScope) expands left tab strip cleanly (auto right, no 50% squeeze)
+      expect(shellHeader.className).toContain('grid-cols-[minmax(0,1fr)_auto_auto]');
+      expect(shellHeader.className).not.toContain('grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]');
+
+      // Full stage (showCanvasScope) uses symmetric centered 3-column grid
+      act(() => {
+        useLayoutStore.getState().setWorkspaceStage('full');
+      });
+      expect(shellHeader.className).toContain('grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]');
+      act(() => {
+        useLayoutStore.getState().setWorkspaceStage('split');
+      });
+      expect(shellHeader.className).toContain('grid-cols-[minmax(0,1fr)_auto_auto]');
+
+      // role="tab" is on the primary <button> with zero nested <button> inside
+      const tabBtns = Array.from(tabBar.container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      expect(tabBtns).toHaveLength(4);
+      for (const btn of tabBtns) {
+        expect(btn.tagName).toBe('BUTTON');
+        expect(btn.querySelector('button')).toBeNull();
+      }
+      expect(tabBtns[0].getAttribute('aria-selected')).toBe('true');
+
+      // ArrowRight / End / Home / ArrowLeft roving keyboard nav
+      act(() => {
+        tabBtns[0].focus();
+        tabBtns[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      });
+      expect(useTabsStore.getState().activeTabId).toBe(t2);
+      expect(document.activeElement).toBe(tabBtns[1]);
+
+      act(() => {
+        tabBtns[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      });
+      expect(useTabsStore.getState().activeTabId).toBe(t4);
+      expect(document.activeElement).toBe(tabBtns[3]);
+
+      act(() => {
+        tabBtns[3].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+      });
+      expect(useTabsStore.getState().activeTabId).toBe(t1);
+      expect(document.activeElement).toBe(tabBtns[0]);
+
+      act(() => {
+        tabBtns[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+      });
+      expect(useTabsStore.getState().activeTabId).toBe(t4);
+      expect(document.activeElement).toBe(tabBtns[3]);
+      expect(t3).toBeTruthy();
+
+      // Overflow `⋯` menu: focus first menuitem via rAF, ArrowDown/ArrowUp/End/Home, Escape restores focus to trigger & clears inline styles
+      const moreBtn = tabBar.container.querySelector<HTMLButtonElement>('[data-shell-more-btn="true"]')!;
+      const moreMenu = tabBar.container.querySelector<HTMLDivElement>('[role="menu"]')!;
+      act(() => {
+        moreBtn.click();
+      });
+      expect(moreBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(moreMenu.style.position).toBe('fixed');
+
+      act(() => {
+        while (rafQueue.length > 0) rafQueue.shift()?.(16);
+      });
+      const menuItems = Array.from(
+        moreMenu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]'),
+      );
+      expect(menuItems.length).toBeGreaterThanOrEqual(5);
+      expect(document.activeElement).toBe(menuItems[0]);
+
+      act(() => {
+        moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(menuItems[1]);
+
+      act(() => {
+        moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(menuItems[menuItems.length - 1]);
+
+      act(() => {
+        moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(menuItems[menuItems.length - 2]);
+
+      act(() => {
+        moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(moreBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(moreBtn);
+      expect(moreMenu.style.position).toBe('');
+      expect(moreMenu.style.top).toBe('');
+
+      // Re-open `⋯` (sets inline fixed top) and immediately switch Home (activeTabId = null):
+      // React distinct keys + cleanup must guarantee ZERO leaked fixed style on Landing utilities
+      act(() => {
+        moreBtn.click();
+      });
+      expect(moreMenu.style.position).toBe('fixed');
+      act(() => {
+        useTabsStore.getState().activateTab(null);
+      });
+      const landingUtils = tabBar.container.querySelector<HTMLElement>('[data-landing-utilities="true"]')!;
+      expect(landingUtils).toBeTruthy();
+      expect(landingUtils.style.position).toBe('');
+      const backupWrapper = landingUtils
+        .querySelector<HTMLElement>('[data-landing-action="backup"]')!
+        .parentElement as HTMLElement;
+      expect(backupWrapper.style.position).toBe('');
+      expect(backupWrapper.style.top).toBe('');
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+      tabBar.unmount();
+    }
+
+    // 3. TopBar PageInput: visible focus-visible ring (no bare outline-none) + Escape does not block external popover dismiss
+    usePreferencesStore.setState({ translateViewMode: 'reader' });
+    const topBarView = render(
+      <TopBar
+        numPages={15}
+        currentPage={4}
+        scale={1}
+        onJumpPage={vi.fn()}
+        onZoom={vi.fn()}
+        onFitWidth={vi.fn()}
+      />,
+    );
+    const pageInput = topBarView.container.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!;
+    const inputClasses = pageInput.className.split(/\s+/);
+    expect(inputClasses).not.toContain('outline-none');
+    expect(pageInput.className).toContain('focus-visible:outline-2');
+    expect(pageInput.className).toContain('focus-visible:outline-paper-gold');
+
+    // Escape with NO external popover open calls preventDefault()
+    act(() => {
+      pageInput.focus();
+    });
+    const escNoPop = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      pageInput.dispatchEvent(escNoPop);
+    });
+    expect(escNoPop.defaultPrevented).toBe(true);
+
+    // Escape WITH external popover open does NOT call preventDefault() so document-level Esc closes popover
+    const fakeMoreBtn = document.createElement('button');
+    fakeMoreBtn.setAttribute('data-shell-more-btn', 'true');
+    fakeMoreBtn.setAttribute('aria-expanded', 'true');
+    document.body.appendChild(fakeMoreBtn);
+    try {
+      act(() => {
+        pageInput.focus();
+      });
+      const escWithPop = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      act(() => {
+        pageInput.dispatchEvent(escWithPop);
+      });
+      expect(escWithPop.defaultPrevented).toBe(false);
+    } finally {
+      fakeMoreBtn.remove();
+    }
+
+    // Reader source mode buttons also preserve focus on keyboard activation (detail === 0) and blur on pointer click (detail === 1)
+    const bilingualSrcBtn = topBarView.container.querySelector<HTMLButtonElement>(
+      '[data-reader-source-btn="bilingual"]',
+    )!;
+    act(() => {
+      bilingualSrcBtn.focus();
+      bilingualSrcBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }));
+    });
+    expect(document.activeElement).toBe(bilingualSrcBtn);
+    act(() => {
+      bilingualSrcBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    });
+    expect(document.activeElement).not.toBe(bilingualSrcBtn);
+    topBarView.unmount();
+
+    // 4. ModalDialog restores focus to the trigger element on close
+    const triggerBtn = document.createElement('button');
+    triggerBtn.textContent = 'Open Settings';
+    document.body.appendChild(triggerBtn);
+    try {
+      triggerBtn.focus();
+      expect(document.activeElement).toBe(triggerBtn);
+      const modalRoot = document.createElement('div');
+      document.body.appendChild(modalRoot);
+      const root = createRoot(modalRoot);
+      const onModalClose = vi.fn();
+      act(() => {
+        root.render(
+          <ModalDialog open={true} onClose={onModalClose} ariaLabel="Test Modal">
+            <button type="button" autoFocus>
+              Inside Modal
+            </button>
+          </ModalDialog>,
+        );
+      });
+      act(() => {
+        root.render(
+          <ModalDialog open={false} onClose={onModalClose} ariaLabel="Test Modal">
+            <button type="button" autoFocus>
+              Inside Modal
+            </button>
+          </ModalDialog>,
+        );
+      });
+      expect(document.activeElement).toBe(triggerBtn);
+      act(() => root.unmount());
+      modalRoot.remove();
+    } finally {
+      triggerBtn.remove();
+    }
+
+    // 5. TranslateSettingsDialog tab ArrowLeft/ArrowRight nav & LayoutEngineSettingsPanel rounded-md chips
+    const settingsView = render(
+      <TranslateSettingsDialog open={true} initialTab="translation" onClose={vi.fn()} />,
+    );
+    const sectionTabs = Array.from(
+      settingsView.container.querySelectorAll<HTMLButtonElement>('.refpin-tab-btn'),
+    );
+    expect(sectionTabs).toHaveLength(3);
+    act(() => {
+      sectionTabs[0].focus();
+      sectionTabs[0].dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(sectionTabs[1].getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(sectionTabs[1]);
+
+    // Select External API card inside Layout Engine tab and verify rounded-md (zero stray rounded-full pills)
+    const layoutRadios = Array.from(
+      settingsView.container.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    );
+    expect(layoutRadios).toHaveLength(3);
+    act(() => {
+      layoutRadios[2].click();
+    });
+    const layoutPanel = layoutRadios[0].closest('[role="tabpanel"]')!;
+    const strayPills = Array.from(layoutPanel.querySelectorAll<HTMLElement>('.rounded-full')).filter(
+      (el) => el.getAttribute('aria-hidden') !== 'true',
+    );
+    expect(strayPills).toHaveLength(0);
+
+    // ArrowLeft back to Translation tab & verify provider tablist ArrowRight navigation
+    act(() => {
+      sectionTabs[1].focus();
+      sectionTabs[1].dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(sectionTabs[0].getAttribute('aria-selected')).toBe('true');
+    const providerTablist = settingsView.container.querySelectorAll<HTMLElement>('[role="tablist"]')[1];
+    const providerTabs = Array.from(providerTablist.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(providerTabs).toHaveLength(3);
+    act(() => {
+      providerTabs[0].focus();
+      providerTabs[0].dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(providerTabs[1].getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(providerTabs[1]);
+    settingsView.unmount();
   });
 });
