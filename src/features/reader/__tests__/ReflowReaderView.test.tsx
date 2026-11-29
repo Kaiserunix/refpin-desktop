@@ -966,10 +966,13 @@ describe('ReflowReaderView component', () => {
     expect(eqImg?.className).toContain('pdf-image');
   });
 
-  it('suppresses its redundant sticky header when embedded inside a PaperWorkspace pane that already renders TopBar', () => {
+  it('suppresses its redundant sticky header and top page badge when embedded inside a PaperWorkspace pane that already renders TopBar', () => {
     const props = makeProps({
-      tab: makeTab({ numPages: 1 }),
-      translation: makeTranslation({ 1: [makeBlock({ id: 'p1-b1', pageNumber: 1 })] }),
+      tab: makeTab({ numPages: 15, currentPage: 4 }),
+      translation: makeTranslation({
+        4: [makeBlock({ id: 'p4-b1', pageNumber: 4 })],
+        5: [makeBlock({ id: 'p5-b1', pageNumber: 5 })],
+      }),
     });
 
     const { container } = renderIntoDom(
@@ -980,6 +983,18 @@ describe('ReflowReaderView component', () => {
     );
 
     expect(container.querySelector('[data-reader-standalone-header="true"]')).toBeNull();
-    expect(container.querySelector('[data-reader-block-id="p1-b1"]')).not.toBeNull();
+    expect(container.querySelector('[data-reader-block-id="p4-b1"]')).not.toBeNull();
+
+    // Top visible page band omits redundant "第 4 页 / 15" right beneath TopBar's "4 / 15"
+    const topDivider = container.querySelector('[data-reader-page-divider="4"]')!;
+    expect(topDivider).not.toBeNull();
+    expect(topDivider.textContent).not.toContain('/ 15');
+    expect(topDivider.textContent).not.toContain('第 4 页');
+    expect(topDivider.querySelector('[data-reader-page-locate="4"]')).not.toBeNull();
+
+    // Inter-page dividers stay quiet ("p.5") without repeating "/ 15"
+    const page5Divider = container.querySelector('[data-reader-page-divider="5"]')!;
+    expect(page5Divider.textContent).toContain('p.5');
+    expect(page5Divider.textContent).not.toContain('/ 15');
   });
 });

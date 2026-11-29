@@ -163,16 +163,24 @@ export function TopBar({
     '--trans-active': showHairlineProgress ? 1 : 0,
   } as CSSProperties;
 
+  const showBottomHairline = translateMode === 'reader' || translateMode === 'split';
+
   return (
     <header
       data-paper-whisper-header="true"
       data-translate-error={translateError ? 'true' : undefined}
-      className="paper-whisper-header group/paper-header relative z-20 shrink-0 bg-paper-bg"
+      className={clsx(
+        'paper-whisper-header group/paper-header relative z-20 shrink-0 bg-paper-bg',
+        showBottomHairline && 'h-10 border-b border-[var(--hairline)]',
+      )}
     >
       <div
         ref={scrollRowRef}
         style={progressStyle}
-        className="paper-whisper-progress paper-whisper-scroll mx-auto flex w-full max-w-[656px] items-center justify-between gap-2 overflow-x-auto px-4 pb-2 pt-3 text-[11.5px] text-paper-muted [scrollbar-width:none] sm:px-6"
+        className={clsx(
+          'paper-whisper-progress paper-whisper-scroll mx-auto flex w-full max-w-[656px] items-center justify-between gap-2 overflow-x-auto px-4 text-[11.5px] text-paper-muted [scrollbar-width:none] sm:px-6',
+          showBottomHairline ? 'h-full' : 'pb-2 pt-3',
+        )}
       >
         {/* Left: Quiet Index Toggle + Inline Page Input + Hover-Revealed Zoom / Reader Toggle + Jump-Back */}
         <div className="paper-whisper-group flex shrink-0 items-center gap-2.5 whitespace-nowrap">
@@ -245,7 +253,10 @@ export function TopBar({
                       type="button"
                       data-reader-source-btn={modeValue}
                       aria-pressed={active}
-                      onClick={() => setReaderSourceMode(modeValue)}
+                      onClick={(e) => {
+                        setReaderSourceMode(modeValue);
+                        e.currentTarget.blur();
+                      }}
                       className={clsx(
                         whisperModeBtn,
                         active
@@ -323,7 +334,10 @@ export function TopBar({
                   type="button"
                   data-translate-mode={mode}
                   aria-pressed={active}
-                  onClick={() => handleSelectTranslateMode(mode)}
+                  onClick={(e) => {
+                    handleSelectTranslateMode(mode);
+                    e.currentTarget.blur();
+                  }}
                   className={clsx(
                     whisperModeBtn,
                     active

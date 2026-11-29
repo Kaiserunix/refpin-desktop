@@ -2197,7 +2197,17 @@ const LIGO_ENTRIES: readonly ShowcaseTranslationEntry[] = [
     enVariants: [
       'Only the LIGO detectors were observing at the time of GW150914. The Virgo detector was being upgraded, and GEO 600, though not sufficiently sensitive to detect this event, was operating but not in observational mode. With only two detectors the source position is primarily determined by the relative arrival time and localized to an area of approximately 600 deg² (90%',
     ],
-    zh: 'GW150914 发生时仅有 LIGO 探测器处于观测状态：Virgo 探测器正在升级，GEO 600 虽在运行但未处于观测模式且灵敏度不足以探测该事件。仅靠两台探测器，波源天区位置主要由相对到达时间确定，定位面积约 600 deg²（90%',
+    zh: 'GW150914 发生时仅有 LIGO 探测器处于观测状态：Virgo 探测器正在升级，GEO 600 虽在运行但未处于观测模式且灵敏度不足以探测该事件。仅靠两台探测器，波源天区位置主要由相对到达时间确定，定位面积约 600 deg²（90% 置信区间）',
+  },
+  {
+    id: 'ligo-p3-2-full',
+    paper: 'ligo-gw150914',
+    page: 3,
+    en: 'Only the LIGO detectors were observing at the time of GW150914. The Virgo detector was being upgraded, and GEO 600, though not sufficiently sensitive to detect this event, was operating but not in observational mode. With only two detectors the source position is primarily determined by the relative arrival time and localized to an area of approximately 600 deg2 (90% credible region) [39,46].',
+    enVariants: [
+      'Only the LIGO detectors were observing at the time of GW150914. The Virgo detector was being upgraded, and GEO 600, though not sufficiently sensitive to detect this event, was operating but not in observational mode. With only two detectors the source position is primarily determined by the relative arrival time and localized to an area of approximately 600 deg² (90% credible region) [39,46].',
+    ],
+    zh: 'GW150914 发生时仅有 LIGO 探测器处于观测状态：Virgo 探测器正在升级，GEO 600 虽在运行但未处于观测模式且灵敏度不足以探测该事件。仅靠两台探测器，波源天区位置主要由相对到达时间确定，定位面积约 600 deg²（90% 置信区间）[39,46]。',
   },
   {
     id: 'ligo-p3-3',

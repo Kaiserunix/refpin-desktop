@@ -796,10 +796,10 @@ export const OverlayBlockView = memo(function OverlayBlockView({
 
   const showControls = !peekOriginal && (hovered || localPeek || Boolean(block.error));
   const controlsPositionClass =
-    slotTop >= 20
-      ? 'bottom-full right-0 pb-0.5'
-      : pageWidth - (slotLeft + slotW) >= 28
-        ? 'left-full top-0 pl-0.5'
+    pageWidth - (slotLeft + slotW) >= 28
+      ? 'left-full top-0 pl-0.5'
+      : slotTop >= 20
+        ? 'bottom-full right-0 pb-0.5'
         : 'top-full right-0 pt-0.5';
 
   return (

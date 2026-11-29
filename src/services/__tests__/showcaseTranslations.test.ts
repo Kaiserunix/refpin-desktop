@@ -375,6 +375,20 @@ describe('R1D-resilient skeleton normalization and attention p4 resolution', () 
     expect(lookupShowcaseTranslation(fn4Pre2, 'zh-CN')).toContain('方差为 d_k');
     expect(lookupShowcaseTranslation(fn4Merged, 'zh-CN')).toContain('方差为 d_k');
   });
+
+  it('closes the parenthesis cleanly in LIGO p.3 localization paragraph (both split and merged variants)', () => {
+    const ligoP3Merged =
+      'Only the LIGO detectors were observing at the time of GW150914. The Virgo detector was being upgraded, and GEO 600, though not sufficiently sensitive to detect this event, was operating but not in observational mode. With only two detectors the source position is primarily determined by the relative arrival time and localized to an area of approximately 600 deg² (90% credible region) [39,46].';
+    const ligoP3MergedTok =
+      'Only the LIGO detectors were observing at the time of GW150914. The Virgo detector was being upgraded, and GEO 600, though not sufficiently sensitive to detect this event, was operating but not in observational mode. With only two detectors the source position is primarily determined by the relative arrival time and localized to an area of approximately 600 deg² (90% credible region) [[C0]].';
+
+    const plainOut = lookupShowcaseTranslation(ligoP3Merged, 'zh-CN');
+    expect(plainOut).toContain('定位面积约 600 deg²（90% 置信区间）[39,46]。');
+
+    const tokOut = lookupShowcaseTranslation(ligoP3Merged, 'zh-CN', ligoP3MergedTok);
+    expect(tokOut).toContain('定位面积约 600 deg²（90% 置信区间）[[C0]]。');
+    expect(tokOut).not.toContain('[39,46]');
+  });
 });
 
 describe('anchor preservation across all 5 domains and edge cases', () => {

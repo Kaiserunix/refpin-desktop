@@ -403,7 +403,7 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
 
 interface ReaderPageSectionProps {
   pageNumber: number;
-  totalPages: number;
+  isTopVisiblePage: boolean;
   flowItems: ReaderFlowItem[];
   isObserved: boolean;
   isExtracting: boolean;
@@ -429,7 +429,7 @@ interface ReaderPageSectionProps {
 
 const ReaderPageSection = memo(function ReaderPageSection({
   pageNumber,
-  totalPages,
+  isTopVisiblePage,
   flowItems,
   isObserved,
   isExtracting,
@@ -470,37 +470,48 @@ const ReaderPageSection = memo(function ReaderPageSection({
       aria-label={t('readerMode.pageBadge', { page: pageNumber })}
       className={clsx('scroll-mt-14', pageNumber > 1 && 'mt-10 pt-2')}
     >
-      {/* Subtle editorial folio / page divider */}
-      <div
-        className={clsx(
-          'mb-6 flex items-center gap-3',
-          pageNumber === 1 ? 'mb-5' : 'pt-2',
-        )}
-      >
-        <span className="h-px flex-1 bg-[var(--hairline)]" />
-        <div className="flex items-center gap-2 font-sans text-[11px] text-paper-muted">
-          <span className="font-medium text-paper-ink/80">
-            {t('readerMode.pageBadge', { page: pageNumber })}
-          </span>
-          {totalPages > 1 && (
-            <span className="font-mono text-[10.5px] text-paper-muted">/ {totalPages}</span>
-          )}
-          <span aria-hidden="true" className="text-[var(--paper-faint)]">
-            ·
-          </span>
+      {/* Quiet non-redundant editorial folio / page divider (omits redundant "第 X 页 / N" beneath TopBar) */}
+      {isTopVisiblePage ? (
+        <div
+          data-reader-page-divider={pageNumber}
+          className="mb-5 flex h-5 items-center justify-end"
+        >
           <button
             type="button"
             data-reader-page-locate={pageNumber}
             onClick={() => onLocateInPdf(pageNumber)}
             title={t('readerMode.locatePdf', { page: pageNumber })}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-paper-muted transition hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] font-medium text-paper-muted transition hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
           >
             <Crosshair className="h-3 w-3 text-paper-gold/80" />
-            <span>{t('readerMode.locatePdf', { page: pageNumber })}</span>
+            <span>{t('assets.source')}</span>
           </button>
         </div>
-        <span className="h-px flex-1 bg-[var(--hairline)]" />
-      </div>
+      ) : (
+        <div
+          data-reader-page-divider={pageNumber}
+          className="mb-5 flex h-5 items-center gap-3"
+        >
+          <span className="h-px flex-1 bg-[var(--hairline)]" />
+          <div className="flex items-center gap-2 font-sans text-[11px] text-paper-muted">
+            <span className="font-mono text-[10.5px] text-paper-muted">p.{pageNumber}</span>
+            <span aria-hidden="true" className="text-[var(--paper-faint)]">
+              ·
+            </span>
+            <button
+              type="button"
+              data-reader-page-locate={pageNumber}
+              onClick={() => onLocateInPdf(pageNumber)}
+              title={t('readerMode.locatePdf', { page: pageNumber })}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-paper-muted transition hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
+            >
+              <Crosshair className="h-3 w-3 text-paper-gold/80" />
+              <span>{t('assets.source')}</span>
+            </button>
+          </div>
+          <span className="h-px flex-1 bg-[var(--hairline)]" />
+        </div>
+      )}
 
       {/* Page content */}
       {flowItems.length > 0 ? (
@@ -956,20 +967,24 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
       [scrollToPage],
     );
 
-    const alignToTargetPageTop = useCallback((targetPage: number) => {
-      const container = scrollRef.current;
-      const pageEl = container?.querySelector<HTMLElement>(
-        `[data-reader-page="${targetPage}"]`,
-      );
-      if (!container || !pageEl) return;
-      const cRect = container.getBoundingClientRect();
-      const pRect = pageEl.getBoundingClientRect();
-      if (cRect.height > 0 && pRect.top !== cRect.top) {
-        container.scrollTop = Math.max(0, container.scrollTop + pRect.top - cRect.top - 52);
-      } else if (typeof pageEl.scrollIntoView === 'function') {
-        pageEl.scrollIntoView({ block: 'start' });
-      }
-    }, []);
+    const alignToTargetPageTop = useCallback(
+      (targetPage: number) => {
+        const container = scrollRef.current;
+        const pageEl = container?.querySelector<HTMLElement>(
+          `[data-reader-page="${targetPage}"]`,
+        );
+        if (!container || !pageEl) return;
+        const cRect = container.getBoundingClientRect();
+        const pRect = pageEl.getBoundingClientRect();
+        if (cRect.height > 0 && pRect.top !== cRect.top) {
+          const topPad = showStandaloneHeader ? 52 : 20;
+          container.scrollTop = Math.max(0, container.scrollTop + pRect.top - cRect.top - topPad);
+        } else if (typeof pageEl.scrollIntoView === 'function') {
+          pageEl.scrollIntoView({ block: 'start' });
+        }
+      },
+      [showStandaloneHeader],
+    );
 
     // On initial mount or tab switch, align viewport to tab.currentPage and re-anchor
     // while pre-target observed pages settle before the user's first manual scroll.
@@ -1258,7 +1273,7 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
                 <ReaderPageSection
                   key={pageNumber}
                   pageNumber={pageNumber}
-                  totalPages={totalPages}
+                  isTopVisiblePage={!showStandaloneHeader && pageNumber === visiblePage}
                   flowItems={flowByPage[pageNumber] ?? []}
                   isObserved={observedPages.has(pageNumber) || Array.isArray(translation.blocksByPage[pageNumber])}
                   isExtracting={extractingSet.has(pageNumber)}

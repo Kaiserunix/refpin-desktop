@@ -615,12 +615,12 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
     expect(proseEl.getAttribute('data-align-left')).toBeNull();
   });
 
-  it('(g) floats hover peek controls above the top-right corner with overflow-visible so line-1 text is never covered', () => {
+  it('(g) places hover peek controls in the open right margin (left-full) to avoid upper-sibling overlap, falling back to bottom-full on narrow right margins', () => {
     const pageWidth = 820;
     const pageHeight = 1060;
-    const block: TranslatedBlock = {
-      id: 'p4-hover-check',
-      pageNumber: 4,
+    const wideMarginBlock: TranslatedBlock = {
+      id: 'p5-all-4',
+      pageNumber: 5,
       text: 'The attention weights are computed by softmax over scaled dot products.',
       translated: '注意力权重通过对缩放点积应用归一化指数计算得到。',
       rect: { x: 0.12, y: 0.25, width: 0.76, height: 0.06 },
@@ -628,30 +628,58 @@ describe('OverlayTypography: Choice 1.1, InlineMath, Headings, and Page-Uniform 
       isHeading: false,
       isCaption: false,
     };
+    const narrowMarginBlock: TranslatedBlock = {
+      id: 'p5-narrow-right',
+      pageNumber: 5,
+      text: 'Full-bleed paragraph extending near right edge.',
+      translated: '延伸至右侧窄边距处的宽栏正文段落。',
+      rect: { x: 0.12, y: 0.35, width: 0.87, height: 0.06 },
+      lineCount: 2,
+      isHeading: false,
+      isCaption: false,
+    };
 
     const view = renderIntoDom(
-      <OverlayBlockView
-        block={block}
-        pageWidth={pageWidth}
-        pageHeight={pageHeight}
-        citations={[]}
-      />,
+      <div>
+        <OverlayBlockView
+          block={wideMarginBlock}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+        />
+        <OverlayBlockView
+          block={narrowMarginBlock}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          citations={[]}
+        />
+      </div>,
     );
 
-    const blockEl = view.container.querySelector<HTMLElement>(
-      '[data-overlay-block-id="p4-hover-check"]',
-    )!;
-    expect(blockEl.className).toContain('overflow-hidden');
-    expect(blockEl.querySelector('[data-overlay-controls]')).toBeNull();
+    const wideEl = view.container.querySelector<HTMLElement>('[data-overlay-block-id="p5-all-4"]')!;
+    expect(wideEl.className).toContain('overflow-hidden');
+    expect(wideEl.querySelector('[data-overlay-controls]')).toBeNull();
 
     act(() => {
-      blockEl.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+      wideEl.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
     });
 
-    const controls = blockEl.querySelector<HTMLElement>('[data-overlay-controls]');
-    expect(controls).not.toBeNull();
-    expect(controls?.className).toContain('bottom-full');
-    expect(controls?.className).not.toContain('top-0.5');
-    expect(blockEl.className).toContain('overflow-visible');
+    const wideControls = wideEl.querySelector<HTMLElement>('[data-overlay-controls]');
+    expect(wideControls).not.toBeNull();
+    expect(wideControls?.className).toContain('left-full');
+    expect(wideControls?.className).toContain('top-0');
+    expect(wideControls?.className).not.toContain('bottom-full');
+    expect(wideEl.className).toContain('overflow-visible');
+
+    const narrowEl = view.container.querySelector<HTMLElement>(
+      '[data-overlay-block-id="p5-narrow-right"]',
+    )!;
+    act(() => {
+      narrowEl.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    });
+    const narrowControls = narrowEl.querySelector<HTMLElement>('[data-overlay-controls]');
+    expect(narrowControls).not.toBeNull();
+    expect(narrowControls?.className).toContain('bottom-full');
+    expect(narrowControls?.className).not.toContain('top-0.5');
   });
 });

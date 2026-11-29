@@ -14,10 +14,9 @@ import {
 import clsx from 'clsx';
 import { useI18n } from '../../i18n';
 import { SAMPLES } from '../../config/samples';
-import type { FullTextSearchHit, RecentPaperRecord, Theme } from '../../domain/desktop';
+import type { FullTextSearchHit, RecentPaperRecord } from '../../domain/desktop';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 import { normalizePaperUrlInput } from '../../services/paperSession';
-import { usePreferencesStore } from '../../state/preferencesStore';
 import { ftsSourceLabelKey, renderFtsSnippet } from '../../ui/FtsSnippet';
 import { RefPinGhostPaper, RefPinLogoMark, type RefPinLogoState } from './RefPinLogoMark';
 
@@ -31,18 +30,20 @@ interface LandingViewProps {
   onOpenLibraryHit?: (hit: FullTextSearchHit) => void;
   onDeleteRecent: (paperHash: string) => void;
   onOpenRemote: (urlOrArxiv: string) => Promise<unknown>;
-  onOpenTranslateSettings: () => void;
-  onOpenBackup: () => void;
+  onOpenTranslateSettings?: () => void;
+  onOpenBackup?: () => void;
   onOpenShortcuts?: () => void;
   /** DEV-only visual harness hook for deterministic screenshot verification */
   demoState?: RefPinLogoState | null;
 }
 
-const THEME_IDS: Theme[] = ['light', 'sepia', 'dark'];
-
 function basenameFromPath(rawPath: string): string {
   const parts = rawPath.split(/[/\\]/);
   return parts[parts.length - 1] || rawPath;
+}
+
+function hasValidDragCoords(x: number, y: number): boolean {
+  return Number.isFinite(x) && Number.isFinite(y) && (x > 0 || y > 0);
 }
 
 function prefersReducedMotion(): boolean {
@@ -60,14 +61,9 @@ export function LandingView({
   onOpenLibraryHit,
   onDeleteRecent,
   onOpenRemote,
-  onOpenTranslateSettings,
-  onOpenBackup,
-  onOpenShortcuts,
   demoState = null,
 }: LandingViewProps) {
-  const { locale, setLocale, t } = useI18n();
-  const theme = usePreferencesStore((s) => s.theme);
-  const setTheme = usePreferencesStore((s) => s.setTheme);
+  const { t } = useI18n();
 
   const [logoState, setLogoState] = useState<RefPinLogoState>(demoState ?? 'empty');
   const [ghostVisible, setGhostVisible] = useState<boolean>(demoState === 'hovering');
@@ -89,23 +85,19 @@ export function LandingView({
   // High-frequency pointer/drag tracking kept strictly in refs (AGENTS.md Rule #1: zero React re-renders)
   const dragDepthRef = useRef(0);
   const isFlyingRef = useRef(false);
+  const ghostVisibleRef = useRef<boolean>(demoState === 'hovering');
   const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const ghostPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const rafRef = useRef<number | null>(null);
   const enterTimerRef = useRef<number | null>(null);
   const openTimerRef = useRef<number | null>(null);
 
-  const themeLabels: Record<Theme, string> = {
-    light: t('theme.light'),
-    sepia: t('theme.sepia'),
-    dark: t('theme.dark'),
-  };
-
   // Sync optional DEV demoState for visual verification
   useEffect(() => {
     if (!demoState) return;
     setLogoState(demoState);
     if (demoState === 'hovering') {
+      ghostVisibleRef.current = true;
       setGhostVisible(true);
       setGhostLabel('attention.pdf');
       const placeDemoGhost = () => {
@@ -120,6 +112,10 @@ export function LandingView({
       };
       const id = window.requestAnimationFrame(placeDemoGhost);
       return () => window.cancelAnimationFrame(id);
+    }
+    ghostVisibleRef.current = false;
+    if (ghostRef.current) {
+      ghostRef.current.style.opacity = '';
     }
     setGhostVisible(false);
     logoSvgRef.current?.style.setProperty('--logo-proximity', demoState === 'entering' ? '1' : '0');
@@ -162,12 +158,20 @@ export function LandingView({
 
   const startGhostTracking = useCallback(
     (initialX: number, initialY: number, label?: string) => {
+      if (label) setGhostLabel(label);
+      if (!hasValidDragCoords(initialX, initialY)) {
+        setLogoState('hovering');
+        return;
+      }
       pointerPosRef.current = { x: initialX, y: initialY };
-      if (!ghostVisible) {
+      if (!ghostVisibleRef.current) {
         ghostPosRef.current = { x: initialX, y: initialY };
+        ghostVisibleRef.current = true;
+        if (ghostRef.current && typeof ghostRef.current.getAnimations === 'function') {
+          ghostRef.current.getAnimations().forEach((anim) => anim.cancel());
+        }
         setGhostVisible(true);
       }
-      if (label) setGhostLabel(label);
       setLogoState('hovering');
       updateLogoProximity(initialX, initialY);
 
@@ -194,13 +198,21 @@ export function LandingView({
       };
       rafRef.current = window.requestAnimationFrame(tick);
     },
-    [ghostVisible, updateLogoProximity],
+    [updateLogoProximity],
   );
 
   const cancelDragState = useCallback(() => {
     if (isFlyingRef.current) return;
     dragDepthRef.current = 0;
+    pointerPosRef.current = { x: 0, y: 0 };
+    ghostVisibleRef.current = false;
     stopGhostLoop();
+    if (ghostRef.current) {
+      if (typeof ghostRef.current.getAnimations === 'function') {
+        ghostRef.current.getAnimations().forEach((anim) => anim.cancel());
+      }
+      ghostRef.current.style.opacity = '';
+    }
     setGhostVisible(false);
     setGhostLabel(undefined);
     setLogoState('empty');
@@ -219,6 +231,10 @@ export function LandingView({
       dragDepthRef.current = 0;
 
       if (prefersReducedMotion()) {
+        ghostVisibleRef.current = false;
+        if (ghostRef.current) {
+          ghostRef.current.style.opacity = '';
+        }
         setGhostVisible(false);
         setLogoState('entering');
         onCommit();
@@ -226,6 +242,7 @@ export function LandingView({
       }
 
       isFlyingRef.current = true;
+      ghostVisibleRef.current = true;
       if (label) setGhostLabel(label);
       setGhostVisible(true);
 
@@ -273,6 +290,10 @@ export function LandingView({
 
       // As paper arrives in R's hollow core, ignite the 3 prose lines & lock the gold pin
       enterTimerRef.current = window.setTimeout(() => {
+        ghostVisibleRef.current = false;
+        if (ghostRef.current) {
+          ghostRef.current.style.opacity = '';
+        }
         setLogoState('entering');
         setGhostVisible(false);
         logoSvgRef.current?.style.setProperty('--logo-proximity', '1');
@@ -299,9 +320,16 @@ export function LandingView({
         if (event.type === 'enter' || event.type === 'over') {
           const pdfPaths = (event.paths ?? []).filter((p) => /\.pdf$/i.test(p));
           const label = pdfPaths[0] ? basenameFromPath(pdfPaths[0]) : undefined;
-          const x = event.position?.x ?? pointerPosRef.current.x ?? window.innerWidth / 2;
-          const y = event.position?.y ?? pointerPosRef.current.y ?? window.innerHeight * 0.35;
-          startGhostTracking(x, y, label);
+          const posX = event.position?.x;
+          const posY = event.position?.y;
+          if (typeof posX === 'number' && typeof posY === 'number' && hasValidDragCoords(posX, posY)) {
+            startGhostTracking(posX, posY, label);
+          } else if (hasValidDragCoords(pointerPosRef.current.x, pointerPosRef.current.y)) {
+            startGhostTracking(pointerPosRef.current.x, pointerPosRef.current.y, label);
+          } else {
+            if (label) setGhostLabel(label);
+            setLogoState('hovering');
+          }
           return;
         }
         if (event.type === 'drop') {
@@ -333,22 +361,39 @@ export function LandingView({
   const handleHtmlDragEnter = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     dragDepthRef.current += 1;
-    const item = e.dataTransfer.items?.[0];
+    const item = e.dataTransfer?.items?.[0];
     const label = item?.kind === 'file' ? undefined : undefined;
-    startGhostTracking(e.clientX, e.clientY, label);
+    if (hasValidDragCoords(e.clientX, e.clientY)) {
+      startGhostTracking(e.clientX, e.clientY, label);
+    } else if (!isFlyingRef.current) {
+      setLogoState('hovering');
+    }
   };
 
   const handleHtmlDragOver = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    if (!hasValidDragCoords(e.clientX, e.clientY)) {
+      if (logoState !== 'hovering' && !isFlyingRef.current) {
+        setLogoState('hovering');
+      }
+      return;
+    }
     pointerPosRef.current = { x: e.clientX, y: e.clientY };
-    if (logoState !== 'hovering' && !isFlyingRef.current) {
+    if ((!ghostVisibleRef.current || logoState !== 'hovering' || rafRef.current === null) && !isFlyingRef.current) {
       startGhostTracking(e.clientX, e.clientY);
     }
   };
 
   const handleHtmlDragLeave = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    const related = e.relatedTarget as Node | null;
+    if (!related || !e.currentTarget.contains(related)) {
+      cancelDragState();
+      return;
+    }
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) {
       cancelDragState();
@@ -481,95 +526,8 @@ export function LandingView({
         <RefPinGhostPaper label={ghostLabel} />
       </div>
 
-      {/* Whisper-light top-right utility row aligned flush with the 40px top shell axis */}
-      <header className="flex h-10 w-full shrink-0 items-center justify-end gap-3 px-3.5 text-[11.5px] text-paper-muted">
-        <div
-          role="group"
-          aria-label={t('theme.choose')}
-          className="inline-flex items-center gap-2.5"
-        >
-          {THEME_IDS.map((id) => {
-            const active = theme === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setTheme(id)}
-                className={clsx(
-                  'relative whitespace-nowrap px-0.5 py-1 text-[11.5px] transition-colors',
-                  active
-                    ? 'font-medium text-paper-ink'
-                    : 'text-paper-muted hover:text-paper-ink',
-                )}
-              >
-                <span>{themeLabels[id]}</span>
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-[16%] bottom-0 h-[1.5px] rounded-full bg-paper-gold"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <span aria-hidden="true" className="h-3 w-px bg-[var(--hairline-strong)]" />
-
-        <button
-          type="button"
-          aria-label={t('language.switch')}
-          title={t('language.switch')}
-          onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}
-          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
-        >
-          <span lang="en" className={locale === 'en' ? 'font-medium text-paper-ink' : ''}>
-            EN
-          </span>
-          <span aria-hidden="true" className="text-[var(--paper-faint)]">
-            /
-          </span>
-          <span lang="zh-CN" className={locale === 'zh-CN' ? 'font-medium text-paper-ink' : ''}>
-            中文
-          </span>
-        </button>
-
-        <span aria-hidden="true" className="h-3 w-px bg-[var(--hairline-strong)]" />
-
-        <div className="inline-flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenBackup}
-            title={t('backup.title')}
-            className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
-          >
-            {t('backup.openButton')}
-          </button>
-          {onOpenShortcuts && (
-            <button
-              type="button"
-              onClick={onOpenShortcuts}
-              title={`${t('shortcuts.title')} (?)`}
-              aria-label={t('shortcuts.title')}
-              className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
-            >
-              {t('shortcuts.title')}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onOpenTranslateSettings}
-            title={t('settings.dialogTitle')}
-            className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
-          >
-            {t('settings.menu')}
-          </button>
-        </div>
-      </header>
-
       {/* Main Centered Frameless Stage */}
-      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center px-6 pb-10 pt-4">
+      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center px-6 pb-10 pt-6">
         {/* Pure Animated Hollow Glass R Logo D — zero box, zero dashed border */}
         <button
           type="button"

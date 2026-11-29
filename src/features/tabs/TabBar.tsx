@@ -178,16 +178,29 @@ export function TabBar({
     };
   }, [nativePopover, moreOpen]);
 
-  // Keep active tab scrolled cleanly into view when switching tabs on narrow viewports
-  useEffect(() => {
-    if (!activeTabId) return;
+  const scrollActiveTabIntoView = useCallback(() => {
     const activeEl = tabListRef.current?.querySelector<HTMLElement>(
       '[role="tab"][aria-selected="true"]',
     );
     if (activeEl && typeof activeEl.scrollIntoView === 'function') {
       activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
-  }, [activeTabId, tabs.length]);
+  }, []);
+
+  // Keep active tab scrolled cleanly into view when switching tabs, changing stage, or resizing tab strip
+  useEffect(() => {
+    if (!activeTabId) return;
+    scrollActiveTabIntoView();
+    const listEl = tabListRef.current;
+    if (!listEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      scrollActiveTabIntoView();
+    });
+    ro.observe(listEl);
+    return () => {
+      ro.disconnect();
+    };
+  }, [activeTabId, tabs.length, workspaceStage, scrollActiveTabIntoView]);
 
   // Close overflow menu cleanly if switching back to LandingView
   useEffect(() => {
@@ -298,7 +311,12 @@ export function TabBar({
   return (
     <header
       data-shell-bar="true"
-      className="relative z-30 grid h-10 shrink-0 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5 border-b border-[var(--hairline)] bg-paper-bg px-3.5"
+      className={clsx(
+        'relative z-30 grid h-10 shrink-0 select-none items-center gap-2.5 border-b border-[var(--hairline)] bg-paper-bg px-3.5',
+        activeTabId === null
+          ? 'grid-cols-[minmax(0,1fr)_auto_auto]'
+          : 'grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]',
+      )}
     >
       {/* Left: Brand Home + Quiet Horizontally Scrollable Tab Strip + Open Picker */}
       <div className="flex min-w-0 items-center gap-3 overflow-hidden">
@@ -434,9 +452,100 @@ export function TabBar({
         )}
       </div>
 
-      {/* Right: Quiet 3-State Stage Switch + Terms + CmdK + Native Overflow Menu */}
+      {/* Right: Landing Quiet Utilities (when Home) OR 3-State Stage Switch + Terms + CmdK + Overflow Menu */}
       <div className="flex min-w-0 items-center justify-end gap-2">
-        {activeTabId !== null && (
+        {activeTabId === null ? (
+          <div
+            data-landing-utilities="true"
+            className="flex shrink-0 items-center gap-3 text-[11.5px] text-paper-muted"
+          >
+            <div
+              role="group"
+              aria-label={t('theme.choose')}
+              className="inline-flex items-center gap-2.5"
+            >
+              {THEME_OPTIONS.map((id) => {
+                const active = theme === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-theme-set={id}
+                    aria-pressed={active}
+                    onClick={() => setTheme(id)}
+                    className={clsx(
+                      'relative whitespace-nowrap px-0.5 py-1 text-[11.5px] transition-colors',
+                      active
+                        ? 'font-medium text-paper-ink'
+                        : 'text-paper-muted hover:text-paper-ink',
+                    )}
+                  >
+                    <span>{themeLabels[id]}</span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-[16%] bottom-0 h-[1.5px] rounded-full bg-paper-gold"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <span aria-hidden="true" className="h-3 w-px bg-[var(--hairline-strong)]" />
+
+            <button
+              type="button"
+              aria-label={t('language.switch')}
+              title={t('language.switch')}
+              onClick={() => setLocale(locale === 'en' ? 'zh-CN' : 'en')}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+            >
+              <span lang="en" className={locale === 'en' ? 'font-medium text-paper-ink' : ''}>
+                EN
+              </span>
+              <span aria-hidden="true" className="text-[var(--paper-faint)]">
+                /
+              </span>
+              <span lang="zh-CN" className={locale === 'zh-CN' ? 'font-medium text-paper-ink' : ''}>
+                中文
+              </span>
+            </button>
+
+            <span aria-hidden="true" className="h-3 w-px bg-[var(--hairline-strong)]" />
+
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                data-landing-action="backup"
+                onClick={handleOpenBackup}
+                title={t('backup.title')}
+                className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                {t('backup.openButton')}
+              </button>
+              <button
+                type="button"
+                data-landing-action="shortcuts"
+                onClick={handleOpenShortcuts}
+                title={`${t('shortcuts.title')} (?)`}
+                aria-label={t('shortcuts.title')}
+                className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                {t('shortcuts.title')}
+              </button>
+              <button
+                type="button"
+                data-landing-action="settings"
+                onClick={handleOpenSettings}
+                title={t('settings.dialogTitle')}
+                className="whitespace-nowrap rounded-[6px] px-1.5 py-1 text-[11.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                {t('settings.menu')}
+              </button>
+            </div>
+          </div>
+        ) : (
           <div
             role="toolbar"
             aria-label={t('stage.groupLabel')}

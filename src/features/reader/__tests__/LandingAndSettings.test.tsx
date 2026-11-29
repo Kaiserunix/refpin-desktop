@@ -375,8 +375,8 @@ describe('LandingView & Unified Settings UI', () => {
     unmount();
   });
 
-  it('renders quiet top-12 frosted ToastViewport with AA goldtext action, scrolls active TabBar tab into view, deduplicates Spotlight snippets, and polishes BilingualSidePane', async () => {
-    // 1. ToastViewport: top-12 quiet optical surface + text-paper-goldtext action
+  it('renders quiet bottom-14 frosted ToastViewport with AA goldtext action, single-axis Landing TabBar, ghost dragleave/0-coord guard, TabBar stage/resize scroll, TopBar hairline/blur, and BilingualSidePane polish', async () => {
+    // 1. ToastViewport: bottom-14 quiet optical surface + text-paper-goldtext action
     const undoSpy = vi.fn();
     useOverlayStore.setState({
       toast: {
@@ -388,7 +388,8 @@ describe('LandingView & Unified Settings UI', () => {
     const toastView = render(<ToastViewport />);
     const statusEl = toastView.container.querySelector('[role="status"]') as HTMLElement;
     expect(statusEl).toBeTruthy();
-    expect(statusEl.className).toContain('top-12');
+    expect(statusEl.className).toContain('bottom-14');
+    expect(statusEl.className).not.toContain('top-12');
     expect(statusEl.className).not.toContain('bottom-5');
     expect(statusEl.className).toContain('bg-[var(--surface-elevated)]');
     expect(statusEl.className).not.toContain('bg-paper-ink');
@@ -400,12 +401,47 @@ describe('LandingView & Unified Settings UI', () => {
     expect(undoSpy).toHaveBeenCalledTimes(1);
     toastView.unmount();
 
-    // 2. TabBar: active tab scrollIntoView on activeTabId change
+    // 2. TabBar: Landing single 40px utility axis when activeTabId === null, AND active tab scrollIntoView on activeTabId, workspaceStage, and ResizeObserver
     const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const origRO = globalThis.ResizeObserver;
     const scrollIntoViewSpy = vi.fn();
     HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    let capturedRoCb: ResizeObserverCallback | null = null;
+    class MockResizeObserver implements ResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        capturedRoCb = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
     try {
       useTabsStore.setState({ tabs: [], activeTabId: null });
+      const onOpenBackup = vi.fn();
+      const onOpenShortcuts = vi.fn();
+      const onOpenSettings = vi.fn();
+      const landingBar = render(
+        <TabBar
+          onOpenLocalPicker={vi.fn()}
+          onOpenBackup={onOpenBackup}
+          onOpenShortcuts={onOpenShortcuts}
+          onOpenSettings={onOpenSettings}
+        />,
+      );
+      expect(landingBar.container.querySelector('[data-landing-utilities="true"]')).toBeTruthy();
+      act(() => {
+        landingBar.container.querySelector<HTMLButtonElement>('[data-landing-action="backup"]')?.click();
+        landingBar.container.querySelector<HTMLButtonElement>('[data-landing-action="shortcuts"]')?.click();
+        landingBar.container.querySelector<HTMLButtonElement>('[data-landing-action="settings"]')?.click();
+      });
+      expect(onOpenBackup).toHaveBeenCalledTimes(1);
+      expect(onOpenShortcuts).toHaveBeenCalledTimes(1);
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      landingBar.unmount();
+
+      useTabsStore.setState({ tabs: [], activeTabId: null });
+      useLayoutStore.setState({ workspaceStage: 'split' });
       const t1 = useTabsStore.getState().createTab({ fileName: 'Paper1.pdf', persist: false });
       const t2 = useTabsStore.getState().createTab({ fileName: 'Paper2.pdf', persist: false });
       const tabBarView = render(<TabBar onOpenLocalPicker={vi.fn()} />);
@@ -415,13 +451,60 @@ describe('LandingView & Unified Settings UI', () => {
         useTabsStore.getState().activateTab(t1);
       });
       expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+
+      // Stage transition split -> full re-scrolls active tab
+      scrollIntoViewSpy.mockClear();
+      act(() => {
+        useLayoutStore.getState().setWorkspaceStage('full');
+      });
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+
+      // ResizeObserver shrinking tabListRef also re-scrolls active tab
+      scrollIntoViewSpy.mockClear();
+      expect(capturedRoCb).not.toBeNull();
+      act(() => {
+        capturedRoCb!([], {} as ResizeObserver);
+      });
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+
       expect(t2).toBeTruthy();
       tabBarView.unmount();
     } finally {
       HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      globalThis.ResizeObserver = origRO;
     }
 
-    // 3. LandingView: removes muted opacity modifiers & omits duplicate filename snippet
+    // 2b. TopBar: adds bottom hairline in reader/split modes and blurs mode button on click
+    usePreferencesStore.setState({ translateViewMode: 'overlay' });
+    const topBarView = render(
+      <TopBar
+        numPages={15}
+        currentPage={4}
+        scale={1}
+        onJumpPage={vi.fn()}
+        onZoom={vi.fn()}
+        onFitWidth={vi.fn()}
+      />,
+    );
+    const headerEl = topBarView.container.querySelector('[data-paper-whisper-header="true"]') as HTMLElement;
+    expect(headerEl.className).not.toContain('border-b');
+    const splitModeBtn = topBarView.container.querySelector<HTMLButtonElement>('[data-translate-mode="split"]')!;
+    act(() => {
+      splitModeBtn.focus();
+      splitModeBtn.click();
+    });
+    expect(document.activeElement).not.toBe(splitModeBtn);
+    expect(headerEl.className).toContain('border-b');
+    const readerModeBtn = topBarView.container.querySelector<HTMLButtonElement>('[data-translate-mode="reader"]')!;
+    act(() => {
+      readerModeBtn.focus();
+      readerModeBtn.click();
+    });
+    expect(document.activeElement).not.toBe(readerModeBtn);
+    expect(headerEl.className).toContain('border-b');
+    topBarView.unmount();
+
+    // 3. LandingView: no duplicate header, ghost dragleave clears inline opacity + guards (0,0), omits duplicate filename snippet
     vi.useFakeTimers();
     const searchSpy = vi.spyOn(desktopAdapter, 'searchLibrary').mockResolvedValue([
       {
@@ -458,8 +541,57 @@ describe('LandingView & Unified Settings UI', () => {
         onOpenBackup={vi.fn()}
       />,
     );
+    expect(landingView.container.querySelector('header')).toBeNull();
     expect(landingView.container.innerHTML).not.toContain('text-paper-muted/75');
     expect(landingView.container.innerHTML).not.toContain('text-paper-muted/80');
+
+    // Drag (0,0) must not show ghost over top-left brand, while valid coords + dragleave must clear inline opacity
+    const dragCanvas = landingView.container.querySelector('[data-drag-state]') as HTMLElement;
+    const ghostPaper = landingView.container.querySelector('[data-ghost-paper]') as HTMLElement;
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const rafQueue: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+    try {
+      act(() => {
+        const enterZero = new Event('dragenter', { bubbles: true, cancelable: true }) as DragEvent;
+        Object.defineProperty(enterZero, 'clientX', { value: 0 });
+        Object.defineProperty(enterZero, 'clientY', { value: 0 });
+        Object.defineProperty(enterZero, 'dataTransfer', { value: { items: [] } });
+        dragCanvas.dispatchEvent(enterZero);
+      });
+      expect(dragCanvas.getAttribute('data-drag-state')).toBe('hovering');
+      expect(ghostPaper.getAttribute('data-ghost-paper')).toBe('hidden');
+      expect(ghostPaper.style.opacity).toBe('');
+
+      act(() => {
+        const overValid = new Event('dragover', { bubbles: true, cancelable: true }) as DragEvent;
+        Object.defineProperty(overValid, 'clientX', { value: 840 });
+        Object.defineProperty(overValid, 'clientY', { value: 340 });
+        Object.defineProperty(overValid, 'dataTransfer', { value: { dropEffect: '' } });
+        dragCanvas.dispatchEvent(overValid);
+      });
+      act(() => {
+        rafQueue.shift()?.(16);
+      });
+      expect(ghostPaper.getAttribute('data-ghost-paper')).toBe('visible');
+      expect(ghostPaper.style.opacity).toBe('1');
+
+      act(() => {
+        const leaveEvt = new Event('dragleave', { bubbles: true, cancelable: true }) as DragEvent;
+        dragCanvas.dispatchEvent(leaveEvt);
+      });
+      expect(dragCanvas.getAttribute('data-drag-state')).toBe('empty');
+      expect(ghostPaper.getAttribute('data-ghost-paper')).toBe('hidden');
+      expect(ghostPaper.style.opacity).toBe('');
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
 
     const input = landingView.container.querySelector('input') as HTMLInputElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
