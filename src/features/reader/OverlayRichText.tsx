@@ -283,7 +283,12 @@ export function OverlayRichText({
 
         if (seg.kind === 'math') {
           return (
-            <span key={idx} data-segment-kind="math" className="inline">
+            <span
+              key={idx}
+              data-segment-kind="math"
+              data-math-raw={seg.text}
+              className="inline"
+            >
               <InlineMath
                 text={seg.text}
                 className={seg.text.length <= 14 ? 'whitespace-nowrap' : undefined}

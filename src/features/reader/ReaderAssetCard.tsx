@@ -534,7 +534,13 @@ export function buildFallbackTermPayloadFromClick(
   const segments: RichSegment[] = block.segments ?? [];
 
   if (segKind === 'math') {
-    const raw = (segEl.getAttribute('data-math-raw') || segEl.textContent || '').trim();
+    const raw = (
+      segEl.getAttribute('data-math-symbol') ||
+      segEl.getAttribute('data-math-raw') ||
+      segEl.querySelector<HTMLElement>('[data-math-symbol]')?.getAttribute('data-math-symbol') ||
+      segEl.textContent ||
+      ''
+    ).trim();
     const symbol = normalizeMathSymbol(raw) || raw;
     if (!symbol) return null;
     const matchedGloss = glossaryMap[symbol];
