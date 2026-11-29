@@ -20,6 +20,7 @@ const { values: cli } = parseArgs({
     pages: { type: 'string' },
     themes: { type: 'string', default: 'light,sepia,dark' },
     stress: { type: 'string', default: '1.08' },
+    ruby: { type: 'string', default: 'smart' },
     out: { type: 'string', default: join(rootDir, 'eval', 'immersive', 'proofs') },
     'max-pages': { type: 'string' },
     smoke: { type: 'boolean', default: false },
@@ -48,6 +49,10 @@ const themes = cli.themes
 if (themes.length === 0) throw new Error('At least one valid theme (light, sepia, dark) is required.');
 
 const stress = Number.isFinite(Number(cli.stress)) ? Number(cli.stress) : 1.08;
+if (cli.ruby && !['smart', 'all', 'off'].includes(cli.ruby)) {
+  throw new Error(`Invalid --ruby "${cli.ruby}". Expected smart, all, or off.`);
+}
+const rubyMode = cli.ruby === 'all' || cli.ruby === 'off' ? cli.ruby : 'smart';
 const maxPages = cli['max-pages']
   ? Math.max(1, parseInt(cli['max-pages'], 10))
   : cli.smoke
@@ -176,24 +181,65 @@ async function waitForPageAndAuditDom(client, pageNumber, mode, timeoutMs = 20_0
     const blocks = nodes.length ? nodes : Array.from(sheet.querySelectorAll('.z-\\\\[8\\\\] > div'));
     let overflowCount = 0;
     let minFontPx = 16;
+    let rubyTermCount = 0;
+    let rubyVisibleCount = 0;
+    let rubySuppressedCount = 0;
+    let rubyTopClipCount = 0;
     const surfaces = [];
     const inks = [];
     const overflows = [];
+    const rubyTopClips = [];
 
     for (const el of blocks) {
       const style = getComputedStyle(el);
+      const blockRect = el.getBoundingClientRect();
+      const isOverflowClipped =
+        style.overflow === 'hidden' ||
+        style.overflow === 'clip' ||
+        style.overflowY === 'hidden' ||
+        style.overflowY === 'clip';
       const fontSize = parseFloat(style.fontSize) || 12;
       if (fontSize < minFontPx) minFontPx = fontSize;
       surfaces.push(style.backgroundColor);
       inks.push(style.color);
+      const blockId = el.getAttribute('data-overlay-block-id') || '';
       if (el.scrollHeight > el.clientHeight + 1) {
         overflowCount++;
         overflows.push({
-          id: el.getAttribute('data-overlay-block-id') || '',
+          id: blockId,
           scrollHeight: el.scrollHeight,
           clientHeight: el.clientHeight,
           fontSize,
         });
+      }
+
+      const rubyTerms = Array.from(el.querySelectorAll('.overlay-ruby-term'));
+      rubyTermCount += rubyTerms.length;
+
+      const rubyRts = Array.from(el.querySelectorAll('.overlay-ruby-rt, .overlay-ruby-term rt'));
+      for (const rt of rubyRts) {
+        const rtStyle = getComputedStyle(rt);
+        const rtRect = rt.getBoundingClientRect();
+        const isVisible =
+          rtStyle.display !== 'none' &&
+          rtStyle.visibility !== 'hidden' &&
+          rtRect.width > 0 &&
+          rtRect.height > 0;
+        if (!isVisible) {
+          rubySuppressedCount++;
+          continue;
+        }
+        rubyVisibleCount++;
+        if (isOverflowClipped && rtRect.top < blockRect.top - 1) {
+          rubyTopClipCount++;
+          rubyTopClips.push({
+            blockId,
+            rtText: (rt.textContent || '').trim(),
+            rtTop: Math.round(rtRect.top * 100) / 100,
+            blockTop: Math.round(blockRect.top * 100) / 100,
+            deltaPx: Math.round((blockRect.top - rtRect.top) * 100) / 100,
+          });
+        }
       }
     }
 
@@ -212,6 +258,11 @@ async function waitForPageAndAuditDom(client, pageNumber, mode, timeoutMs = 20_0
       overflowCount,
       overflows: overflows.slice(0, 10),
       minFontPx: blocks.length ? minFontPx : 12,
+      rubyTermCount,
+      rubyVisibleCount,
+      rubySuppressedCount,
+      rubyTopClipCount,
+      rubyTopClips: rubyTopClips.slice(0, 10),
       sampleSurface: surfaces[0] || rootStyle.getPropertyValue('--pdf-page-surface').trim() || getComputedStyle(sheet).backgroundColor,
       sampleInk: inks[0] || rootStyle.getPropertyValue('--paper-ink').trim() || getComputedStyle(document.body).color,
     };
@@ -261,6 +312,7 @@ const proofSummary = {
   browser: cdpSession.browser,
   themes,
   stressFactor: stress,
+  rubyMode,
   papers: {},
   captures: [],
 };
@@ -283,6 +335,10 @@ try {
     let paperDomOverflows = 0;
     let paperDomBlocks = 0;
     let paperMinFont = 16;
+    let paperRubyTotal = 0;
+    let paperRubyVisible = 0;
+    let paperRubySuppressed = 0;
+    let paperRubyTopClips = 0;
     const themeResults = [];
 
     for (const pageNumber of pageList) {
@@ -297,7 +353,7 @@ try {
         : [];
 
       for (const theme of themes) {
-        const offUrl = `${baseUrl}/?evalPdf=${encodeURIComponent(pdfUrl)}&mode=off&theme=${theme}&keepFigureColor=true&page=${pageNumber}&evalStress=${stress}`;
+        const offUrl = `${baseUrl}/?evalPdf=${encodeURIComponent(pdfUrl)}&mode=off&theme=${theme}&keepFigureColor=true&page=${pageNumber}&evalStress=${stress}&ruby=${encodeURIComponent(rubyMode)}`;
         await client.navigate(offUrl);
         const offAudit = await waitForPageAndAuditDom(client, pageNumber, 'off');
 
@@ -322,7 +378,7 @@ try {
           },
         });
 
-        const ovUrl = `${baseUrl}/?evalPdf=${encodeURIComponent(pdfUrl)}&mode=overlay&theme=${theme}&keepFigureColor=true&page=${pageNumber}&evalStress=${stress}`;
+        const ovUrl = `${baseUrl}/?evalPdf=${encodeURIComponent(pdfUrl)}&mode=overlay&theme=${theme}&keepFigureColor=true&page=${pageNumber}&evalStress=${stress}&ruby=${encodeURIComponent(rubyMode)}`;
         await client.navigate(ovUrl);
         const ovAudit = await waitForPageAndAuditDom(client, pageNumber, 'overlay');
 
@@ -362,12 +418,21 @@ try {
         const seamDeltaE = srgbDeltaE(surfaceRgb, paperBgRgb);
         const contrast = wcagContrastRatio(inkRgb, surfaceRgb);
 
+        const rubyTermCount = ovAudit.rubyTermCount ?? 0;
+        const rubyVisibleCount = ovAudit.rubyVisibleCount ?? 0;
+        const rubySuppressedCount = ovAudit.rubySuppressedCount ?? 0;
+        const rubyTopClipCount = ovAudit.rubyTopClipCount ?? 0;
+
         paperMaeValues.push(diff.maePct);
         paperSeamValues.push(seamDeltaE);
         paperContrastValues.push(contrast);
         paperDomOverflows += ovAudit.overflowCount;
         paperDomBlocks += ovAudit.blockCount;
         if (ovAudit.minFontPx < paperMinFont) paperMinFont = ovAudit.minFontPx;
+        paperRubyTotal += rubyTermCount;
+        paperRubyVisible += rubyVisibleCount;
+        paperRubySuppressed += rubySuppressedCount;
+        paperRubyTopClips += rubyTopClipCount;
 
         themeResults.push({
           theme,
@@ -380,6 +445,10 @@ try {
           domOverflowCount: ovAudit.overflowCount,
           domBlockCount: ovAudit.blockCount,
           minFontPx: ovAudit.minFontPx,
+          rubyTermCount,
+          rubyVisibleCount,
+          rubySuppressedCount,
+          rubyTopClipCount,
           hasFigureGuardCanvas: ovAudit.hasFigureGuardCanvas,
         });
 
@@ -387,6 +456,7 @@ try {
           paperId: entry.id,
           pageNumber,
           theme,
+          rubyMode,
           status: 'captured',
           offPng: offFile,
           overlayPng: ovFile,
@@ -397,10 +467,15 @@ try {
           domOverflowCount: ovAudit.overflowCount,
           domBlockCount: ovAudit.blockCount,
           minFontPx: ovAudit.minFontPx,
+          rubyTermCount,
+          rubyVisibleCount,
+          rubySuppressedCount,
+          rubyTopClipCount,
+          rubyTopClips: ovAudit.rubyTopClips ?? [],
         });
 
         console.log(
-          `  [${entry.id} p${pageNumber} ${theme}] ChartPixelMAE=${diff.maePct.toFixed(4)}% | DOM overflow=${ovAudit.overflowCount}/${ovAudit.blockCount} | seamΔE=${seamDeltaE.toFixed(2)} | WCAG=${contrast.toFixed(1)}:1`,
+          `  [${entry.id} p${pageNumber} ${theme}] ChartPixelMAE=${diff.maePct.toFixed(4)}% | DOM overflow=${ovAudit.overflowCount}/${ovAudit.blockCount} | ruby=${rubyVisibleCount}/${rubyTermCount} (topClip=${rubyTopClipCount}) | seamΔE=${seamDeltaE.toFixed(2)} | WCAG=${contrast.toFixed(1)}:1`,
         );
       }
     }
@@ -417,6 +492,11 @@ try {
         domOverflowCount: paperDomOverflows,
         domBlockCount: paperDomBlocks,
         minFontPx: paperMinFont,
+        rubyMode,
+        rubyTotalCount: paperRubyTotal,
+        rubyVisibleCount: paperRubyVisible,
+        rubySuppressedCount: paperRubySuppressed,
+        rubyTopClipCount: paperRubyTopClips,
         themes: themeResults,
       };
     }

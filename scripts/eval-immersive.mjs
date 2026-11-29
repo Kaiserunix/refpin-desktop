@@ -24,11 +24,16 @@ const { values: cli } = parseArgs({
     paper: { type: 'string' },
     stress: { type: 'string', default: '1.25' },
     proof: { type: 'string', default: defaultProofSummaryPath },
+    ruby: { type: 'string', default: 'smart' },
     strict: { type: 'boolean', default: false },
   },
 });
 
 const stressFactor = Number.isFinite(Number(cli.stress)) && Number(cli.stress) > 0 ? Number(cli.stress) : 1.25;
+if (cli.ruby && !['smart', 'all', 'off'].includes(cli.ruby)) {
+  throw new Error(`Invalid --ruby "${cli.ruby}". Expected smart, all, or off.`);
+}
+const rubyMode = cli.ruby === 'all' || cli.ruby === 'off' ? cli.ruby : 'smart';
 
 // ---------- Independent PDF.js operator-list graphics extractor (zero circularity) ----------
 
@@ -589,6 +594,13 @@ if (cli.proof && existsSync(cli.proof)) {
     const proofJson = JSON.parse(await readFile(cli.proof, 'utf8'));
     if (proofJson && typeof proofJson === 'object' && proofJson.papers) {
       proofByPaper = proofJson.papers;
+      if (proofJson.rubyMode) {
+        for (const pSummary of Object.values(proofByPaper)) {
+          if (pSummary && typeof pSummary === 'object' && !pSummary.rubyMode) {
+            pSummary.rubyMode = proofJson.rubyMode;
+          }
+        }
+      }
     }
   } catch {
     // Ignore unreadable proof JSON
@@ -616,6 +628,16 @@ try {
   const tokensMod = await vite.ssrLoadModule('/src/services/translationTokens.ts');
   const translatorMod = await vite.ssrLoadModule('/src/services/desktopTranslator.ts');
   const scoringMod = await vite.ssrLoadModule('/eval/immersive/scoring.ts');
+
+  let annotateRubySegments = null;
+  try {
+    const termRubyMod = await vite.ssrLoadModule('/src/services/termRuby.ts');
+    if (typeof termRubyMod?.annotateRubySegments === 'function') {
+      annotateRubySegments = termRubyMod.annotateRubySegments;
+    }
+  } catch {
+    annotateRubySegments = null;
+  }
 
   const {
     scorePaper,
@@ -771,6 +793,7 @@ try {
             targetLang: 'zh-CN',
             concurrency: 1,
             useGlossaryPrompt: true,
+            rubyTermMode: rubyMode,
             stressFactor: 1.08,
           });
           stressTranslations = await translatorMod.translateBatchViaLlm(texts, {
@@ -781,6 +804,7 @@ try {
             targetLang: 'zh-CN',
             concurrency: 1,
             useGlossaryPrompt: true,
+            rubyTermMode: rubyMode,
             stressFactor,
           });
         } else {
@@ -798,13 +822,28 @@ try {
             item.tok,
             glossary.glossaryMap,
           );
+          const translatedText = restored.text || normalTranslations[idx];
+          const baseSegments =
+            Array.isArray(restored.segments) && restored.segments.length > 0
+              ? restored.segments
+              : [{ kind: 'text', text: translatedText }];
+          const alreadyHasRuby = baseSegments.some((s) => s.kind === 'ruby');
+          const annotatedSegments =
+            annotateRubySegments && rubyMode !== 'off' && !alreadyHasRuby
+              ? annotateRubySegments(baseSegments, {
+                  mode: rubyMode,
+                  glossaryMap: glossary.glossaryMap,
+                  sourceText: item.block.text,
+                  isHeading: item.block.isHeading,
+                })
+              : baseSegments;
           const hasInteractiveAnchoring =
             item.tok.tokenizedText !== item.block.text ||
-            restored.segments.some((s) => s.kind !== 'text');
+            annotatedSegments.some((s) => s.kind !== 'text');
           return {
             ...item.block,
-            translated: restored.text || normalTranslations[idx],
-            segments: hasInteractiveAnchoring ? restored.segments : undefined,
+            translated: translatedText,
+            segments: hasInteractiveAnchoring ? annotatedSegments : undefined,
           };
         });
 
@@ -916,6 +955,7 @@ try {
           goldenRefStartY: goldenPage?.refStartY,
           stressTranslatedTexts: stressTranslations,
           hasAutoFit: blocks.some((b) => Boolean(b.safeSlotRect)),
+          isShowcasePage: Boolean(goldenPage),
         });
       }
 
@@ -943,6 +983,8 @@ try {
     generatedAt: new Date().toISOString(),
     gitCommit: getGitHeadShort(),
     stressFactor,
+    rubyMode,
+    rubyAnnotatorActive: Boolean(annotateRubySegments),
     engineDeterministicEvalActive: supportsEngineDeterministicEval,
     staticThemeAudit,
     summary,

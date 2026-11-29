@@ -62,12 +62,17 @@ export interface CaptionTarget {
 
 export interface ThemeProofMetrics {
   theme: 'light' | 'sepia' | 'dark';
+  pageNumber?: number;
   chartPixelMaePct: number;
   seamDeltaE: number;
   wcagContrast: number;
   domOverflowCount: number;
   domBlockCount: number;
   minFontPx: number;
+  rubyTermCount?: number;
+  rubyVisibleCount?: number;
+  rubySuppressedCount?: number;
+  rubyTopClipCount?: number;
 }
 
 export interface PaperProofSummary {
@@ -79,6 +84,11 @@ export interface PaperProofSummary {
   domOverflowCount: number;
   domBlockCount: number;
   minFontPx: number;
+  rubyMode?: 'smart' | 'all' | 'off';
+  rubyTotalCount?: number;
+  rubyVisibleCount?: number;
+  rubySuppressedCount?: number;
+  rubyTopClipCount?: number;
   themes?: ThemeProofMetrics[];
 }
 
@@ -120,6 +130,8 @@ export interface PageEvalInput {
   stressTranslatedTexts?: string[];
   /** Whether overlay uses safeSlotRect + 2-stage auto-fit */
   hasAutoFit?: boolean;
+  /** Whether this page is a showcase page (in golden-zones.json) subject to strict M7 ruby & zero-function-word gates */
+  isShowcasePage?: boolean;
 }
 
 export interface PaperEvalInput {
@@ -138,7 +150,19 @@ export interface MetricBreakdown {
   M4: number;
   M5: number;
   M6: number;
+  M7: number;
   S_total: number;
+}
+
+export interface BlockCleanlinessAudit {
+  cjkCharCount: number;
+  estimatedWordUnits: number;
+  englishResidueWords: string[];
+  functionWordResidues: string[];
+  gibberishRepetitions: string[];
+  truncatedMatches: string[];
+  fusedFootnotes: string[];
+  rubyTermCount: number;
 }
 
 export interface PaperScoreReport {
@@ -196,6 +220,34 @@ export interface PaperScoreReport {
       seamDeltaE: number;
       minWcagContrast: number;
       minFontPx: number;
+      domOverflowCount: number;
+    };
+    m7: {
+      englishResidueWords: number;
+      englishResidueRatePct: number;
+      functionWordResidueCount: number;
+      showcaseFunctionWordResidueCount: number;
+      gibberishRepetitionCount: number;
+      truncatedBlockCount: number;
+      fusedFootnoteCount: number;
+      rubyTermCount: number;
+      showcaseRubyTermCount: number;
+      showcasePageCount: number;
+      rubyVisibleCount: number | null;
+      rubyTopClipCount: number;
+      rubyProofAudited: boolean;
+      sampleEnglishResidues: string[];
+      sampleDefects: string[];
+      gates: {
+        englishResiduePassed: boolean;
+        functionWordPassed: boolean;
+        gibberishPassed: boolean;
+        truncationPassed: boolean;
+        fusedFootnotePassed: boolean;
+        rubyCoveragePassed: boolean;
+        rubyTopClipPassed: boolean;
+        allPassed: boolean;
+      };
     };
   };
   passed: boolean;
@@ -206,25 +258,38 @@ export interface CorpusScoreSummary {
   minPaperScore: number;
   minPaperId: string;
   maxChartPixelMaePct: number | null;
+  maxEnglishResidueRatePct: number;
+  totalFunctionWordResidue: number;
+  totalShowcaseFunctionWordResidue: number;
+  totalGibberishRepetitions: number;
+  totalTruncatedBlocks: number;
+  totalFusedFootnotes: number;
+  totalRubyTermCount: number;
+  totalRubyTopClipCount: number;
   gates: {
     meanScoreTarget: number;
     minPaperTarget: number;
     chartPixelMaeMaxPct: number;
+    englishResidueMaxPct: number;
     meanPassed: boolean;
     minPaperPassed: boolean;
     pixelMaePassed: boolean;
+    domOverflowPassed: boolean;
+    cleanlinessPassed: boolean;
+    rubyPassed: boolean;
     allPassed: boolean;
   };
   papers: PaperScoreReport[];
 }
 
 export const METRIC_WEIGHTS = {
-  M1: 0.3,
-  M2: 0.2,
-  M3: 0.15,
-  M4: 0.15,
-  M5: 0.1,
-  M6: 0.1,
+  M1: 0.26,
+  M2: 0.18,
+  M3: 0.14,
+  M4: 0.14,
+  M5: 0.09,
+  M6: 0.09,
+  M7: 0.1,
 } as const;
 
 export const SHIP_GATES = {
@@ -236,7 +301,14 @@ export const SHIP_GATES = {
   M4: 93.0,
   M5: 92.0,
   M6: 92.0,
+  M7: 95.0,
   chartPixelMaeMaxPct: 0.1,
+  englishResidueMaxPct: 1.0,
+  maxFunctionWordResidueShowcase: 0,
+  maxGibberishRepetitions: 0,
+  maxTruncatedBlocks: 0,
+  maxFusedFootnotes: 0,
+  maxRubyTopClips: 0,
 } as const;
 
 export function clamp01(v: number): number {
@@ -554,7 +626,7 @@ export function deterministicTranslateText(source: string, stressFactor = 1.08):
   const preservedEms = tokens.reduce((sum, tok) => sum + estimateTextVisualEms(tok), 0);
   const targetCjkEms = Math.max(4, Math.round((sourceEms * 0.62 * stressFactor) - preservedEms));
 
-  const phrase = '学术译文段落内容保留术语与引用结构并保持版面整洁清晰';
+  const phrase = '学术译文段落内容保留术语引用结构保持版面整洁清晰流畅';
   const parts = placeholderText.split(/(\u0000T\d+\u0000)/);
   const plainSegments = parts.filter((p) => !/^\u0000T\d+\u0000$/.test(p));
   const totalPlainLen = Math.max(1, plainSegments.reduce((s, p) => s + p.trim().length, 0));
@@ -651,13 +723,443 @@ function countInteractiveCitationsInSegments(segments: RichSegment[]): number {
 function countInteractiveGlossaryInSegments(segments: RichSegment[]): number {
   let n = 0;
   for (const s of segments) {
-    if (s.kind === 'glossary') n++;
+    if (s.kind === 'glossary') {
+      n++;
+    } else if (s.kind === 'ruby' && (s.entry || s.mention)) {
+      n++;
+    }
   }
   return n;
 }
 
+// ---------- Independent, Non-Circular M7 Translation Cleanliness & Ruby Analyzer ----------
+
 /**
- * Score a single benchmark paper across all 6 voted orthogonal metrics (M1-M6).
+ * Common English function, connective, and academic prose words that MUST NEVER leak
+ * untranslated into Simplified Chinese scholarly prose.
+ * Independently curated for M7 evaluation (zero dependency on src/services/translationQuality.ts).
+ */
+const M7_COMMON_ENGLISH_PROSE_WORDS = new Set([
+  // Function words, determiners, pronouns, prepositions, conjunctions, auxiliaries
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'these', 'those',
+  'which', 'where', 'when', 'while', 'whereas', 'although', 'though', 'because',
+  'since', 'until', 'unless', 'whether', 'however', 'therefore', 'thus', 'hence',
+  'moreover', 'furthermore', 'nevertheless', 'meanwhile', 'instead', 'then', 'than',
+  'also', 'only', 'both', 'each', 'every', 'either', 'neither', 'some', 'any',
+  'many', 'much', 'more', 'most', 'other', 'another', 'such', 'same', 'very',
+  'just', 'even', 'still', 'already', 'always', 'never', 'often', 'usually',
+  'here', 'there', 'now', 'well', 'about', 'above', 'across', 'after', 'against',
+  'along', 'among', 'around', 'before', 'behind', 'below', 'beneath', 'beside',
+  'between', 'beyond', 'during', 'except', 'inside', 'into', 'near', 'onto',
+  'outside', 'over', 'through', 'throughout', 'toward', 'towards', 'under',
+  'underneath', 'upon', 'within', 'without', 'we', 'our', 'ours', 'us', 'they',
+  'their', 'them', 'it', 'its', 'he', 'his', 'she', 'her', 'you', 'your',
+  'who', 'whom', 'whose', 'what', 'why', 'how',
+  'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'first', 'second', 'third',
+  'is', 'are', 'was', 'were', 'be', 'been', 'being',
+  'have', 'has', 'had', 'do', 'does', 'did',
+  'can', 'could', 'may', 'might', 'must', 'shall', 'should', 'will', 'would',
+  'not', 'but', 'nor', 'yet', 'if', 'as', 'at', 'by', 'in', 'of', 'on', 'or',
+  'to', 'up', 'an', 'so', 'no', 'all', 'get', 'set', 'let', 'put',
+  // Common academic prose verbs / adjectives / nouns frequently leaked by weak translators
+  'use', 'used', 'using', 'uses', 'show', 'shows', 'shown', 'showed', 'showing',
+  'make', 'makes', 'made', 'take', 'takes', 'taken', 'give', 'gives', 'given',
+  'find', 'found', 'see', 'seen', 'work', 'works', 'need', 'needs', 'keep',
+  'note', 'call', 'called', 'compute', 'computes', 'computed', 'computing',
+  'define', 'defined', 'obtain', 'obtained', 'achieve', 'achieves', 'achieved',
+  'propose', 'proposed', 'present', 'presents', 'presented', 'describe', 'described',
+  'compare', 'compared', 'train', 'trained', 'training', 'test', 'tested', 'testing',
+  'apply', 'applied', 'applying', 'contain', 'contains', 'consist', 'consists',
+  'require', 'requires', 'allow', 'allows', 'provide', 'provides', 'produce', 'produces',
+  'perform', 'performs', 'reduce', 'reduces', 'increase', 'increases', 'improve', 'improves',
+  'prevent', 'prevents', 'illustrate', 'illustrates', 'assume', 'assumes', 'denote', 'denotes',
+  'dot', 'dot-product', 'additive', 'scaled', 'gradients', 'gradient',
+  'values', 'value', 'keys', 'key', 'queries', 'query', 'weights', 'weight',
+  'layers', 'layer', 'hidden', 'single', 'multiple', 'different', 'similar',
+  'large', 'larger', 'small', 'smaller', 'high', 'higher', 'low', 'lower',
+  'long', 'longer', 'short', 'shorter', 'fast', 'faster', 'slow', 'slower',
+  'good', 'better', 'best', 'new', 'old', 'full', 'simple', 'complex',
+  'common', 'commonly', 'main', 'final', 'total', 'average', 'number', 'amount',
+  'size', 'length', 'depth', 'width', 'height', 'dimension', 'dimensions', 'dimensional',
+  'factor', 'function', 'functions', 'method', 'methods', 'model', 'models',
+  'network', 'networks', 'architecture', 'input', 'inputs', 'output', 'outputs',
+  'vector', 'vectors', 'matrix', 'matrices', 'sequence', 'sequences', 'position', 'positions',
+  'attention', 'head', 'heads', 'multi-head', 'self-attention', 'feed-forward',
+  'encoder', 'decoder', 'token', 'tokens', 'word', 'words', 'sentence', 'sentences',
+  'representation', 'representations', 'feature', 'features', 'result', 'results',
+  'performance', 'accuracy', 'error', 'errors', 'loss', 'cost', 'time', 'space',
+  'memory', 'speed', 'rate', 'data', 'dataset', 'datasets', 'experiment', 'experiments',
+  'section', 'table', 'figure', 'caption', 'paper', 'problem', 'approach', 'task', 'tasks',
+  'practice', 'theory', 'order', 'case', 'cases', 'example', 'examples',
+  'point', 'points', 'step', 'steps', 'stage', 'stages', 'part', 'parts',
+  'type', 'types', 'form', 'forms', 'way', 'ways', 'left', 'right', 'top', 'bottom',
+  'abstract', 'introduction', 'conclusion', 'discussion', 'background', 'references',
+  'compatibility', 'multiplicative', 'sublayer', 'sublayers', 'residual', 'shortcut',
+  'competitions', 'converging', 'design',
+]);
+
+/** Safe lowercase technical stems that legitimately carry trailing digits (never fused footnotes) */
+const M7_FUSED_FOOTNOTE_SAFE_STEMS = new Set([
+  'conv', 'val', 'fig', 'tab', 'eq', 'sec', 'ref', 'dim', 'top', 'deg',
+  'pool', 'relu', 'res', 'float', 'int', 'uint', 'log', 'norm', 'block', 'layer',
+  'wmt', 'vgg', 'resnet', 'cifar', 'voc', 'coco', 'ilsvrc', 'bit',
+]);
+
+/** Legitimate lowercase technical tokens / math symbols / units allowed inside Chinese prose */
+const M7_ALLOWED_LOWERCASE_TECH = new Set([
+  'softmax', 'tanh', 'sigmoid', 'relu', 'gelu', 'silu', 'exp', 'log', 'ln',
+  'sin', 'cos', 'tan', 'min', 'max', 'argmax', 'argmin', 'det', 'diag', 'dim',
+  'cov', 'var', 'std', 'lim', 'sup', 'inf', 'mod', 'sgn',
+  'dk', 'dv', 'dff', 'dmodel', 'qk', 'qkv',
+  'top-1', 'top-5', 'top1', 'top5', 'p-value', 'k-nn', 'n-gram', 't-sne',
+  'vs', 'et', 'al', 'eg', 'ie', 'cf', 'etc', 'approx', 'ca',
+  'ms', 'ns', 'km', 'cm', 'mm', 'nm', 'kg', 'mg', 'ug', 'deg', 'yr', 'hr', 'hrs', 'mol',
+  'kw', 'mw', 'gw', 'mwh', 'kwh', 'gwh', 'twh', 'hz', 'khz', 'mhz', 'ghz', 'mpc', 'gpc', 'kpc', 'pc',
+  'ml', 'dl', 'ev', 'kev', 'mev', 'gev', 'tev', 'flop', 'flops', 'macs',
+  'conv', 'avgpool', 'maxpool', 'fc', 'bn', 'ln',
+]);
+
+/** Legitimate case-sensitive proper nouns, named models, datasets, places, & scientific units */
+const M7_ALLOWED_PROPER_NOUNS = new Set([
+  // Named models / methods / libraries
+  'Transformer', 'Transformers', 'ResNet', 'AlexNet', 'GoogLeNet', 'ByteNet',
+  'ConvS2S', 'Highway', 'Dropout', 'Softmax', 'Adam', 'AdamW', 'Momentum',
+  'BatchNorm', 'LayerNorm', 'Word2Vec', 'GloVe', 'FastText', 'Seq2Seq',
+  'BERT', 'GPT', 'RoBERTa', 'DeBERTa', 'LLaMA', 'ViT', 'Swin', 'YOLO', 'CLIP', 'DeiT',
+  'Tensor2Tensor', 'PyTorch', 'TensorFlow', 'NumPy', 'SciPy', 'MATLAB', 'Python', 'Rust',
+  'Tauri', 'WebView2', 'Edge', 'Chrome', 'Chromium', 'LaTeX', 'BibTeX', 'GitHub', 'arXiv',
+  'CUDA', 'cuDNN', 'cuBLAS', 'BLAS', 'NVIDIA', 'Tesla', 'Titan', 'GeForce', 'Intel', 'Xeon',
+  'Google', 'Brain', 'DeepMind', 'OpenAI', 'Microsoft', 'Apple', 'Linux', 'Windows',
+  // Datasets & benchmarks
+  'ImageNet', 'CIFAR', 'MNIST', 'PASCAL', 'VOC', 'COCO', 'Penn', 'Treebank',
+  'Wall', 'Street', 'Journal', 'Newstest', 'newstest2014', 'WMT', 'WSJ', 'SQuAD', 'GLUE', 'ILSVRC',
+  // Multi-domain proper nouns (Physics / LIGO, Pharma / TDA, Energy / ERCOT)
+  'LIGO', 'Virgo', 'KAGRA', 'LISA', 'Hanford', 'Livingston',
+  'Einstein', 'Kerr', 'Schwarzschild', 'Newton', 'Fourier', 'Laplace', 'Hilbert',
+  'Markov', 'Bayes', 'Bayesian', 'Gaussian', 'Poisson', 'Dirichlet', 'Laplacian',
+  'Euclidean', 'Riemannian', 'Hamiltonian', 'Lagrangian', 'Jacobian', 'Hessian',
+  'Hausdorff', 'Wasserstein', 'Takens', 'Betti', 'Vietoris', 'Rips', 'Vietoris-Rips',
+  'Ripser', 'GUDHI', 'Perseus', 'Euler', 'Runge-Kutta', 'Monte', 'Carlo',
+  'Fabry', 'Perot', 'Fabry-Perot', 'PyCBC', 'GstLAL', 'LALInference', 'BayesWave',
+  'SEOBNR', 'IMRPhenom', 'EOBNR', 'SpEC',
+  'ERCOT', 'Texas', 'Houston', 'Dallas', 'Austin', 'San', 'Antonio',
+  'CAISO', 'PJM', 'MISO', 'SPP', 'NYISO', 'ISO-NE', 'FERC', 'NERC', 'EIA', 'EPA', 'DOE',
+  // Units & abbreviations
+  'Hz', 'kHz', 'MHz', 'GHz', 'kW', 'MW', 'GW', 'kWh', 'MWh', 'GWh', 'TWh',
+  'Mpc', 'Gpc', 'kpc', 'pc', 'mL', 'dL', 'eV', 'keV', 'MeV', 'GeV', 'TeV',
+  'Gyr', 'Yr', 'CapEx', 'OpEx', 'LCOE', 'LMP', 'LMPs', 'PPA', 'PPAs', 'FLOP', 'FLOPs', 'MACs',
+  'Fig', 'Figs', 'Tab', 'Eq', 'Eqs', 'Sec', 'Secs', 'Alg', 'Ref', 'Refs', 'App', 'Vol', 'No', 'Ch',
+]);
+
+const M7_HASH_SALAD_4RUN_RE =
+  /(?:特征|机制|模块|约束|映射|权重|结构|过程|指标|参数|表示|关系|策略|状态|序列|空间){4,}/g;
+
+const M7_CLIPPED_STEM_RE =
+  /(?:表现出|关系显|进一步分|在保|显著降|有效提|稳定且|从而实|并保持|且显|均表现|下均表|之间交互|交互关系显)(?:[。！？]|$)/g;
+
+const M7_DANGLING_BEFORE_PUNCT_RE = /([\u4e00-\u9fff]?)([于与及或在把将被])([。！？])/g;
+
+const M7_DANGLING_UNPUNCTUATED_END_RE = /([\u4e00-\u9fff]?)([于与及或在把将被的])$/;
+
+function isValidEndingCompound(prevChar: string, endChar: string): boolean {
+  const pair = prevChar + endChar;
+  if (endChar === '在') {
+    return /^(?:存在|所在|内在|外在|自在|实在)$/.test(pair);
+  }
+  if (endChar === '与') {
+    return pair === '参与';
+  }
+  if (endChar === '及') {
+    return /^(?:普及|波及|触及|涉及|提及|不及|企及)$/.test(pair);
+  }
+  if (endChar === '的') {
+    return /^(?:目的|标的)$/.test(pair);
+  }
+  return false;
+}
+
+function segmentsToRenderedPlainText(segments: RichSegment[]): string {
+  let out = '';
+  for (const s of segments) {
+    if (s.kind === 'text' || s.kind === 'ruby' || s.kind === 'math') {
+      out += s.text;
+    } else {
+      out += s.label;
+    }
+  }
+  return out;
+}
+
+/**
+ * Independent, non-circular cleanliness & ruby annotation auditor for a single translated block.
+ * Scans ONLY translated `kind === 'text'` and `kind === 'ruby'` base text (never `<rt>` ruby English,
+ * `math`, `citation`, or `glossary` labels) for English prose residue, gibberish loops, mid-word
+ * truncation, fused footnote digits, and ruby terminology coverage.
+ */
+export function auditBlockCleanliness(block: TranslatedBlock): BlockCleanlinessAudit {
+  let proseText = '';
+  let fullRendered = '';
+  let rubyTermCount = 0;
+
+  if (Array.isArray(block.segments) && block.segments.length > 0) {
+    const proseParts: string[] = [];
+    for (const seg of block.segments) {
+      if (seg.kind === 'text') {
+        proseParts.push(seg.text);
+      } else if (seg.kind === 'ruby') {
+        proseParts.push(seg.text);
+        if (seg.text.trim().length > 0 && seg.ruby.trim().length > 0) {
+          rubyTermCount++;
+        }
+      } else {
+        if (seg.kind === 'glossary' && typeof seg.ruby === 'string' && seg.ruby.trim().length > 0) {
+          rubyTermCount++;
+        }
+        proseParts.push(' ');
+      }
+    }
+    proseText = proseParts.join('');
+    fullRendered = segmentsToRenderedPlainText(block.segments);
+  } else {
+    const raw = block.translated ?? deterministicTranslateText(block.text, 1.08);
+    // Count and strip raw HTML <ruby>base<rt>en</rt></ruby> tags if present in plain string
+    const rawRubyMatches = raw.match(/<ruby\b[^>]*>[\s\S]*?<rt\b[^>]*>[^<]+<\/rt>[\s\S]*?<\/ruby>/gi);
+    if (rawRubyMatches) {
+      rubyTermCount += rawRubyMatches.length;
+    }
+    const baseWithoutRt = raw
+      .replace(/<rt\b[^>]*>[\s\S]*?<\/rt>/gi, '')
+      .replace(/<rp\b[^>]*>[\s\S]*?<\/rp>/gi, '')
+      .replace(/<\/?ruby\b[^>]*>/gi, '');
+    fullRendered = baseWithoutRt;
+    proseText = baseWithoutRt.replace(/\[\[[CGM]\d+\]\]/g, ' ');
+  }
+
+  // ---- 1. CJK count ----
+  const cjkMatches = proseText.match(/[\u4e00-\u9fff]/g);
+  const cjkCharCount = cjkMatches ? cjkMatches.length : 0;
+
+  // ---- 2. Gibberish Repetition ----
+  const gibberishRepetitions: string[] = [];
+  const dupWordRe = /([\u4e00-\u9fff]{2,4})\1/g;
+  const dupSpans: Array<[number, number]> = [];
+  let dupMatch: RegExpExecArray | null;
+  while ((dupMatch = dupWordRe.exec(proseText)) !== null) {
+    const unit = dupMatch[1];
+    // Exclude rare legitimate Chinese colloquial "一X一X" patterns (e.g. 一步一步, 一层一层)
+    if (/^一[\u4e00-\u9fff]$/.test(unit)) continue;
+    gibberishRepetitions.push(dupMatch[0]);
+    dupSpans.push([dupMatch.index, dupMatch.index + dupMatch[0].length]);
+  }
+  M7_HASH_SALAD_4RUN_RE.lastIndex = 0;
+  let saladMatch: RegExpExecArray | null;
+  while ((saladMatch = M7_HASH_SALAD_4RUN_RE.exec(proseText)) !== null) {
+    const start = saladMatch.index;
+    const end = start + saladMatch[0].length;
+    const overlapsDup = dupSpans.some(([s, e]) => start < e && end > s);
+    if (!overlapsDup) {
+      gibberishRepetitions.push(saladMatch[0]);
+    }
+  }
+
+  // ---- 3. Mid-Word Truncation ----
+  const truncatedMatches: string[] = [];
+  const trimmedFull = fullRendered.trim();
+  const trimmedProse = proseText.trim();
+
+  M7_CLIPPED_STEM_RE.lastIndex = 0;
+  let clipMatch: RegExpExecArray | null;
+  while ((clipMatch = M7_CLIPPED_STEM_RE.exec(trimmedProse)) !== null) {
+    truncatedMatches.push(clipMatch[0]);
+  }
+
+  M7_DANGLING_BEFORE_PUNCT_RE.lastIndex = 0;
+  let punctMatch: RegExpExecArray | null;
+  while ((punctMatch = M7_DANGLING_BEFORE_PUNCT_RE.exec(trimmedProse)) !== null) {
+    const prevChar = punctMatch[1] || '';
+    const endChar = punctMatch[2];
+    if (!isValidEndingCompound(prevChar, endChar)) {
+      truncatedMatches.push(punctMatch[0]);
+    }
+  }
+
+  // Check unpunctuated dangling particle at the TRUE rendered end of the block
+  const unpunctMatch = trimmedFull.match(M7_DANGLING_UNPUNCTUATED_END_RE);
+  if (unpunctMatch) {
+    const prevChar = unpunctMatch[1] || '';
+    const endChar = unpunctMatch[2];
+    if (!isValidEndingCompound(prevChar, endChar)) {
+      truncatedMatches.push(unpunctMatch[0]);
+    }
+  }
+
+  // ---- 4. English Prose Residue & Fused Footnote Digits ----
+  const cleanedForEnglish = proseText
+    .replace(/https?:\/\/\S+|www\.\S+/gi, ' ')
+    .replace(/\S+@\S+\.\S+/g, ' ')
+    .replace(/\b(?:doi|arXiv):\s*\S+/gi, ' ')
+    // Strip inline LaTeX math $...$ while preserving currency amounts like "$16.7 ... $50"
+    .replace(/\$(?!\s*\d)(?=[^$\n]{0,80}[\\^_{}=<>±×÷∑∫√α-ωΑ-Ω])[^$\n]{1,80}\$/g, ' ')
+    // Inline subscripted math symbols (d_k, d_{model}, d_ff, W_Q, q_i, H_0)
+    .replace(/(?<![A-Za-z0-9_])[A-Za-z]_(?:\{[A-Za-z0-9+-]+\}|[A-Za-z0-9]+)(?![A-Za-z0-9_])/g, ' ')
+    // Layer / stage underscore identifiers (conv3_x, conv4_x, res2_a)
+    .replace(/\b[a-z]+\d+_[a-z0-9]+\b/gi, ' ')
+    // Math function calls (softmax(, max(, log(, exp(, ReLU()
+    .replace(
+      /\b(?:softmax|ReLU|GELU|SiLU|tanh|sigmoid|exp|log|ln|sin|cos|tan|min|max|argmax|argmin|det|diag|dim|cov|var|std|lim|sup|inf)\s*(?=\()/g,
+      ' ',
+    )
+    // Numeric quantities with attached or spaced scientific units
+    .replace(
+      /\b\d+(?:\.\d+)?\s*(?:kHz|MHz|GHz|Hz|TWh|GWh|MWh|kWh|GW|MW|kW|Mpc|Gpc|kpc|pc|km|cm|mm|nm|ms|ns|us|μs|kg|mg|ug|μg|mL|dL|Gyr|yr|hrs|hr|min|sec|deg2?|mol|TeV|GeV|MeV|keV|eV|USD|FLOPs?|MACs?)\b/g,
+      ' ',
+    )
+    // Scholarly abbreviations (Fig. 1, Eq. (1), et al., e.g., i.e., vs.)
+    .replace(/\b(?:Figs?|Tab|Eqs?|Secs?|Alg|Refs?|App|Ch|Vol|No|pp|vs|cf|ca|etc|approx)\.(?=\s*\d|\s|$|\))/g, ' ')
+    .replace(/\b(?:et\s+al|e\.g|i\.e)\.?/gi, ' ');
+
+  interface ScannedToken {
+    raw: string;
+    start: number;
+    end: number;
+    kind: 'skip' | 'residue' | 'title-unknown';
+    isFuncWord: boolean;
+  }
+
+  const tokenRe = /[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*/g;
+  const scanned: ScannedToken[] = [];
+  const englishResidueWords: string[] = [];
+  const functionWordResidues: string[] = [];
+  const fusedFootnotes: string[] = [];
+  let totalAsciiWordCount = 0;
+
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(cleanedForEnglish)) !== null) {
+    const tok = m[0];
+    const start = m.index;
+    const end = start + tok.length;
+
+    // Pure numbers or single-letter math variables / subfigure tags
+    if (/^\d+(?:[-']\d+)*$/.test(tok) || tok.length <= 1) continue;
+    totalAsciiWordCount++;
+
+    // 4a. Trailing fused footnote digits: proseWord + 1-2 ASCII digits (e.g. gradients4, error3, competitions1)
+    const trailFoot = tok.match(/^([A-Za-z][a-z]{2,})(\d{1,2})$/);
+    if (trailFoot) {
+      const stem = trailFoot[1];
+      const stemLower = stem.toLowerCase();
+      if (!M7_FUSED_FOOTNOTE_SAFE_STEMS.has(stemLower)) {
+        fusedFootnotes.push(tok);
+        const isFunc = M7_COMMON_ENGLISH_PROSE_WORDS.has(stemLower);
+        scanned.push({ raw: stem, start, end, kind: 'residue', isFuncWord: isFunc });
+        continue;
+      }
+      scanned.push({ raw: tok, start, end, kind: 'skip', isFuncWord: false });
+      continue;
+    }
+
+    // 4b. Leading fused footnote digits onto a capitalized prose word (e.g. 4To)
+    const leadFoot = tok.match(/^([1-9]\d?)([A-Z][a-z]+)$/);
+    if (leadFoot && M7_COMMON_ENGLISH_PROSE_WORDS.has(leadFoot[2].toLowerCase())) {
+      fusedFootnotes.push(tok);
+      scanned.push({ raw: leadFoot[2], start, end, kind: 'residue', isFuncWord: true });
+      continue;
+    }
+
+    // 4c. Safe alphanumeric technical identifiers (conv3, val1, fig1, tab1, eq1, p05, l1, h1, top-1, ResNet-50, GW150914, WMT14, etc.)
+    if (/\d/.test(tok)) {
+      scanned.push({ raw: tok, start, end, kind: 'skip', isFuncWord: false });
+      continue;
+    }
+
+    const tokLower = tok.toLowerCase();
+
+    // 4d. Whitelisted proper nouns / technical names / lowercase math & units
+    if (M7_ALLOWED_PROPER_NOUNS.has(tok) || M7_ALLOWED_LOWERCASE_TECH.has(tokLower)) {
+      scanned.push({ raw: tok, start, end, kind: 'skip', isFuncWord: false });
+      continue;
+    }
+
+    // 4e. ALL-CAPS acronyms (BLEU, SGD, SNR, LMP, ERCOT, LIGO, CNN...) unless it's an uppercase English prose word (THE, AND, METHOD...)
+    if (/^[A-Z]{2,10}s?$/.test(tok)) {
+      if (!M7_COMMON_ENGLISH_PROSE_WORDS.has(tokLower)) {
+        scanned.push({ raw: tok, start, end, kind: 'skip', isFuncWord: false });
+        continue;
+      }
+      scanned.push({ raw: tok, start, end, kind: 'residue', isFuncWord: true });
+      continue;
+    }
+
+    // 4f. CamelCase / mixed-case technical identifiers (ResNet, ImageNet, ByteNet, PyTorch, LaTeX, CapEx...)
+    if (/^[A-Z][a-z]+[A-Z][A-Za-z-]*$/.test(tok) || /^[a-z]+[A-Z][A-Za-z-]*$/.test(tok)) {
+      scanned.push({ raw: tok, start, end, kind: 'skip', isFuncWord: false });
+      continue;
+    }
+
+    // 4g. Direct match against common English prose/function words (including hyphenated compounds)
+    const hyphenParts = tokLower.includes('-') ? tokLower.split('-') : [];
+    const isCommonWord =
+      M7_COMMON_ENGLISH_PROSE_WORDS.has(tokLower) ||
+      (hyphenParts.length >= 2 && hyphenParts.some((p) => M7_COMMON_ENGLISH_PROSE_WORDS.has(p)));
+
+    if (isCommonWord) {
+      scanned.push({ raw: tok, start, end, kind: 'residue', isFuncWord: true });
+      continue;
+    }
+
+    // 4h. Any other lowercase English word >= 2 chars is untranslated prose residue
+    if (/^[a-z]{2,}(?:[-'][a-z]+)*$/.test(tok)) {
+      scanned.push({ raw: tok, start, end, kind: 'residue', isFuncWord: false });
+      continue;
+    }
+
+    // 4i. Unrecognized Title-Case word (could be isolated author surname like "Vaswani" OR part of an untranslated English phrase)
+    scanned.push({ raw: tok, start, end, kind: 'title-unknown', isFuncWord: false });
+  }
+
+  // Promote consecutive unknown Title-Case words (or Title-Case words adjacent to English residue without CJK between) to residue
+  for (let i = 0; i < scanned.length; i++) {
+    const cur = scanned[i];
+    if (cur.kind === 'residue') {
+      englishResidueWords.push(cur.raw);
+      if (cur.isFuncWord) functionWordResidues.push(cur.raw);
+    } else if (cur.kind === 'title-unknown') {
+      const prev = i > 0 ? scanned[i - 1] : null;
+      const next = i + 1 < scanned.length ? scanned[i + 1] : null;
+      const adjPrev =
+        prev !== null &&
+        prev.kind !== 'skip' &&
+        !/[\u4e00-\u9fff。；：！？]/.test(cleanedForEnglish.slice(prev.end, cur.start));
+      const adjNext =
+        next !== null &&
+        next.kind !== 'skip' &&
+        !/[\u4e00-\u9fff。；：！？]/.test(cleanedForEnglish.slice(cur.end, next.start));
+      if (adjPrev || adjNext) {
+        englishResidueWords.push(cur.raw);
+      }
+    }
+  }
+
+  const estimatedWordUnits = Math.max(
+    cjkCharCount === 0 && totalAsciiWordCount === 0 ? 0 : 1,
+    Math.round(cjkCharCount / 2) + totalAsciiWordCount,
+  );
+
+  return {
+    cjkCharCount,
+    estimatedWordUnits,
+    englishResidueWords,
+    functionWordResidues,
+    gibberishRepetitions,
+    truncatedMatches,
+    fusedFootnotes,
+    rubyTermCount,
+  };
+}
+
+/**
+ * Score a single benchmark paper across all 7 orthogonal metrics (M1-M7).
  */
 export function scorePaper(input: PaperEvalInput): PaperScoreReport {
   let totalBlocks = 0;
@@ -703,6 +1205,20 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
   let glossaryCovered = 0;
   let mathTokensTotal = 0;
   let mathTokensKept = 0;
+
+  // M7 accumulators
+  let m7EstimatedWordUnits = 0;
+  let m7EnglishResidueWords = 0;
+  let m7FunctionWordResidueCount = 0;
+  let m7ShowcaseFunctionWordResidueCount = 0;
+  let m7GibberishRepetitionCount = 0;
+  let m7TruncatedBlockCount = 0;
+  let m7FusedFootnoteCount = 0;
+  let m7RubyTermCount = 0;
+  let m7ShowcaseRubyTermCount = 0;
+  let showcasePageCount = 0;
+  const sampleEnglishResiduesSet = new Set<string>();
+  const sampleDefectsSet = new Set<string>();
 
   for (const page of input.pages) {
     const blocks = page.blocks;
@@ -988,6 +1504,40 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
     // Mentions not covered by any overlay block stay interactive on the PDF hotspot layer
     citationCredit += activeCitations.length - coveredCitationIds.size;
     glossaryCovered += activeGlossary.length - coveredGlossaryIds.size;
+
+    // ---- M7: Translation Cleanliness & Ruby Terminology ----
+    const isShowcase = Boolean(page.isShowcasePage);
+    if (isShowcase) showcasePageCount++;
+
+    for (const block of blocks) {
+      const audit = auditBlockCleanliness(block);
+      m7EstimatedWordUnits += audit.estimatedWordUnits;
+      m7EnglishResidueWords += audit.englishResidueWords.length;
+      m7FunctionWordResidueCount += audit.functionWordResidues.length;
+      if (isShowcase) {
+        m7ShowcaseFunctionWordResidueCount += audit.functionWordResidues.length;
+        m7ShowcaseRubyTermCount += audit.rubyTermCount;
+      }
+      m7GibberishRepetitionCount += audit.gibberishRepetitions.length;
+      if (audit.truncatedMatches.length > 0) {
+        m7TruncatedBlockCount++;
+      }
+      m7FusedFootnoteCount += audit.fusedFootnotes.length;
+      m7RubyTermCount += audit.rubyTermCount;
+
+      for (const w of audit.englishResidueWords) {
+        if (sampleEnglishResiduesSet.size < 16) sampleEnglishResiduesSet.add(w);
+      }
+      for (const g of audit.gibberishRepetitions) {
+        if (sampleDefectsSet.size < 16) sampleDefectsSet.add(`gibberish:${g}`);
+      }
+      for (const t of audit.truncatedMatches) {
+        if (sampleDefectsSet.size < 16) sampleDefectsSet.add(`trunc:${t}`);
+      }
+      for (const f of audit.fusedFootnotes) {
+        if (sampleDefectsSet.size < 16) sampleDefectsSet.add(`footnote:${f}`);
+      }
+    }
   }
 
   // ---- Aggregate M1 ----
@@ -1043,6 +1593,7 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
   let seamDeltaE = 0;
   let minWcagContrast = 12;
   let minFontPx = minFontPxObserved;
+  let proofDomOverflowCount = 0;
 
   if (input.proofSummary) {
     m6Source = 'cdp-proof';
@@ -1050,6 +1601,7 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
     seamDeltaE = input.proofSummary.meanSeamDeltaE;
     minWcagContrast = input.proofSummary.minWcagContrast;
     minFontPx = input.proofSummary.minFontPx;
+    proofDomOverflowCount = input.proofSummary.domOverflowCount ?? 0;
   } else {
     const audit = input.staticThemeAudit;
     // Estimate pixel MAE from unshielded chart/struct overlap + missing dark-mode figure blit
@@ -1070,6 +1622,81 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
   const readabilityScore = 0.7 * contrastOk + 0.3 * fontOk;
   const m6Raw = 100 * clamp01(0.5 * pixelIntegrityScore + 0.25 * seamScore + 0.25 * readabilityScore);
 
+  // ---- Aggregate M7: Translation Cleanliness & Ruby Terminology ----
+  let rubyProofAudited = false;
+  let rubyVisibleCount: number | null = null;
+  let rubyTopClipCount = 0;
+  const proofRubyMode = input.proofSummary?.rubyMode;
+
+  if (input.proofSummary) {
+    const hasTopLevelRuby =
+      typeof input.proofSummary.rubyTopClipCount === 'number' ||
+      typeof input.proofSummary.rubyVisibleCount === 'number';
+    const themeRubyAudits = (input.proofSummary.themes ?? []).filter(
+      (t) => typeof t.rubyTopClipCount === 'number' || typeof t.rubyVisibleCount === 'number',
+    );
+    if (hasTopLevelRuby || themeRubyAudits.length > 0) {
+      rubyProofAudited = true;
+      rubyTopClipCount =
+        typeof input.proofSummary.rubyTopClipCount === 'number'
+          ? input.proofSummary.rubyTopClipCount
+          : themeRubyAudits.reduce((s, t) => s + (t.rubyTopClipCount ?? 0), 0);
+      rubyVisibleCount =
+        typeof input.proofSummary.rubyVisibleCount === 'number'
+          ? input.proofSummary.rubyVisibleCount
+          : themeRubyAudits.reduce((s, t) => s + (t.rubyVisibleCount ?? 0), 0);
+    }
+  }
+
+  const englishResidueRatePct =
+    m7EstimatedWordUnits > 0
+      ? round2((m7EnglishResidueWords / m7EstimatedWordUnits) * 100)
+      : 0;
+  const effectiveShowcaseFuncWords =
+    showcasePageCount > 0 ? m7ShowcaseFunctionWordResidueCount : m7FunctionWordResidueCount;
+  const effectiveShowcaseRubyCount =
+    showcasePageCount > 0 ? m7ShowcaseRubyTermCount : m7RubyTermCount;
+
+  const englishResiduePassed = englishResidueRatePct < SHIP_GATES.englishResidueMaxPct;
+  const functionWordPassed = effectiveShowcaseFuncWords <= SHIP_GATES.maxFunctionWordResidueShowcase;
+  const gibberishPassed = m7GibberishRepetitionCount <= SHIP_GATES.maxGibberishRepetitions;
+  const truncationPassed = m7TruncatedBlockCount <= SHIP_GATES.maxTruncatedBlocks;
+  const fusedFootnotePassed = m7FusedFootnoteCount <= SHIP_GATES.maxFusedFootnotes;
+  const staticRubyOk = showcasePageCount === 0 || m7ShowcaseRubyTermCount > 0;
+  const cdpRubyOk = !rubyProofAudited || proofRubyMode === 'off' || (rubyVisibleCount ?? 0) > 0;
+  const rubyCoveragePassed = staticRubyOk && cdpRubyOk;
+  const rubyTopClipPassed = rubyTopClipCount <= SHIP_GATES.maxRubyTopClips;
+  const m7GatesAllPassed =
+    englishResiduePassed &&
+    functionWordPassed &&
+    gibberishPassed &&
+    truncationPassed &&
+    fusedFootnotePassed &&
+    rubyCoveragePassed &&
+    rubyTopClipPassed;
+
+  const residuePenalty = Math.min(45, englishResidueRatePct * 12);
+  const functionWordPenalty = Math.min(45, m7FunctionWordResidueCount * 10);
+  const gibberishPenalty = Math.min(50, m7GibberishRepetitionCount * 20);
+  const truncationPenalty = Math.min(50, m7TruncatedBlockCount * 20);
+  const fusedFootnotePenalty = Math.min(50, m7FusedFootnoteCount * 20);
+  const rubyCoveragePenalty = rubyCoveragePassed ? 0 : 25;
+  const rubyTopClipPenalty = Math.min(50, rubyTopClipCount * 15);
+  const m7Raw = Math.max(
+    0,
+    Math.min(
+      100,
+      100 -
+        (residuePenalty +
+          functionWordPenalty +
+          gibberishPenalty +
+          truncationPenalty +
+          fusedFootnotePenalty +
+          rubyCoveragePenalty +
+          rubyTopClipPenalty),
+    ),
+  );
+
   const metrics: MetricBreakdown = {
     M1: round2(m1Raw),
     M2: round2(m2Raw),
@@ -1077,13 +1704,15 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
     M4: round2(m4Raw),
     M5: round2(m5Raw),
     M6: round2(m6Raw),
+    M7: round2(m7Raw),
     S_total: round2(
       METRIC_WEIGHTS.M1 * m1Raw +
         METRIC_WEIGHTS.M2 * m2Raw +
         METRIC_WEIGHTS.M3 * m3Raw +
         METRIC_WEIGHTS.M4 * m4Raw +
         METRIC_WEIGHTS.M5 * m5Raw +
-        METRIC_WEIGHTS.M6 * m6Raw,
+        METRIC_WEIGHTS.M6 * m6Raw +
+        METRIC_WEIGHTS.M7 * m7Raw,
     ),
   };
 
@@ -1142,9 +1771,40 @@ export function scorePaper(input: PaperEvalInput): PaperScoreReport {
         seamDeltaE: round2(seamDeltaE),
         minWcagContrast: round2(minWcagContrast),
         minFontPx: round2(minFontPx),
+        domOverflowCount: proofDomOverflowCount,
+      },
+      m7: {
+        englishResidueWords: m7EnglishResidueWords,
+        englishResidueRatePct,
+        functionWordResidueCount: m7FunctionWordResidueCount,
+        showcaseFunctionWordResidueCount: effectiveShowcaseFuncWords,
+        gibberishRepetitionCount: m7GibberishRepetitionCount,
+        truncatedBlockCount: m7TruncatedBlockCount,
+        fusedFootnoteCount: m7FusedFootnoteCount,
+        rubyTermCount: m7RubyTermCount,
+        showcaseRubyTermCount: effectiveShowcaseRubyCount,
+        showcasePageCount,
+        rubyVisibleCount,
+        rubyTopClipCount,
+        rubyProofAudited,
+        sampleEnglishResidues: Array.from(sampleEnglishResiduesSet),
+        sampleDefects: Array.from(sampleDefectsSet),
+        gates: {
+          englishResiduePassed,
+          functionWordPassed,
+          gibberishPassed,
+          truncationPassed,
+          fusedFootnotePassed,
+          rubyCoveragePassed,
+          rubyTopClipPassed,
+          allPassed: m7GatesAllPassed,
+        },
       },
     },
-    passed: metrics.S_total >= SHIP_GATES.minPaperScore,
+    passed:
+      metrics.S_total >= SHIP_GATES.minPaperScore &&
+      m7GatesAllPassed &&
+      (m6Source !== 'cdp-proof' || proofDomOverflowCount === 0),
   };
 }
 
@@ -1163,6 +1823,7 @@ export function summarizeCorpusScores(papers: PaperScoreReport[]): CorpusScoreSu
     M4: avg((p) => p.metrics.M4),
     M5: avg((p) => p.metrics.M5),
     M6: avg((p) => p.metrics.M6),
+    M7: avg((p) => p.metrics.M7),
     S_total: avg((p) => p.metrics.S_total),
   };
 
@@ -1181,24 +1842,75 @@ export function summarizeCorpusScores(papers: PaperScoreReport[]): CorpusScoreSu
       ? round2(Math.max(...proofPapers.map((p) => p.details.m6.chartPixelMaePct)))
       : null;
 
+  const maxEnglishResidueRatePct =
+    papers.length > 0
+      ? round2(Math.max(...papers.map((p) => p.details.m7.englishResidueRatePct)))
+      : 0;
+  const totalFunctionWordResidue = papers.reduce(
+    (s, p) => s + p.details.m7.functionWordResidueCount,
+    0,
+  );
+  const totalShowcaseFunctionWordResidue = papers.reduce(
+    (s, p) => s + p.details.m7.showcaseFunctionWordResidueCount,
+    0,
+  );
+  const totalGibberishRepetitions = papers.reduce(
+    (s, p) => s + p.details.m7.gibberishRepetitionCount,
+    0,
+  );
+  const totalTruncatedBlocks = papers.reduce((s, p) => s + p.details.m7.truncatedBlockCount, 0);
+  const totalFusedFootnotes = papers.reduce((s, p) => s + p.details.m7.fusedFootnoteCount, 0);
+  const totalRubyTermCount = papers.reduce((s, p) => s + p.details.m7.rubyTermCount, 0);
+  const totalRubyTopClipCount = papers.reduce((s, p) => s + p.details.m7.rubyTopClipCount, 0);
+
   const meanPassed = mean.S_total >= SHIP_GATES.meanScore;
   const minPaperPassed = minPaperScore >= SHIP_GATES.minPaperScore;
   const pixelMaePassed =
     maxChartPixelMaePct === null || maxChartPixelMaePct <= SHIP_GATES.chartPixelMaeMaxPct;
+  const domOverflowPassed = proofPapers.every((p) => p.details.m6.domOverflowCount === 0);
+  const cleanlinessPassed = papers.every(
+    (p) =>
+      p.details.m7.gates.englishResiduePassed &&
+      p.details.m7.gates.functionWordPassed &&
+      p.details.m7.gates.gibberishPassed &&
+      p.details.m7.gates.truncationPassed &&
+      p.details.m7.gates.fusedFootnotePassed,
+  );
+  const rubyPassed = papers.every(
+    (p) => p.details.m7.gates.rubyCoveragePassed && p.details.m7.gates.rubyTopClipPassed,
+  );
 
   return {
     mean,
     minPaperScore,
     minPaperId,
     maxChartPixelMaePct,
+    maxEnglishResidueRatePct,
+    totalFunctionWordResidue,
+    totalShowcaseFunctionWordResidue,
+    totalGibberishRepetitions,
+    totalTruncatedBlocks,
+    totalFusedFootnotes,
+    totalRubyTermCount,
+    totalRubyTopClipCount,
     gates: {
       meanScoreTarget: SHIP_GATES.meanScore,
       minPaperTarget: SHIP_GATES.minPaperScore,
       chartPixelMaeMaxPct: SHIP_GATES.chartPixelMaeMaxPct,
+      englishResidueMaxPct: SHIP_GATES.englishResidueMaxPct,
       meanPassed,
       minPaperPassed,
       pixelMaePassed,
-      allPassed: meanPassed && minPaperPassed && pixelMaePassed,
+      domOverflowPassed,
+      cleanlinessPassed,
+      rubyPassed,
+      allPassed:
+        meanPassed &&
+        minPaperPassed &&
+        pixelMaePassed &&
+        domOverflowPassed &&
+        cleanlinessPassed &&
+        rubyPassed,
     },
     papers,
   };
@@ -1211,7 +1923,21 @@ export function formatMarkdownScorecard(summary: CorpusScoreSummary): string {
   const rows = summary.papers.map((p) => {
     const m = p.metrics;
     const status = p.passed ? 'PASS' : 'FAIL';
-    return `| \`${p.paperId}\` | ${p.pagesEvaluated} | ${m.M1.toFixed(1)} | ${m.M2.toFixed(1)} | ${m.M3.toFixed(1)} (${p.details.m3.m3Normal108.toFixed(0)}/${p.details.m3.m3Stress125.toFixed(0)}) | ${m.M4.toFixed(1)} | ${m.M5.toFixed(1)} | ${m.M6.toFixed(1)} | **${m.S_total.toFixed(2)}** | ${status} |`;
+    return `| \`${p.paperId}\` | ${p.pagesEvaluated} | ${m.M1.toFixed(1)} | ${m.M2.toFixed(1)} | ${m.M3.toFixed(1)} (${p.details.m3.m3Normal108.toFixed(0)}/${p.details.m3.m3Stress125.toFixed(0)}) | ${m.M4.toFixed(1)} | ${m.M5.toFixed(1)} | ${m.M6.toFixed(1)} | ${m.M7.toFixed(1)} | **${m.S_total.toFixed(2)}** | ${status} |`;
+  });
+
+  const m7Rows = summary.papers.map((p) => {
+    const m7 = p.details.m7;
+    const rubyLabel =
+      m7.rubyVisibleCount !== null
+        ? `${m7.rubyTermCount} (CDP:${m7.rubyVisibleCount})`
+        : `${m7.rubyTermCount}`;
+    const funcLabel =
+      m7.showcasePageCount > 0 && m7.showcaseFunctionWordResidueCount !== m7.functionWordResidueCount
+        ? `${m7.showcaseFunctionWordResidueCount} (all:${m7.functionWordResidueCount})`
+        : `${m7.showcaseFunctionWordResidueCount}`;
+    const m7Status = m7.gates.allPassed ? 'PASS' : 'FAIL';
+    return `| \`${p.paperId}\` | ${m7.englishResidueRatePct.toFixed(2)}% | ${funcLabel} | ${m7.gibberishRepetitionCount} | ${m7.truncatedBlockCount} | ${m7.fusedFootnoteCount} | ${rubyLabel} | ${m7.rubyTopClipCount} | ${p.metrics.M7.toFixed(1)} | ${m7Status} |`;
   });
 
   const m = summary.mean;
@@ -1220,16 +1946,25 @@ export function formatMarkdownScorecard(summary: CorpusScoreSummary): string {
     summary.maxChartPixelMaePct === null
       ? 'N/A (static estimate — run `pnpm eval:proof` for CDP pixel MAE)'
       : `${summary.maxChartPixelMaePct.toFixed(3)}% (gate <= ${summary.gates.chartPixelMaeMaxPct}%)`;
+  const m7GateStatus = summary.gates.cleanlinessPassed && summary.gates.rubyPassed ? 'PASS' : 'FAIL';
 
   return [
     '# RefPin Desktop — 5-Paper Immersive Translation Scorecard',
     '',
-    '| Paper | Pages | M1 Fig/Chart (30%) | M2 Tab/Eq (20%) | M3 Fit 1.08x/1.25x (15%) | M4 Prose/Cap (15%) | M5 Cite/Math/Gloss (10%) | M6 Theme/Pixel (10%) | **S_total** | Gate |',
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
+    '| Paper | Pages | M1 Fig/Chart (26%) | M2 Tab/Eq (18%) | M3 Fit 1.08x/1.25x (14%) | M4 Prose/Cap (14%) | M5 Cite/Math/Gloss (9%) | M6 Theme/Pixel (9%) | M7 Clean/Ruby (10%) | **S_total** | Gate |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
     ...rows,
-    `| **Mean (5 papers)** | **${summary.papers.reduce((s, p) => s + p.pagesEvaluated, 0)}** | **${m.M1.toFixed(1)}** | **${m.M2.toFixed(1)}** | **${m.M3.toFixed(1)}** | **${m.M4.toFixed(1)}** | **${m.M5.toFixed(1)}** | **${m.M6.toFixed(1)}** | **${m.S_total.toFixed(2)}** | **${gateStatus}** |`,
+    `| **Mean (${summary.papers.length} papers)** | **${summary.papers.reduce((s, p) => s + p.pagesEvaluated, 0)}** | **${m.M1.toFixed(1)}** | **${m.M2.toFixed(1)}** | **${m.M3.toFixed(1)}** | **${m.M4.toFixed(1)}** | **${m.M5.toFixed(1)}** | **${m.M6.toFixed(1)}** | **${m.M7.toFixed(1)}** | **${m.S_total.toFixed(2)}** | **${gateStatus}** |`,
+    '',
+    '## M7 Translation Cleanliness & Ruby Terminology',
+    '',
+    '| Paper | Residue% | FuncWords | Gibberish | Trunc | FusedFn | RubyCount | RubyTopClip | M7 | M7 Gate |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |',
+    ...m7Rows,
+    `| **Corpus** | **max ${summary.maxEnglishResidueRatePct.toFixed(2)}%** | **${summary.totalShowcaseFunctionWordResidue}** | **${summary.totalGibberishRepetitions}** | **${summary.totalTruncatedBlocks}** | **${summary.totalFusedFootnotes}** | **${summary.totalRubyTermCount}** | **${summary.totalRubyTopClipCount}** | **${m.M7.toFixed(1)}** | **${m7GateStatus}** |`,
     '',
     `- **Ship Gate**: mean \`S_total >= ${summary.gates.meanScoreTarget.toFixed(1)}\` (${summary.gates.meanPassed ? 'PASS' : 'FAIL'}: \`${m.S_total.toFixed(2)}\`), min paper \`>= ${summary.gates.minPaperTarget.toFixed(1)}\` (${summary.gates.minPaperPassed ? 'PASS' : 'FAIL'}: \`${summary.minPaperId}=${summary.minPaperScore.toFixed(2)}\`), \`ChartPixelMAE\`: ${pixelNote}`,
+    `- **M7 Cleanliness & Ruby Gate**: \`Residue% < ${summary.gates.englishResidueMaxPct.toFixed(1)}%\` & \`FuncWords === 0\` (showcase) & \`Gibberish/Trunc/FusedFn === 0\` (${summary.gates.cleanlinessPassed ? 'PASS' : 'FAIL'}), \`RubyCount > 0\` (showcase) & \`RubyTopClip === 0\` (${summary.gates.rubyPassed ? 'PASS' : 'FAIL'})`,
     '',
   ].join('\n');
 }
