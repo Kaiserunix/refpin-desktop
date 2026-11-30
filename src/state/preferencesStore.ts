@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import {
+  DEFAULT_ACADEMIC_SEARCH_CONFIG,
   DEFAULT_CLOUD_SYNC_CONFIG,
   DEFAULT_LAYOUT_PARSER_CONFIG,
   DEFAULT_TRANSLATE_PROFILE,
+  type AcademicSearchConfig,
   type CloudSyncConfig,
   type CloudSyncMode,
   type CredentialStatus,
@@ -22,6 +24,7 @@ const DEFAULT_CREDENTIAL_STATUS: CredentialStatus = {
   externalParserToken: false,
   webdavPassword: false,
   syncE2ePassphrase: false,
+  semanticScholarApiKey: false,
 };
 
 interface PreferencesState {
@@ -32,6 +35,7 @@ interface PreferencesState {
   scholarLookupEnabled: boolean;
   translateProfile: TranslateProfile;
   layoutParserConfig: LayoutParserConfig;
+  academicSearchConfig: AcademicSearchConfig;
   cloudSyncConfig: CloudSyncConfig;
   credentialStatus: CredentialStatus;
   translateViewMode: TranslateViewMode;
@@ -46,6 +50,7 @@ interface PreferencesState {
   setScholarLookupEnabled: (enabled: boolean) => void;
   setTranslateProfile: (profile: TranslateProfile) => void;
   setLayoutParserConfig: (config: Partial<LayoutParserConfig>) => void;
+  setAcademicSearchConfig: (config: Partial<AcademicSearchConfig>) => void;
   setCloudSyncConfig: (config: Partial<CloudSyncConfig>) => void;
   setRubyTermMode: (mode: RubyTermMode) => void;
   setTranslateViewMode: (mode: TranslateViewMode) => void;
@@ -82,6 +87,30 @@ function normalizeLayoutParserConfig(partial?: Partial<LayoutParserConfig>): Lay
     externalEndpoint: (merged.externalEndpoint ?? DEFAULT_LAYOUT_PARSER_CONFIG.externalEndpoint).trim(),
     externalApiKey: (merged.externalApiKey ?? '').trim(),
     autoSuggestComplexPages: merged.autoSuggestComplexPages ?? true,
+  };
+}
+
+function normalizeAcademicSearchConfig(
+  partial?: Partial<AcademicSearchConfig>,
+): AcademicSearchConfig {
+  const merged = { ...DEFAULT_ACADEMIC_SEARCH_CONFIG, ...partial };
+  const ezproxyPrefix = (merged.ezproxyPrefix ?? '').trim();
+  let safeEzproxy = '';
+  if (ezproxyPrefix) {
+    try {
+      const parsed = new URL(ezproxyPrefix);
+      if (parsed.protocol === 'https:') {
+        safeEzproxy = ezproxyPrefix;
+      }
+    } catch {
+      safeEzproxy = '';
+    }
+  }
+  return {
+    enabled: merged.enabled ?? true,
+    contactEmail: (merged.contactEmail ?? '').trim().slice(0, 160),
+    ezproxyPrefix: safeEzproxy,
+    semanticScholarApiKey: (merged.semanticScholarApiKey ?? '').trim(),
   };
 }
 
@@ -176,6 +205,9 @@ function persistPreferences(state: PreferencesState) {
     layoutParserConfig: isDesktop
       ? { ...state.layoutParserConfig, externalApiKey: '' }
       : state.layoutParserConfig,
+    academicSearchConfig: isDesktop
+      ? { ...state.academicSearchConfig, semanticScholarApiKey: '' }
+      : state.academicSearchConfig,
     cloudSyncConfig: isDesktop
       ? { ...state.cloudSyncConfig, webdavPassword: '' }
       : state.cloudSyncConfig,
@@ -196,6 +228,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   scholarLookupEnabled: false,
   translateProfile: DEFAULT_TRANSLATE_PROFILE,
   layoutParserConfig: DEFAULT_LAYOUT_PARSER_CONFIG,
+  academicSearchConfig: DEFAULT_ACADEMIC_SEARCH_CONFIG,
   cloudSyncConfig: DEFAULT_CLOUD_SYNC_CONFIG,
   credentialStatus: DEFAULT_CREDENTIAL_STATUS,
   translateViewMode: 'off',
@@ -225,6 +258,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         scholarLookupEnabled?: boolean;
         translateProfile?: Partial<TranslateProfile>;
         layoutParserConfig?: Partial<LayoutParserConfig>;
+        academicSearchConfig?: Partial<AcademicSearchConfig>;
         cloudSyncConfig?: Partial<CloudSyncConfig>;
       }>(PREFS_KV_KEY),
       desktopAdapter.isDesktop()
@@ -256,6 +290,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       ...saved.layoutParserConfig,
       ...(parserStatus ? { onnxModelReady: parserStatus.onnxModelReady } : {}),
     });
+    const academicSearchConfig = normalizeAcademicSearchConfig(saved.academicSearchConfig);
     const cloudSyncConfig = normalizeCloudSyncConfig(saved.cloudSyncConfig);
     set({
       theme,
@@ -265,6 +300,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       scholarLookupEnabled: saved.scholarLookupEnabled ?? false,
       translateProfile,
       layoutParserConfig,
+      academicSearchConfig,
       cloudSyncConfig,
       credentialStatus: credStatus,
       hydrated: true,
@@ -316,6 +352,16 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     set((state) => ({
       layoutParserConfig: normalizeLayoutParserConfig({
         ...state.layoutParserConfig,
+        ...partial,
+      }),
+    }));
+    persistPreferences(get());
+  },
+
+  setAcademicSearchConfig: (partial) => {
+    set((state) => ({
+      academicSearchConfig: normalizeAcademicSearchConfig({
+        ...state.academicSearchConfig,
         ...partial,
       }),
     }));

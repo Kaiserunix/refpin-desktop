@@ -12,7 +12,7 @@ export interface ScholarMetadata {
   openAccessPdfUrl?: string;
   abstractText?: string;
   bibtex: string;
-  source: 'openalex' | 'crossref';
+  source: 'openalex' | 'crossref' | 'semantic_scholar' | 'arxiv' | 'unpaywall';
   fetchedAt: number;
 }
 
@@ -134,7 +134,7 @@ export function getCachedScholarMetadata(ref: ReferenceEntry): ScholarMetadata |
             typeof key === 'string' &&
             typeof record?.title === 'string' &&
             typeof record.bibtex === 'string' &&
-            ['openalex', 'crossref'].includes(record.source)
+            ['openalex', 'crossref', 'semantic_scholar', 'arxiv', 'unpaywall'].includes(record.source)
           ) {
             cache.set(key, record);
           }
@@ -290,6 +290,69 @@ async function fetchScholarMetadata(
     .slice(0, 500);
   const matchTitle = ref.title || parseReferenceFields(ref.rawText).title || title;
   if (!doi && !title) return null;
+
+  // In Tauri desktop runtime, prefer the Rust 5-source parallel aggregator
+  // (OpenAlex + Semantic Scholar + arXiv + Crossref + Unpaywall) for higher OA PDF recall.
+  if (desktopAdapter.isDesktop() && !signal?.aborted) {
+    try {
+      const resp = await raceWithAbort(
+        desktopAdapter
+          .searchScholar({
+            query: doi ?? matchTitle,
+            mode: doi ? 'doi' : 'keywords',
+            sort: 'relevance',
+            limit: 5,
+          })
+          .catch(() => null),
+        signal,
+      );
+      if (resp && resp.hits.length > 0 && !signal?.aborted) {
+        const bestHit = resp.hits
+          .filter(
+            (h) =>
+              h.title &&
+              (doi
+                ? h.doi?.toLowerCase() === doi.toLowerCase()
+                : titleSimilarity(matchTitle, h.title) >= 0.78),
+          )
+          .sort((a, b) => titleSimilarity(matchTitle, b.title) - titleSimilarity(matchTitle, a.title))[0];
+
+        if (bestHit) {
+          const openAccessPdfUrl =
+            bestHit.openAccessPdfUrl && /^https:\/\//i.test(bestHit.openAccessPdfUrl)
+              ? bestHit.openAccessPdfUrl
+              : undefined;
+          const authors = bestHit.authors.length > 0 ? bestHit.authors.join(' and ') : undefined;
+          const fields = {
+            title: bestHit.title,
+            authors,
+            year: bestHit.year ? String(bestHit.year) : undefined,
+            venue: bestHit.venue ?? undefined,
+            citedByCount: bestHit.citedByCount ?? undefined,
+            doi: bestHit.doi ?? undefined,
+            openAccessPdfUrl,
+            abstractText: bestHit.abstractSnippet ?? undefined,
+          };
+          const result: ScholarMetadata = {
+            ...fields,
+            source: bestHit.sources[0] ?? 'openalex',
+            bibtex: bibtex(ref, fields),
+            fetchedAt: Date.now(),
+          };
+          cache.set(key, result);
+          while (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
+          try {
+            localStorage.setItem(CACHE_KEY, JSON.stringify([...cache]));
+          } catch {
+            /* Memory cache remains available. */
+          }
+          return result;
+        }
+      }
+    } catch {
+      // Fall through to legacy OpenAlex/Crossref direct path
+    }
+  }
 
   const deadline = Date.now() + TOTAL_DEADLINE_MS;
   for (const source of ['openalex', 'crossref'] as const) {

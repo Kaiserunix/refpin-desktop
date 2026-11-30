@@ -39,7 +39,7 @@ export type TranslateProviderKind = 'openai_compat' | 'ollama' | 'deterministic_
 export type RubyTermMode = 'smart' | 'underline' | 'all' | 'off';
 export type RightSidebarTab = 'terms' | 'pins';
 export type ReaderSourceMode = 'translated' | 'bilingual';
-export type SettingsSectionTab = 'translation' | 'layout' | 'sync';
+export type SettingsSectionTab = 'translation' | 'layout' | 'search' | 'sync';
 export type LayoutEngineKind = 'builtin' | 'local_onnx' | 'external_api';
 export type ExternalParserPreset = 'mineru' | 'babeldoc' | 'docling' | 'custom';
 export type CloudSyncMode = 'off' | 'folder' | 'webdav';
@@ -47,14 +47,85 @@ export type CredentialSlot =
   | 'llm_api_key'
   | 'external_parser_token'
   | 'webdav_password'
-  | 'sync_e2e_passphrase';
+  | 'sync_e2e_passphrase'
+  | 'semantic_scholar_api_key';
 
 export interface CredentialStatus {
   llmApiKey: boolean;
   externalParserToken: boolean;
   webdavPassword: boolean;
   syncE2ePassphrase: boolean;
+  semanticScholarApiKey?: boolean;
 }
+
+export type ScholarSource = 'openalex' | 'semantic_scholar' | 'arxiv' | 'crossref' | 'unpaywall';
+export type ScholarSortMode = 'relevance' | 'citations' | 'newest';
+export type ScholarSearchMode = 'auto' | 'keywords' | 'doi';
+
+export interface ScholarSearchRequest {
+  query: string;
+  mode?: ScholarSearchMode;
+  sort?: ScholarSortMode;
+  limit?: number;
+  contactEmail?: string;
+}
+
+export interface ScholarPaperHit {
+  id: string;
+  title: string;
+  authors: string[];
+  year?: number | null;
+  venue?: string | null;
+  citedByCount?: number | null;
+  doi?: string | null;
+  arxivId?: string | null;
+  openAccessPdfUrl?: string | null;
+  landingUrl?: string | null;
+  abstractSnippet?: string | null;
+  bibtex: string;
+  sources: ScholarSource[];
+  relevanceScore: number;
+}
+
+export interface ScholarSourceStatus {
+  source: ScholarSource;
+  ok: boolean;
+  hitCount: number;
+  rateLimited: boolean;
+  error?: string | null;
+}
+
+export interface ScholarSearchResponse {
+  query: string;
+  mode: ScholarSearchMode;
+  hits: ScholarPaperHit[];
+  sourceStatuses: ScholarSourceStatus[];
+  fromCache: boolean;
+  elapsedMs: number;
+}
+
+export interface ScholarOaResolution {
+  doi: string;
+  openAccessPdfUrl?: string | null;
+  landingUrl?: string | null;
+  source?: ScholarSource | null;
+  isOa: boolean;
+  fromCache: boolean;
+}
+
+export interface AcademicSearchConfig {
+  enabled: boolean;
+  contactEmail: string;
+  ezproxyPrefix: string;
+  semanticScholarApiKey: string;
+}
+
+export const DEFAULT_ACADEMIC_SEARCH_CONFIG: AcademicSearchConfig = {
+  enabled: true,
+  contactEmail: '',
+  ezproxyPrefix: '',
+  semanticScholarApiKey: '',
+};
 
 export interface PaperTermRecord {
   paperHash: string;

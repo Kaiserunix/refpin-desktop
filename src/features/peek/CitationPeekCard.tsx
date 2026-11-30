@@ -18,7 +18,10 @@ import type { ExplainTargetRequest } from '../../domain/desktop';
 import { findAssetForCitation, glossaryPinId } from '../../engine/backlinks';
 import { getCachedPageLines } from '../../engine/pageLinesCache';
 import { useI18n } from '../../i18n';
+import { desktopAdapter } from '../../platform/desktopAdapter';
+import { buildGoogleScholarUrl } from '../../services/academicSearchUtils';
 import { buildExplanationContext } from '../../services/explanationContext';
+import { openRemotePaperInput } from '../../services/paperSession';
 import {
   buildFallbackBibtex,
   getCachedScholarMetadata,
@@ -463,16 +466,35 @@ export function CitationPeekCard({
                           </span>
                         )}
                         {scholarMeta.openAccessPdfUrl && (
-                          <a
-                            href={scholarMeta.openAccessPdfUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <button
+                            type="button"
+                            title={t('scholar.openInRefpin')}
+                            onClick={() => {
+                              const pdfUrl = scholarMeta.openAccessPdfUrl!;
+                              const paperName = scholarMeta.title || activeRefItem.title || undefined;
+                              closeNow();
+                              void openRemotePaperInput(pdfUrl, paperName).catch(() => {
+                                void desktopAdapter.openExternalUrl(pdfUrl).catch(() => {});
+                              });
+                            }}
                             className="inline-flex items-center gap-1 rounded-md bg-[var(--amber-soft)] px-1.5 py-0.5 font-medium text-paper-goldtext hover:underline"
                           >
-                            <ExternalLink className="h-3 w-3" />
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
                             {t('scholar.pdf')}
-                          </a>
+                          </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const query =
+                              scholarMeta.title || activeRefItem.title || activeRefItem.rawText;
+                            void desktopAdapter.openExternalUrl(buildGoogleScholarUrl(query)).catch(() => {});
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+                        >
+                          <span>{t('scholar.googleScholar')}</span>
+                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                        </button>
                       </div>
                     )}
 
@@ -515,16 +537,42 @@ export function CitationPeekCard({
 
                     {!scholarLookupEnabled && !scholarMeta && (
                       <div className="mt-2 flex items-center gap-2 rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] px-2.5 py-1.5">
-                        <Globe className="h-3.5 w-3.5 shrink-0 text-paper-muted" />
+                        <Globe className="h-3.5 w-3.5 shrink-0 text-paper-muted" aria-hidden="true" />
                         <span className="min-w-0 flex-1 text-[11px] text-paper-muted">
                           {t('scholar.toggle')}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const query = activeRefItem.title || activeRefItem.rawText;
+                            void desktopAdapter.openExternalUrl(buildGoogleScholarUrl(query)).catch(() => {});
+                          }}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-paper-muted transition-colors hover:bg-paper-card hover:text-paper-ink"
+                        >
+                          <span>{t('scholar.googleScholar')}</span>
+                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => setScholarLookupEnabled(true)}
                           className="shrink-0 rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2 py-0.5 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)]"
                         >
                           {t('scholar.enrich')}
+                        </button>
+                      </div>
+                    )}
+                    {scholarLookupEnabled && !scholarMeta && scholarStatus !== 'loading' && (
+                      <div className="mt-1.5 flex items-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const query = activeRefItem.title || activeRefItem.rawText;
+                            void desktopAdapter.openExternalUrl(buildGoogleScholarUrl(query)).catch(() => {});
+                          }}
+                          className="inline-flex items-center gap-0.5 text-[11px] text-paper-muted transition-colors hover:text-paper-ink"
+                        >
+                          <span>{t('scholar.googleScholar')}</span>
+                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
                         </button>
                       </div>
                     )}

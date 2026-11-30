@@ -2,6 +2,7 @@ pub mod cache;
 pub mod credentials;
 pub mod parser;
 pub mod schema;
+pub mod scholar;
 pub mod storage;
 pub mod sync;
 

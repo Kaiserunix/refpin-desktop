@@ -313,13 +313,27 @@ export async function openSamplePaper(
   return tabId;
 }
 
-export async function openRemotePaperInput(rawInput: string): Promise<string> {
+function formatPreferredPdfName(preferredTitle?: string): string | null {
+  const cleaned = (preferredTitle ?? '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  if (!cleaned) return null;
+  return cleaned.toLowerCase().endsWith('.pdf') ? cleaned : `${cleaned}.pdf`;
+}
+
+export async function openRemotePaperInput(
+  rawInput: string,
+  preferredTitle?: string,
+): Promise<string> {
   const parsed = normalizePaperUrlInput(rawInput);
   if (!parsed) throw new Error(t('remote.invalid'));
-  const tabId = useTabsStore.getState().createTab({ fileName: parsed.displayName });
+  const displayName = formatPreferredPdfName(preferredTitle) ?? parsed.displayName;
+  const tabId = useTabsStore.getState().createTab({ fileName: displayName });
   try {
     const { buffer, cachedPath } = await desktopAdapter.fetchRemotePdfCached(parsed.pdfUrl);
-    await loadIntoTab(tabId, buffer, parsed.displayName, cachedPath ?? null, null);
+    await loadIntoTab(tabId, buffer, displayName, cachedPath ?? null, null);
   } catch (err) {
     useTabsStore
       .getState()

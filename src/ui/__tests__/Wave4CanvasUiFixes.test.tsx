@@ -296,7 +296,7 @@ describe('Wave-4 Hydrogen Canvas/Modal/Settings/Selection/Translation fixes', ()
     // Switch to Cloud Sync tab -> selected radio card description uses text-[var(--paper-ink-2)]
     const tabs1 = Array.from(view1.container.querySelectorAll<HTMLButtonElement>('.refpin-tab-btn'));
     act(() => {
-      tabs1[2].click();
+      tabs1[3].click();
     });
     const syncRadios = Array.from(view1.container.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
     expect(syncRadios[0].querySelector('span.leading-relaxed')?.className).toContain('text-[var(--paper-ink-2)]');

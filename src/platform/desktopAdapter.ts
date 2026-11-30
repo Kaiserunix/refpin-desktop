@@ -21,10 +21,17 @@ import type {
   PdfCacheStats,
   RecentPaperRecord,
   RemotePdfPayload,
+  ScholarOaResolution,
+  ScholarSearchRequest,
+  ScholarSearchResponse,
   SseChunkPayload,
   SyncReport,
   WindowDragDropEvent,
 } from '../domain/desktop';
+import {
+  resolveScholarOaWebFallback,
+  searchScholarWebFallback,
+} from '../services/academicSearchUtils';
 
 export interface HttpJsonReply {
   status: number;
@@ -1156,6 +1163,7 @@ export const desktopAdapter = {
         externalParserToken: false,
         webdavPassword: false,
         syncE2ePassphrase: false,
+        semanticScholarApiKey: false,
       };
     }
     return tauriInvoke<CredentialStatus>('backend_get_credential_status');
@@ -1264,6 +1272,50 @@ export const desktopAdapter = {
         'x-layout-request': encodeURIComponent(JSON.stringify(safeMeta)),
       },
     });
+  },
+
+  async searchScholar(request: ScholarSearchRequest): Promise<ScholarSearchResponse> {
+    if (!isTauriRuntime()) {
+      return searchScholarWebFallback(request);
+    }
+    return tauriInvoke<ScholarSearchResponse>('backend_scholar_search', {
+      request: {
+        query: request.query,
+        mode: request.mode ?? 'auto',
+        sort: request.sort ?? 'relevance',
+        ...(typeof request.limit === 'number' ? { limit: request.limit } : {}),
+        ...(request.contactEmail?.trim() ? { contactEmail: request.contactEmail.trim() } : {}),
+      },
+    });
+  },
+
+  async resolveScholarOa(doi: string, contactEmail?: string): Promise<ScholarOaResolution> {
+    if (!isTauriRuntime()) {
+      return resolveScholarOaWebFallback(doi, contactEmail);
+    }
+    return tauriInvoke<ScholarOaResolution>('backend_scholar_resolve_oa', {
+      doi,
+      ...(contactEmail?.trim() ? { contactEmail: contactEmail.trim() } : {}),
+    });
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    const trimmed = url.trim();
+    let safeHref: string;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('Only http(s) URLs are allowed.');
+      }
+      safeHref = parsed.toString();
+    } catch {
+      throw new Error('Invalid external URL.');
+    }
+    if (!isTauriRuntime()) {
+      window.open(safeHref, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    await tauriInvoke<void>('open_external_url', { url: safeHref });
   },
 
   async openAppDataDir(): Promise<string> {

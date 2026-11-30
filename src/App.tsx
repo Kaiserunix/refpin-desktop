@@ -10,6 +10,7 @@ import {
   type RecentPaperRecord,
   type RightSidebarTab,
   type RubyTermMode,
+  type SettingsSectionTab,
   type TermLookupPayload,
   type Theme,
   type TranslateTargetLang,
@@ -244,9 +245,7 @@ export default function App() {
   const [recent, setRecent] = useState<RecentPaperRecord[]>([]);
   const [evalTarget, setEvalTarget] = useState<EvalTargetConfig | null>(null);
   const [landingDemoState, setLandingDemoState] = useState<RefPinLogoState | null>(null);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'translation' | 'layout' | 'sync'>(
-    'translation',
-  );
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsSectionTab>('translation');
   const [workspaceDrag, setWorkspaceDrag] = useState<{ label?: string } | null>(null);
   const [pendingJump, setPendingJump] = useState<PendingJumpTarget | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -861,6 +860,10 @@ export default function App() {
             onOpenLibraryHit={(hit) => void handleOpenLibraryHit(hit)}
             onDeleteRecent={(hash) => void handleDeleteRecent(hash)}
             onOpenRemote={openRemotePaperInput}
+            onOpenSearchSettings={() => {
+              setSettingsInitialTab('search');
+              setTranslateSettingsOpen(true);
+            }}
             onOpenTranslateSettings={() => {
               setSettingsInitialTab('translation');
               setTranslateSettingsOpen(true);

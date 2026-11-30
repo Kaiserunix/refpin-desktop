@@ -11,6 +11,7 @@ pub enum CredentialSlot {
     ExternalParserToken,
     WebdavPassword,
     SyncE2ePassphrase,
+    SemanticScholarApiKey,
 }
 
 impl CredentialSlot {
@@ -20,6 +21,7 @@ impl CredentialSlot {
             Self::ExternalParserToken => "external_parser_token",
             Self::WebdavPassword => "webdav_password",
             Self::SyncE2ePassphrase => "sync_e2e_passphrase",
+            Self::SemanticScholarApiKey => "semantic_scholar_api_key",
         }
     }
 }
@@ -167,6 +169,10 @@ mod tests {
             CredentialSlot::SyncE2ePassphrase.account_name(),
             "sync_e2e_passphrase"
         );
+        assert_eq!(
+            CredentialSlot::SemanticScholarApiKey.account_name(),
+            "semantic_scholar_api_key"
+        );
     }
 
     #[test]
@@ -176,6 +182,10 @@ mod tests {
             (CredentialSlot::ExternalParserToken, "external_parser_token"),
             (CredentialSlot::WebdavPassword, "webdav_password"),
             (CredentialSlot::SyncE2ePassphrase, "sync_e2e_passphrase"),
+            (
+                CredentialSlot::SemanticScholarApiKey,
+                "semantic_scholar_api_key",
+            ),
         ];
         for (slot, serialized) in cases {
             assert_eq!(

@@ -11,9 +11,11 @@ use refpin_backend::credentials::{CredentialSlot, CredentialVault};
 use refpin_backend::parser::{
     ExternalLayoutApiParser, LayoutParserBackend, OnnxDocLayoutParser, PageParseRequest,
 };
+use refpin_backend::scholar::ScholarEngine;
 use refpin_backend::schema::{
     CloudSyncConfigDto, FullTextSearchHitDto, LayoutEngineKind, LayoutParserConfigDto,
-    PaperTermRecordDto, ParsedPageLayoutDto, PdfCacheStatsDto, SyncReportDto,
+    PaperTermRecordDto, ParsedPageLayoutDto, PdfCacheStatsDto, ScholarOaResolutionDto,
+    ScholarSearchRequestDto, ScholarSearchResponseDto, SyncReportDto,
 };
 use refpin_backend::storage::{FullTextSearchStore, PaperTermsStore, SqliteStorage};
 use refpin_backend::sync::SyncEngine;
@@ -41,6 +43,7 @@ pub struct CredentialStatusDto {
     pub external_parser_token: bool,
     pub webdav_password: bool,
     pub sync_e2e_passphrase: bool,
+    pub semantic_scholar_api_key: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -496,6 +499,7 @@ pub fn read_credential_status(vault: &dyn CredentialVault) -> Result<CredentialS
         external_parser_token: has_slot(CredentialSlot::ExternalParserToken)?,
         webdav_password: has_slot(CredentialSlot::WebdavPassword)?,
         sync_e2e_passphrase: has_slot(CredentialSlot::SyncE2ePassphrase)?,
+        semantic_scholar_api_key: has_slot(CredentialSlot::SemanticScholarApiKey)?,
     })
 }
 
@@ -615,24 +619,40 @@ pub async fn backend_set_credential(
     slot: CredentialSlot,
     secret: String,
     vault: State<'_, Arc<dyn CredentialVault>>,
+    scholar: State<'_, Arc<ScholarEngine>>,
 ) -> Result<(), String> {
     let vault = Arc::clone(&vault);
-    tauri::async_runtime::spawn_blocking(move || vault.set_secret(slot, &secret))
-        .await
-        .map_err(|e| format!("set credential task failed: {e}"))?
-        .map_err(|e| e.to_string())
+    let scholar = Arc::clone(&scholar);
+    tauri::async_runtime::spawn_blocking(move || {
+        vault.set_secret(slot, &secret)?;
+        if slot == CredentialSlot::SemanticScholarApiKey {
+            scholar.clear_cache();
+        }
+        Ok::<(), refpin_backend::BackendError>(())
+    })
+    .await
+    .map_err(|e| format!("set credential task failed: {e}"))?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn backend_delete_credential(
     slot: CredentialSlot,
     vault: State<'_, Arc<dyn CredentialVault>>,
+    scholar: State<'_, Arc<ScholarEngine>>,
 ) -> Result<(), String> {
     let vault = Arc::clone(&vault);
-    tauri::async_runtime::spawn_blocking(move || vault.delete_secret(slot))
-        .await
-        .map_err(|e| format!("delete credential task failed: {e}"))?
-        .map_err(|e| e.to_string())
+    let scholar = Arc::clone(&scholar);
+    tauri::async_runtime::spawn_blocking(move || {
+        vault.delete_secret(slot)?;
+        if slot == CredentialSlot::SemanticScholarApiKey {
+            scholar.clear_cache();
+        }
+        Ok::<(), refpin_backend::BackendError>(())
+    })
+    .await
+    .map_err(|e| format!("delete credential task failed: {e}"))?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -809,6 +829,89 @@ pub async fn open_app_data_dir(paths: State<'_, AppPaths>) -> Result<String, Str
     .map_err(|e| format!("open data dir task failed: {e}"))?
 }
 
+pub fn validate_external_browser_url(raw: &str) -> Result<url::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err("External URL is empty or exceeds 2048 characters.".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '\0' | '\r' | '\n' | '\t'))
+    {
+        return Err("External URL contains forbidden control characters.".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid external URL: {e}"))?;
+    match parsed.scheme() {
+        "https" | "http" => {}
+        scheme => {
+            return Err(format!(
+                "Blocked unsupported external URL scheme '{scheme}'. Only http(s) is allowed."
+            ));
+        }
+    }
+    if parsed.host().is_none() {
+        return Err("External URL must include a valid host.".to_string());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub async fn backend_scholar_search(
+    request: ScholarSearchRequestDto,
+    scholar: State<'_, Arc<ScholarEngine>>,
+) -> Result<ScholarSearchResponseDto, String> {
+    let scholar = Arc::clone(&scholar);
+    tauri::async_runtime::spawn_blocking(move || scholar.search(&request))
+        .await
+        .map_err(|e| format!("scholar search task failed: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn backend_scholar_resolve_oa(
+    doi: String,
+    contact_email: Option<String>,
+    scholar: State<'_, Arc<ScholarEngine>>,
+) -> Result<ScholarOaResolutionDto, String> {
+    let scholar = Arc::clone(&scholar);
+    tauri::async_runtime::spawn_blocking(move || scholar.resolve_oa(&doi, contact_email.as_deref()))
+        .await
+        .map_err(|e| format!("scholar OA resolution task failed: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), String> {
+    let validated = validate_external_browser_url(&url)?;
+    let href = validated.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("explorer.exe")
+                .arg(&href)
+                .spawn()
+                .map_err(|e| format!("open browser: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&href)
+                .spawn()
+                .map_err(|e| format!("open browser: {e}"))?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&href)
+                .spawn()
+                .map_err(|e| format!("open browser: {e}"))?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("open external url task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn append_diagnostic_log(
     level: String,
@@ -897,6 +1000,7 @@ mod tests {
                 external_parser_token: false,
                 webdav_password: false,
                 sync_e2e_passphrase: false,
+                semantic_scholar_api_key: false,
             }
         );
 
@@ -905,6 +1009,9 @@ mod tests {
             .unwrap();
         vault
             .set_secret(CredentialSlot::SyncE2ePassphrase, "passphrase-secret")
+            .unwrap();
+        vault
+            .set_secret(CredentialSlot::SemanticScholarApiKey, "s2-super-secret")
             .unwrap();
 
         let status = read_credential_status(&vault).unwrap();
@@ -915,13 +1022,26 @@ mod tests {
                 external_parser_token: false,
                 webdav_password: false,
                 sync_e2e_passphrase: true,
+                semantic_scholar_api_key: true,
             }
         );
         let serialized = serde_json::to_string(&status).unwrap();
         assert!(!serialized.contains("sk-super-secret"));
         assert!(!serialized.contains("passphrase-secret"));
+        assert!(!serialized.contains("s2-super-secret"));
         assert!(serialized.contains("\"llmApiKey\":true"));
         assert!(serialized.contains("\"syncE2ePassphrase\":true"));
+        assert!(serialized.contains("\"semanticScholarApiKey\":true"));
+    }
+
+    #[test]
+    fn validates_external_browser_url_allowlist() {
+        assert!(validate_external_browser_url("https://scholar.google.com/scholar?q=attention&hl=en").is_ok());
+        assert!(validate_external_browser_url("http://arxiv.org/abs/1706.03762").is_ok());
+        assert!(validate_external_browser_url("file:///C:/Windows/System32/cmd.exe").is_err());
+        assert!(validate_external_browser_url("javascript:alert(1)").is_err());
+        assert!(validate_external_browser_url("https://example.com/a\nb").is_err());
+        assert!(validate_external_browser_url("").is_err());
     }
 
     #[test]

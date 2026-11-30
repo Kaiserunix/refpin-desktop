@@ -9,6 +9,7 @@ use http::{HttpClient, RequestRegistry};
 use refpin_backend::cache::DiskPdfCacheManager;
 use refpin_backend::credentials::{CredentialSlot, CredentialVault, OsKeyringVault};
 use refpin_backend::parser::OnnxDocLayoutParser;
+use refpin_backend::scholar::ScholarEngine;
 use refpin_backend::storage::SqliteStorage;
 use refpin_backend::sync::{LocalFirstSyncEngine, SyncEngine};
 use serde_json::Value;
@@ -171,6 +172,10 @@ pub fn run() {
             let onnx_parser = Arc::new(OnnxDocLayoutParser::new(
                 paths.models_dir.join("doclayout-yolo.onnx"),
             ));
+            let scholar_engine = Arc::new(
+                ScholarEngine::new(Arc::clone(&vault))
+                    .map_err(|e| format!("init scholar engine: {e}"))?,
+            );
 
             app.manage(database);
             app.manage(storage);
@@ -179,6 +184,7 @@ pub fn run() {
             app.manage(sync_engine);
             app.manage(SyncGuard(tokio::sync::Mutex::new(())));
             app.manage(onnx_parser);
+            app.manage(scholar_engine);
             app.manage(paths);
             Ok(())
         })
@@ -222,7 +228,10 @@ pub fn run() {
             commands::backend_enforce_pdf_cache_limit,
             commands::backend_layout_parser_status,
             commands::backend_parse_page_layout,
+            commands::backend_scholar_search,
+            commands::backend_scholar_resolve_oa,
             commands::open_app_data_dir,
+            commands::open_external_url,
             commands::append_diagnostic_log,
         ])
         .run(tauri::generate_context!())

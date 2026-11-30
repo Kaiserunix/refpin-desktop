@@ -16,6 +16,7 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  Search,
   Server,
   Sparkles,
   Trash2,
@@ -24,6 +25,7 @@ import {
 import clsx from 'clsx';
 import {
   TRANSLATE_PRESETS,
+  type AcademicSearchConfig,
   type CloudSyncConfig,
   type LayoutParserConfig,
   type OllamaModelInfo,
@@ -34,6 +36,7 @@ import {
 } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
+import { isValidEzproxyPrefix } from '../../services/academicSearchUtils';
 import { testDesktopTranslation } from '../../services/desktopTranslator';
 import { resolveTermDisplayStyle } from '../../services/termDefinitions';
 import { useOverlayStore } from '../../state/overlayStore';
@@ -41,6 +44,7 @@ import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTranslationStore } from '../../state/translationStore';
 import { ModalDialog } from '../../ui/ModalDialog';
 import { RefPinLogoMark } from '../reader/RefPinLogoMark';
+import { AcademicSearchSettingsPanel } from './AcademicSearchSettingsPanel';
 import { CloudSyncSettingsPanel } from './CloudSyncSettingsPanel';
 import { LayoutEngineSettingsPanel } from './LayoutEngineSettingsPanel';
 
@@ -122,6 +126,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   const titleId = useId();
   const tabTranslationId = useId();
   const tabLayoutId = useId();
+  const tabSearchId = useId();
   const tabSyncId = useId();
   const baseUrlInputRef = useRef<HTMLInputElement>(null);
   const modelInputRef = useRef<HTMLInputElement>(null);
@@ -130,6 +135,8 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   const setTranslateProfile = usePreferencesStore((s) => s.setTranslateProfile);
   const layoutParserConfig = usePreferencesStore((s) => s.layoutParserConfig);
   const setLayoutParserConfig = usePreferencesStore((s) => s.setLayoutParserConfig);
+  const academicSearchConfig = usePreferencesStore((s) => s.academicSearchConfig);
+  const setAcademicSearchConfig = usePreferencesStore((s) => s.setAcademicSearchConfig);
   const cloudSyncConfig = usePreferencesStore((s) => s.cloudSyncConfig);
   const setCloudSyncConfig = usePreferencesStore((s) => s.setCloudSyncConfig);
   const credentialStatus = usePreferencesStore((s) => s.credentialStatus);
@@ -139,6 +146,8 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   const [sectionTab, setSectionTab] = useState<SettingsSectionTab>(initialTab);
   const [draft, setDraft] = useState<TranslateProfile>(profile);
   const [layoutDraft, setLayoutDraft] = useState<LayoutParserConfig>(layoutParserConfig);
+  const [searchDraft, setSearchDraft] = useState<AcademicSearchConfig>(academicSearchConfig);
+  const [searchEzproxyError, setSearchEzproxyError] = useState<string | null>(null);
   const [syncDraft, setSyncDraft] = useState<CloudSyncConfig>(cloudSyncConfig);
   const [e2ePassphrase, setE2ePassphrase] = useState('');
   const draftBaseUrlRef = useRef(profile.apiBaseUrl);
@@ -171,6 +180,8 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     setSectionTab(initialTab);
     setDraft(profile);
     setLayoutDraft(layoutParserConfig);
+    setSearchDraft(academicSearchConfig);
+    setSearchEzproxyError(null);
     setSyncDraft(cloudSyncConfig);
     setE2ePassphrase('');
     setTestResult(null);
@@ -184,7 +195,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         apiKey: profile.apiKey,
       };
     }
-  }, [open, initialTab, profile, layoutParserConfig, cloudSyncConfig, refreshCredentialStatus]);
+  }, [
+    open,
+    initialTab,
+    profile,
+    layoutParserConfig,
+    academicSearchConfig,
+    cloudSyncConfig,
+    refreshCredentialStatus,
+  ]);
 
   const probeOllama = useCallback(async (baseUrl?: string) => {
     setOllamaProbing(true);
@@ -299,11 +318,21 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       return;
     }
 
+    if (searchDraft.ezproxyPrefix.trim() && !isValidEzproxyPrefix(searchDraft.ezproxyPrefix)) {
+      setSearchEzproxyError(t('searchSettings.ezproxyInvalid'));
+      if (sectionTab !== 'search') {
+        setSectionTab('search');
+      }
+      return;
+    }
+
     setValidationError(null);
+    setSearchEzproxyError(null);
     const rubyTermMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
     const isDesktop = desktopAdapter.isDesktop();
     const llmSecret = draft.providerKind === 'ollama' ? '' : draft.apiKey.trim();
     const parserSecret = layoutDraft.externalApiKey.trim();
+    const s2Secret = searchDraft.semanticScholarApiKey.trim();
     const webdavSecret = syncDraft.webdavPassword.trim();
     const e2eSecret = e2ePassphrase.trim();
 
@@ -312,6 +341,9 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       if (llmSecret) writes.push(desktopAdapter.setCredential('llm_api_key', llmSecret));
       if (parserSecret) {
         writes.push(desktopAdapter.setCredential('external_parser_token', parserSecret));
+      }
+      if (s2Secret) {
+        writes.push(desktopAdapter.setCredential('semantic_scholar_api_key', s2Secret));
       }
       if (webdavSecret) {
         writes.push(desktopAdapter.setCredential('webdav_password', webdavSecret));
@@ -345,6 +377,9 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     }
     setLayoutParserConfig(
       isDesktop ? { ...layoutDraft, externalApiKey: '' } : layoutDraft,
+    );
+    setAcademicSearchConfig(
+      isDesktop ? { ...searchDraft, semanticScholarApiKey: '' } : searchDraft,
     );
     setCloudSyncConfig(
       isDesktop ? { ...syncDraft, webdavPassword: '' } : syncDraft,
@@ -476,6 +511,12 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   icon: Layers,
                 },
                 {
+                  id: 'search' as const,
+                  htmlId: tabSearchId,
+                  label: t('settings.tabSearch'),
+                  icon: Search,
+                },
+                {
                   id: 'sync' as const,
                   htmlId: tabSyncId,
                   label: t('settings.tabSync'),
@@ -544,6 +585,28 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
               onClearStoredToken={async () => {
                 await desktopAdapter.deleteCredential('external_parser_token').catch(() => {});
                 setLayoutDraft((prev) => ({ ...prev, externalApiKey: '' }));
+                await refreshCredentialStatus();
+                showToast(t('settings.keyCleared'));
+              }}
+            />
+          )}
+        </div>
+
+        <div
+          role="tabpanel"
+          aria-labelledby={tabSearchId}
+          hidden={sectionTab !== 'search'}
+        >
+          {sectionTab === 'search' && (
+            <AcademicSearchSettingsPanel
+              draft={searchDraft}
+              onChange={setSearchDraft}
+              hasStoredS2Key={Boolean(credentialStatus.semanticScholarApiKey)}
+              ezproxyError={searchEzproxyError}
+              onClearEzproxyError={() => setSearchEzproxyError(null)}
+              onClearStoredS2Key={async () => {
+                await desktopAdapter.deleteCredential('semantic_scholar_api_key').catch(() => {});
+                setSearchDraft((prev) => ({ ...prev, semanticScholarApiKey: '' }));
                 await refreshCredentialStatus();
                 showToast(t('settings.keyCleared'));
               }}

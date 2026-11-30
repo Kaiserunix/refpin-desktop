@@ -399,7 +399,7 @@ describe('Wave 1 Hydrogen Workspace, Translation, Settings & Popover Fixes', () 
     });
 
     // Cloud Sync WebDAV password label does not truncate
-    const syncTab = Array.from(container.querySelectorAll<HTMLButtonElement>('.refpin-tab-btn'))[2];
+    const syncTab = Array.from(container.querySelectorAll<HTMLButtonElement>('.refpin-tab-btn'))[3];
     act(() => {
       syncTab.click();
     });

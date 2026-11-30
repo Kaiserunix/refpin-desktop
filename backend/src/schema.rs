@@ -131,6 +131,107 @@ pub struct PdfCacheStatsDto {
     pub max_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScholarSource {
+    Openalex,
+    SemanticScholar,
+    Arxiv,
+    Crossref,
+    Unpaywall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScholarSortMode {
+    #[default]
+    Relevance,
+    Citations,
+    Newest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScholarSearchMode {
+    #[default]
+    Auto,
+    Keywords,
+    Doi,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarSearchRequestDto {
+    pub query: String,
+    #[serde(default)]
+    pub mode: ScholarSearchMode,
+    #[serde(default)]
+    pub sort: ScholarSortMode,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub contact_email: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarPaperHitDto {
+    pub id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub year: Option<u16>,
+    pub venue: Option<String>,
+    pub cited_by_count: Option<u64>,
+    pub doi: Option<String>,
+    pub arxiv_id: Option<String>,
+    pub open_access_pdf_url: Option<String>,
+    pub landing_url: Option<String>,
+    pub abstract_snippet: Option<String>,
+    pub bibtex: String,
+    pub sources: Vec<ScholarSource>,
+    pub relevance_score: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarSourceStatusDto {
+    pub source: ScholarSource,
+    pub ok: bool,
+    pub hit_count: usize,
+    pub rate_limited: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarSearchResponseDto {
+    pub query: String,
+    pub mode: ScholarSearchMode,
+    pub hits: Vec<ScholarPaperHitDto>,
+    pub source_statuses: Vec<ScholarSourceStatusDto>,
+    pub from_cache: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScholarOaResolutionDto {
+    pub doi: String,
+    pub open_access_pdf_url: Option<String>,
+    pub landing_url: Option<String>,
+    pub source: Option<ScholarSource>,
+    pub is_oa: bool,
+    pub from_cache: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcademicSearchConfigDto {
+    pub enabled: bool,
+    pub contact_email: String,
+    pub ezproxy_prefix: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

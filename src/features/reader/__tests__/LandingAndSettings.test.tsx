@@ -143,7 +143,7 @@ describe('LandingView & Unified Settings UI', () => {
     );
 
     const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('.refpin-tab-btn'));
-    expect(tabs.length).toBe(3);
+    expect(tabs.length).toBe(4);
     expect(tabs[1].getAttribute('aria-selected')).toBe('true');
 
     // Select External API layout engine card and choose BabelDOC preset
@@ -162,9 +162,9 @@ describe('LandingView & Unified Settings UI', () => {
 
     // Switch to Cloud Sync tab and select WebDAV mode
     act(() => {
-      tabs[2].click();
+      tabs[3].click();
     });
-    expect(tabs[2].getAttribute('aria-selected')).toBe('true');
+    expect(tabs[3].getAttribute('aria-selected')).toBe('true');
     const syncRadios = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
     expect(syncRadios.length).toBe(3);
     act(() => {
@@ -939,7 +939,7 @@ describe('LandingView & Unified Settings UI', () => {
     const sectionTabs = Array.from(
       settingsView.container.querySelectorAll<HTMLButtonElement>('.refpin-tab-btn'),
     );
-    expect(sectionTabs).toHaveLength(3);
+    expect(sectionTabs).toHaveLength(4);
     act(() => {
       sectionTabs[0].focus();
       sectionTabs[0].dispatchEvent(
