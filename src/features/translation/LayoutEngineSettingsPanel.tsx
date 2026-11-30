@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Check, Cloud, Cpu, Loader2, RefreshCw, Sparkles, Zap } from 'lucide-react';
+import { useState } from 'react';
+import { Check, Cloud, Cpu, Loader2, Zap } from 'lucide-react';
 import clsx from 'clsx';
 import type {
   ExternalParserPreset,
   LayoutEngineKind,
   LayoutParserConfig,
-  LayoutParserStatus,
 } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
+
+import { LayoutModelSettings } from './LayoutModelSettings';
 
 interface LayoutEngineSettingsPanelProps {
   draft: LayoutParserConfig;
@@ -43,58 +44,8 @@ export function LayoutEngineSettingsPanel({
   const { locale, t } = useI18n();
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [checkingOnnx, setCheckingOnnx] = useState(false);
-  const [onnxStatus, setOnnxStatus] = useState<LayoutParserStatus | null>(null);
-  const [onnxNotice, setOnnxNotice] = useState<string | null>(null);
-  const isDesktop = desktopAdapter.isDesktop();
-
-  const refreshOnnxStatus = useCallback(async (showMessage: boolean) => {
-    if (!isDesktop) {
-      if (showMessage) setOnnxNotice(t('sync.desktopOnly'));
-      return;
-    }
-    setCheckingOnnx(true);
-    try {
-      const status = await desktopAdapter.getLayoutParserStatus();
-      setOnnxStatus(status);
-      if (status.onnxModelReady !== draft.onnxModelReady) {
-        onChange({ ...draft, onnxModelReady: status.onnxModelReady });
-      }
-      if (showMessage) {
-        if (!status.onnxCompiled) {
-          setOnnxNotice(t('layout.onnxFeatureDisabled'));
-        } else if (status.onnxModelReady) {
-          setOnnxNotice(t('layout.onnxCompiledReady'));
-        } else {
-          setOnnxNotice(t('layout.onnxModelMissing', { path: status.modelPath }));
-        }
-      }
-    } catch (err) {
-      if (showMessage) {
-        setOnnxNotice(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      setCheckingOnnx(false);
-    }
-  }, [draft, isDesktop, onChange, t]);
-
-  useEffect(() => {
-    if (!isDesktop) return;
-    let active = true;
-    void desktopAdapter
-      .getLayoutParserStatus()
-      .then((status) => {
-        if (active) setOnnxStatus(status);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [isDesktop]);
-
   const selectEngine = (engine: LayoutEngineKind) => {
     setProbeResult(null);
-    setOnnxNotice(null);
     onChange({ ...draft, engine });
   };
 
@@ -259,39 +210,7 @@ export function LayoutEngineSettingsPanel({
 
               {/* Progressive disclosure: Local ONNX details */}
               {selected && kind === 'local_onnx' && (
-                <div className="border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--paper-ink-2)]">
-                      <Sparkles className="h-3 w-3 text-paper-gold" />
-                      {onnxStatus?.onnxCompiled && onnxStatus.onnxModelReady
-                        ? t('layout.onnxCompiledReady')
-                        : draft.onnxModelReady
-                          ? t('layout.onnxReady')
-                          : 'DocLayout-YOLO · ONNX Runtime'}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={checkingOnnx}
-                      onClick={() => void refreshOnnxStatus(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/85 px-2.5 py-1 text-[11px] font-medium text-paper-ink transition-colors hover:border-[color:var(--amber-line)] disabled:opacity-50"
-                    >
-                      {checkingOnnx ? (
-                        <Loader2 className="h-3 w-3 animate-spin text-paper-gold" />
-                      ) : (
-                        <RefreshCw className="h-3 w-3 text-paper-gold" />
-                      )}
-                      {t('layout.onnxCheckStatus')}
-                    </button>
-                  </div>
-                  {onnxNotice && (
-                    <p
-                      role="status"
-                      className="mt-2 break-all rounded-lg border border-[color:var(--hairline)] bg-paper-card/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--paper-ink-2)]"
-                    >
-                      {onnxNotice}
-                    </p>
-                  )}
-                </div>
+                <LayoutModelSettings draft={draft} onChange={onChange} />
               )}
 
               {/* Progressive disclosure: External MinerU / BabelDOC / Docling details */}

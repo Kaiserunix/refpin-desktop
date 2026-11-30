@@ -3,7 +3,9 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { NormalizedRect, PaperAsset } from '../types/paper';
 import type { LinesByPage, RefRange, TextLine } from './types';
 import { parseCaptionLabel, parseStructureHeading } from './captionLabel';
-import { clamp, clampRect, isInsideRefRange, isTwoColumnPage } from './utils';
+import { clamp, clampRect, unionRect, isInsideRefRange, isTwoColumnPage } from './utils';
+import { columnGutters, captionGutterBand } from './columnGutters';
+import { equationExtent } from './layoutZones';
 
 /** 离屏渲染倍率：2.0 保证钉板与灯箱里的图足够清晰 */
 const RENDER_SCALE = 2;
@@ -390,6 +392,7 @@ function collectCaptions(
     const ordered = [...lines].sort(
       (a, b) => a.baseline - b.baseline || a.rect.x - b.rect.x,
     );
+    const gutters = columnGutters(lines);
     const captionLineSet = new Set<TextLine>();
 
     for (let i = 0; i < ordered.length; i += 1) {
@@ -447,7 +450,9 @@ function collectCaptions(
 
       const top = Math.min(...group.map((item) => item.rect.y));
       const bottom = Math.max(...group.map((item) => item.rect.y + item.rect.height));
-      const [left, right] = captionColumnBand(group, ordered, isTwoCol);
+      const [left, right] = gutters.length === 2
+        ? captionGutterBand(group.reduce((rect, l) => unionRect(rect,l.rect), line.rect), gutters)
+        : captionColumnBand(group, ordered, isTwoCol);
 
       captions.push({
         key,
@@ -588,19 +593,23 @@ export async function extractAssets(
     signal?.throwIfAborted();
     const pageNumber = Number(pageKey);
     const pageIsTwoCol = isTwoColumnPage(lines);
+    const gutters = columnGutters(lines);
     for (const line of lines) {
       if (
         isInsideRefRange(pageNumber, line.rect.y + line.rect.height / 2, options.refRange)
       ) {
         continue;
       }
-      const hit = line.text.trim().match(/^[(（](\d{1,3})[)）]$/);
+      const hit = line.text.trim().match(/^[(（](\d{1,3}[a-z]?)[)）]$/);
       if (!hit) continue;
       const center = line.rect.x + line.rect.width / 2;
 
       // 公式编号永远靠右：单栏页取通栏，双栏页按编号所在半页取对应栏
       let band: [number, number];
-      if (!pageIsTwoCol) {
+      if (gutters.length === 2) {
+        band = captionGutterBand(line.rect, gutters);
+        if (center < band[0] + (band[1] - band[0]) * 0.68) continue;
+      } else if (!pageIsTwoCol) {
         if (center < 0.55) continue;
         band = [0.05, 0.95];
       } else {
@@ -745,6 +754,8 @@ export async function extractAssets(
       }
 
       const evaluateDirection = (dir: 'up' | 'down'): EvaluatedBand | null => {
+        if (dir === 'up' ? captionTopPx - 4 <= limitTop * bitmap.height :
+          captionBottomPx + 4 >= limitBottom * bitmap.height) return null;
         const raw =
           dir === 'up'
             ? scanContentBand(bitmap, x0, x1, captionTopPx - 4, Math.floor(limitTop * bitmap.height))
@@ -752,15 +763,30 @@ export async function extractAssets(
         if (!raw) return null;
         let y0 = raw.top;
         let y1 = raw.bottom;
+        // Include nearby subpanel tags separated from the diagram by a blank
+        // strip. Stop at the same prose/caption guards as the pixel scan.
+        for (const line of pageLines) {
+          if (!/^\([a-z]\)(?:\s.{0,28})?$/.test(line.text.trim()) || !overlapsBand(caption.left, caption.right, line)) continue;
+          const top = Math.floor(line.rect.y * bitmap.height);
+          const bottom = Math.ceil((line.rect.y + line.rect.height) * bitmap.height);
+          if (top < (dir === 'up' ? limitTop * bitmap.height : captionBottomPx) ||
+              bottom > (dir === 'up' ? captionTopPx : limitBottom * bitmap.height)) continue;
+          if (top <= y1 + 2 * BLANK_BAND_PX && bottom >= y0 - 2 * BLANK_BAND_PX) {
+            y0 = Math.min(y0, top);
+            y1 = Math.max(y1, bottom);
+          }
+        }
         if (dir === 'up') y1 = Math.min(y1, captionTopPx - 2);
         if (dir === 'down') y0 = Math.max(y0, captionBottomPx + 2);
         if (y1 <= y0) return null;
 
         const horizontal = trimHorizontal(bitmap, x0, x1, y0, y1);
-        const left = Math.max(0, (horizontal?.left ?? x0) - PAD_PX);
-        const right = Math.min(bitmap.width, (horizontal?.right ?? x1) + PAD_PX);
-        const top = Math.max(0, y0 - PAD_PX);
-        const bottom = Math.min(bitmap.height, y1 + PAD_PX);
+        const left = Math.max(x0, (horizontal?.left ?? x0) - PAD_PX);
+        const right = Math.min(x1, (horizontal?.right ?? x1) + PAD_PX);
+        // Keep the scan inset, but allow padding out to actual neighbouring
+        // text bounds. Thin axes and anti-aliased strokes live in that inset.
+        const top = Math.max(0, Math.ceil(topBoundary * bitmap.height), y0 - PAD_PX);
+        const bottom = Math.min(bitmap.height, Math.floor(bottomBoundary * bitmap.height), y1 + PAD_PX);
         const width = right - left;
         const height = bottom - top;
         if (width < 40 || height < 30) return null;
@@ -913,8 +939,10 @@ export async function extractAssets(
       signal?.throwIfAborted();
       const [colLeft, colRight] = candidate.band;
 
-      const y0 = Math.max(0, candidate.line.rect.y - 0.03);
-      const y1 = Math.min(1, candidate.line.rect.y + candidate.line.rect.height + 0.03);
+      const formula = equationExtent(candidate.line.rect, linesByPage[pageNumber] ?? [], candidate.band);
+      const y0 = Math.max(0, Math.min(candidate.line.rect.y - 0.03, formula.y - 0.004));
+      const y1 = Math.min(1, Math.max(candidate.line.rect.y + candidate.line.rect.height + 0.03,
+        formula.y + formula.height + 0.004));
       const pxY0 = Math.floor(y0 * bitmap.height);
       const pxY1 = Math.ceil(y1 * bitmap.height);
       const pxX0 = Math.floor(colLeft * bitmap.width);

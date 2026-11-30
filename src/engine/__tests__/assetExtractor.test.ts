@@ -198,6 +198,30 @@ describe('caption labels, CVPR bottom tables, and half-page column clamp', () =>
     return { doc };
   }
 
+  it('uses the lower band for a top-captioned table and isolates two stacked figures', async () => {
+    const { doc } = setupBoxCanvas([
+      { x0:0.10, x1:0.82, y0:0.16, y1:0.255, rules:[0.16,0.20,0.255] },
+      { x0:0.10, x1:0.82, y0:0.36, y1:0.48 },
+      { x0:0.10, x1:0.82, y0:0.62, y1:0.76 },
+    ]);
+    const lines = [
+      textLine('Table 1. Results on all folds',{y:0.10,width:0.61}),
+      textLine('including held-out datasets.',{y:0.117,width:0.57}),
+      textLine('We now compare the two algorithms.',{y:0.29,width:0.68}),
+      textLine('(a)',{y:0.482,width:0.03,x:0.2}),
+      textLine('Figure 1. First diagram.',{y:0.515,width:0.62}),
+      textLine('Figure 2. Second diagram.',{y:0.795,width:0.62}),
+      textLine('Body prose resumes below the figures.',{y:0.85,width:0.70}),
+    ];
+    const assets = await extractAssets(doc,{1:lines});
+    expect(assets['tab-1'].caption).toContain('including held-out datasets.');
+    for (const [key,top,bottom] of [['tab-1',0.129,0.29],['fig-1',0.30,0.515],['fig-2',0.53,0.795]] as const) {
+      const rect=assets[key].cropRect;
+      expect(rect.y).toBeGreaterThanOrEqual(top);
+      expect(rect.y+rect.height).toBeLessThanOrEqual(bottom);
+    }
+  });
+
   it('rescues CVPR bottom-captioned tables by scanning upward when table ink and rules lie above the caption', async () => {
     const { doc } = setupBoxCanvas([
       { x0: 0.08, x1: 0.45, y0: 0.12, y1: 0.25, rules: [0.12, 0.16, 0.25] },

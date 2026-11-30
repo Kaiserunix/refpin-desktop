@@ -7,7 +7,8 @@ import type {
   RefRange,
   RichSegment,
 } from '../types/paper';
-import { parseCaptionLabel } from './captionLabel';
+import { columnGutters, columnRuns } from './columnGutters';
+import { parseCaptionLabel, parseStructureHeading } from './captionLabel';
 import {
   collectPageCaptions,
   detectPageLayoutZones,
@@ -182,7 +183,8 @@ function mergeLinesToText(lines: ParagraphLine[]): string {
     if (!acc) {
       acc = t;
     } else if (/[A-Za-z]-$/.test(acc) && /^[a-z]/.test(t)) {
-      acc = acc.slice(0, -1) + t;
+      const compound = /(?:\bself|\bwell|\bcross|\bstate-of-the|\b\w+-[a-z]+)-$/i.test(acc);
+      acc = (compound ? acc : acc.slice(0, -1)) + t;
     } else if (/[\u4e00-\u9fa5]$/.test(acc) && /^[\u4e00-\u9fa5]/.test(t)) {
       acc += t;
     } else {
@@ -244,6 +246,7 @@ export function isHeadingText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 100) return false;
   if (/[,;，；]$/.test(trimmed)) return false;
+  if (/^(?:Theorem|Lemma|Algorithm|Proposition|Corollary)\s+\d/.test(trimmed) && parseStructureHeading(trimmed)) return true;
   if (NAMED_HEADING_RE.test(trimmed)) return true;
   if (NUMBERED_HEADING_RE.test(trimmed)) {
     // 排除像 "10.5% accuracy was observed." 这类句末带句号的完整正文句
@@ -510,7 +513,8 @@ export function groupParagraphBlocks(
       !heightJump &&
       !/[.!?。！？:]$/.test(prevText);
 
-    const startsSpecial =
+    const startsListItem = /^(?:[•●▪◦]|[-–]|\d{1,3}[)]|\([a-z\d]{1,3}\)|\d{1,3}\.)\s+\S/.test(lineText);
+    const startsSpecial = startsListItem ||
       (!isWrappedCaptionFalsePositive && (isCaptionText(lineText) || lineIsMarkedCaption)) ||
       (!bucketIsCaption && isHeadingText(lineText));
     const prevWasSpecial = bucket.length === 1 && !bucketIsCaption && isHeadingText(prevText);
@@ -528,8 +532,8 @@ export function groupParagraphBlocks(
     const startsFootnote =
       !bucketIsCaption &&
       line.rect.y > 0.72 &&
-      gap > avgHeight * 0.45 &&
-      /^\d{1,2}[A-Z]/.test(lineText);
+      (gap > avgHeight * 0.45 || line.rect.height < prev.rect.height * 0.91) &&
+      /^(?:\d{1,2}\s*[A-Z]|[¹²³⁴⁵⁶⁷⁸⁹*†‡]\s*\p{L})/u.test(lineText);
 
     if (
       (forExplanation && line.rect.y + avgHeight * 0.5 < prev.rect.y) ||
@@ -582,7 +586,7 @@ export function attachSafeSlotRects(
     let slotWidth = block.rect.width;
 
     // Give single-line headings clean horizontal room inside their own column when unobstructed
-    if (block.isHeading && block.lineCount === 1) {
+    if (block.column && block.isHeading && block.lineCount === 1) {
       const targetRight =
         block.column === 'left'
           ? Math.min(0.495, colRight.left)
@@ -765,7 +769,11 @@ export async function extractPdfPageBlocks(
   };
 
   let blocks: PdfParagraphBlock[];
-  if (!layoutZones.isTwoCol) {
+  const gutters = columnGutters(lines);
+  if (gutters.length === 2 || (gutters.length === 1 && (!layoutZones.isTwoCol || Math.abs(gutters[0] - 0.5) > 0.035))) {
+    blocks = columnRuns(activeLines, gutters).flatMap((run, i) =>
+      groupParagraphBlocks(run.lines, pageNumber, `col${run.column}-band${i}`, false, commonOpts));
+  } else if (!layoutZones.isTwoCol) {
     blocks = groupParagraphBlocks(activeLines, pageNumber, 'all', false, {
       ...commonOpts,
       column: 'full',

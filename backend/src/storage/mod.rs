@@ -1,7 +1,9 @@
 mod timestamps;
 pub(crate) use timestamps::legacy_timestamps;
 mod canvas;
+mod layout_cache;
 mod migrations;
+pub use layout_cache::LayoutCacheKey;
 mod pages;
 mod papers;
 #[cfg(test)]

@@ -29,3 +29,10 @@ tokio = { version = "1", features = ["sync", "time", "net", "macros", "rt"] }
 futures-util = "0.3"
 sha2 = "0.10"
 url = "2"
+
+# The desktop binaries load ONNX Runtime on demand. Optimize the packaged code for size.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"

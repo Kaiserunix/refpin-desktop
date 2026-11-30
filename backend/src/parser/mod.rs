@@ -1,4 +1,6 @@
 pub mod external_api;
+pub mod model_manager;
+pub mod queue;
 pub mod onnx_doclayout;
 
 pub use external_api::ExternalLayoutApiParser;

@@ -8,7 +8,7 @@ use db::Database;
 use http::{HttpClient, RequestRegistry};
 use refpin_backend::cache::DiskPdfCacheManager;
 use refpin_backend::credentials::{CredentialSlot, CredentialVault, OsKeyringVault};
-use refpin_backend::parser::OnnxDocLayoutParser;
+use refpin_backend::parser::{model_manager::ModelManager, queue::LayoutQueue};
 use refpin_backend::scholar::ScholarEngine;
 use refpin_backend::storage::SqliteStorage;
 use refpin_backend::sync::{LocalFirstSyncEngine, SyncEngine};
@@ -24,19 +24,16 @@ pub struct AppPaths {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
     pub pdf_cache_dir: PathBuf,
-    pub models_dir: PathBuf,
 }
 
 impl AppPaths {
     pub fn from_data_dir(data_dir: PathBuf) -> Self {
         let db_path = data_dir.join("refpin.db");
         let pdf_cache_dir = data_dir.join("pdf_cache");
-        let models_dir = data_dir.join("models");
         Self {
             data_dir,
             db_path,
             pdf_cache_dir,
-            models_dir,
         }
     }
 }
@@ -158,7 +155,8 @@ pub fn run() {
             );
 
             let storage = Arc::new(
-                SqliteStorage::open(&paths.db_path).map_err(|e| format!("open backend storage: {e}"))?,
+                SqliteStorage::open(&paths.db_path)
+                    .map_err(|e| format!("open backend storage: {e}"))?,
             );
             let vault: Arc<dyn CredentialVault> = Arc::new(OsKeyringVault::new());
             migrate_legacy_kv_credentials(&storage, vault.as_ref());
@@ -168,9 +166,9 @@ pub fn run() {
                 LocalFirstSyncEngine::new(Arc::clone(&vault))
                     .map_err(|e| format!("init sync engine: {e}"))?,
             );
-            let onnx_parser = Arc::new(OnnxDocLayoutParser::new(
-                paths.models_dir.join("doclayout-yolo.onnx"),
-            ));
+            let models = Arc::new(ModelManager::new(&paths.data_dir));
+            app.manage(models);
+            app.manage(LayoutQueue::default());
             let scholar_engine = Arc::new(
                 ScholarEngine::new(Arc::clone(&vault))
                     .map_err(|e| format!("init scholar engine: {e}"))?,
@@ -181,7 +179,6 @@ pub fn run() {
             app.manage(pdf_cache);
             app.manage(sync_engine);
             app.manage(SyncGuard(tokio::sync::Mutex::new(())));
-            app.manage(onnx_parser);
             app.manage(scholar_engine);
             app.manage(paths);
             Ok(())
@@ -229,6 +226,15 @@ pub fn run() {
             commands::backend_pdf_cache_stats,
             commands::backend_clear_pdf_cache,
             commands::backend_enforce_pdf_cache_limit,
+            commands::layout_model_status,
+            commands::layout_model_download,
+            commands::layout_model_cancel,
+            commands::layout_model_delete,
+            commands::layout_cache_get,
+            commands::layout_cache_put,
+            commands::layout_cache_clear,
+            commands::layout_parse_enqueue,
+            commands::layout_parse_cancel,
             commands::backend_layout_parser_status,
             commands::backend_parse_page_layout,
             commands::backend_scholar_search,

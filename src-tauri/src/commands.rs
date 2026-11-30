@@ -9,14 +9,17 @@ use crate::{AppPaths, SyncGuard};
 use refpin_backend::cache::{DiskPdfCacheManager, PdfCacheManager, DEFAULT_MAX_PDF_CACHE_BYTES};
 use refpin_backend::credentials::{CredentialSlot, CredentialVault};
 use refpin_backend::parser::{
-    ExternalLayoutApiParser, LayoutParserBackend, OnnxDocLayoutParser, PageParseRequest,
+    model_manager::{ModelManager, ModelStatus},
+    queue::{LayoutQueue, Priority},
 };
+use refpin_backend::parser::{ExternalLayoutApiParser, LayoutParserBackend, PageParseRequest};
 use refpin_backend::schema::{
     CloudSyncConfigDto, FullTextSearchHitDto, LayoutEngineKind, LayoutParserConfigDto,
     PaperTermRecordDto, ParsedPageLayoutDto, PdfCacheStatsDto, ScholarOaResolutionDto,
     ScholarSearchRequestDto, ScholarSearchResponseDto, SyncReportDto,
 };
 use refpin_backend::scholar::ScholarEngine;
+use refpin_backend::storage::LayoutCacheKey;
 use refpin_backend::storage::{
     CanvasState, FullTextSearchStore, PageHit, PageInput, PaperTermsStore, SqliteStorage,
 };
@@ -28,7 +31,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::ipc::{InvokeBody, Request as IpcRequest, Response as IpcResponse};
-use tauri::State;
+use tauri::{Emitter, State};
 
 const MAX_LOCAL_PDF_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
@@ -54,11 +57,18 @@ pub struct LayoutParserStatusDto {
     pub onnx_compiled: bool,
     pub onnx_model_ready: bool,
     pub model_path: String,
+    pub model_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayoutParseHeaderDto {
+    #[serde(default)]
+    pub priority: Priority,
+    #[serde(default)]
+    pub parser_key: String,
+    #[serde(default)]
+    pub render_fingerprint: String,
     pub config: LayoutParserConfigDto,
     pub paper_hash: String,
     pub page_number: u32,
@@ -769,24 +779,34 @@ pub async fn backend_enforce_pdf_cache_limit(
 
 #[tauri::command]
 pub async fn backend_layout_parser_status(
-    onnx_parser: State<'_, Arc<OnnxDocLayoutParser>>,
+    models: State<'_, Arc<ModelManager>>,
 ) -> Result<LayoutParserStatusDto, String> {
-    let onnx_parser = Arc::clone(&onnx_parser);
-    tauri::async_runtime::spawn_blocking(move || LayoutParserStatusDto {
-        onnx_compiled: cfg!(feature = "onnx-runtime"),
-        onnx_model_ready: onnx_parser.is_ready(),
-        model_path: onnx_parser.model_path().to_string_lossy().into_owned(),
+    let status = layout_model_status(models).await?;
+    Ok(LayoutParserStatusDto {
+        onnx_compiled: status.onnx_runtime_compiled,
+        onnx_model_ready: status.status == "installed" && status.runtime_ready,
+        model_path: status.local_path.to_string_lossy().into_owned(),
+        model_sha256: status.sha256,
     })
-    .await
-    .map_err(|e| format!("layout parser status task failed: {e}"))
 }
 
 #[tauri::command]
 pub async fn backend_parse_page_layout(
     request: IpcRequest<'_>,
     vault: State<'_, Arc<dyn CredentialVault>>,
-    onnx_parser: State<'_, Arc<OnnxDocLayoutParser>>,
+    onnx_parser: State<'_, Arc<ModelManager>>,
 ) -> Result<ParsedPageLayoutDto, String> {
+    let (meta, page_request) = layout_request(&request)?;
+    let parser = select_parser(meta.config, Arc::clone(&vault), Arc::clone(&onnx_parser))?;
+    tauri::async_runtime::spawn_blocking(move || parser.parse_page(&page_request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+fn layout_request(
+    request: &IpcRequest<'_>,
+) -> Result<(LayoutParseHeaderDto, PageParseRequest), String> {
     let png_bytes = match request.body() {
         InvokeBody::Raw(bytes) => bytes.clone(),
         InvokeBody::Json(_) => {
@@ -805,30 +825,154 @@ pub async fn backend_parse_page_layout(
     validate_layout_parse_input(&meta, &png_bytes)?;
 
     let page_request = PageParseRequest {
-        paper_hash: meta.paper_hash,
+        paper_hash: meta.paper_hash.clone(),
         page_number: meta.page_number,
         page_png_bytes: png_bytes,
         page_width_pt: meta.page_width_pt,
         page_height_pt: meta.page_height_pt,
     };
-    let config = meta.config;
-    let vault = Arc::clone(&vault);
-    let onnx_parser = Arc::clone(&onnx_parser);
+    Ok((meta, page_request))
+}
 
-    tauri::async_runtime::spawn_blocking(move || match config.engine {
-        LayoutEngineKind::ExternalApi => {
+fn select_parser(
+    config: LayoutParserConfigDto,
+    vault: Arc<dyn CredentialVault>,
+    onnx: Arc<ModelManager>,
+) -> Result<Arc<dyn LayoutParserBackend>, String> {
+    match config.engine {
+        LayoutEngineKind::ExternalApi => Ok(Arc::new(
             ExternalLayoutApiParser::new(config.external_preset, config.external_endpoint)
-                .with_vault(vault)
-                .parse_page(&page_request)
-        }
-        LayoutEngineKind::LocalOnnx => onnx_parser.parse_page(&page_request),
-        LayoutEngineKind::Builtin => Err(refpin_backend::BackendError::InvalidInput(
-            "builtin layout engine runs in frontend".to_string(),
+                .with_vault(vault),
         )),
+        LayoutEngineKind::LocalOnnx => Ok(onnx),
+        LayoutEngineKind::Builtin => Err("Builtin layout runs in the reader".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn layout_model_status(
+    models: State<'_, Arc<ModelManager>>,
+) -> Result<ModelStatus, String> {
+    let models = models.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || models.status())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn layout_model_download(
+    app: tauri::AppHandle,
+    models: State<'_, Arc<ModelManager>>,
+    custom_url: Option<String>,
+) -> Result<(), String> {
+    models
+        .download(custom_url, |p| {
+            let _ = app.emit("layout-model-download-progress", p);
+        })
+        .await
+}
+#[tauri::command]
+pub fn layout_model_cancel(models: State<'_, Arc<ModelManager>>) {
+    models.cancel();
+}
+#[tauri::command]
+pub async fn layout_model_delete(models: State<'_, Arc<ModelManager>>) -> Result<(), String> {
+    let models = models.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || models.delete())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn layout_cache_get(
+    storage: State<'_, Arc<SqliteStorage>>,
+    key: LayoutCacheKey,
+) -> Result<Option<ParsedPageLayoutDto>, String> {
+    let db = storage.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.layout_cache_get(&key))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn layout_cache_put(
+    storage: State<'_, Arc<SqliteStorage>>,
+    key: LayoutCacheKey,
+    page: ParsedPageLayoutDto,
+) -> Result<(), String> {
+    let db = storage.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.layout_cache_put(&key, &page))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn layout_cache_clear(
+    storage: State<'_, Arc<SqliteStorage>>,
+    queue: State<'_, LayoutQueue>,
+    paper_hash: Option<String>,
+) -> Result<(), String> {
+    let queue = queue.inner().clone();
+    let db = storage.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        queue.cancel(paper_hash.as_deref());
+        db.layout_cache_clear(paper_hash.as_deref())
     })
     .await
-    .map_err(|e| format!("parse page layout task failed: {e}"))?
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn layout_parse_cancel(
+    queue: State<'_, LayoutQueue>,
+    paper_hash: String,
+) -> Result<(), String> {
+    let queue = queue.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || queue.cancel(Some(&paper_hash)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn layout_parse_enqueue(
+    app: tauri::AppHandle,
+    request: IpcRequest<'_>,
+    queue: State<'_, LayoutQueue>,
+    storage: State<'_, Arc<SqliteStorage>>,
+    vault: State<'_, Arc<dyn CredentialVault>>,
+    onnx_parser: State<'_, Arc<ModelManager>>,
+) -> Result<ParsedPageLayoutDto, String> {
+    let (meta, req) = layout_request(&request)?;
+    let parser = select_parser(meta.config, Arc::clone(&vault), Arc::clone(&onnx_parser))?;
+    let key = LayoutCacheKey {
+        paper_hash: meta.paper_hash,
+        page_number: meta.page_number,
+        parser_key: meta.parser_key,
+        render_fingerprint: meta.render_fingerprint,
+    };
+    if key.page_number == 0 || key.parser_key.is_empty() || key.render_fingerprint.is_empty() {
+        return Err("Missing layout cache identity".into());
+    }
+    let parser_key = key.parser_key.clone();
+    let fingerprint = key.render_fingerprint.clone();
+    queue
+        .parse(
+            storage.inner().clone(),
+            key,
+            meta.priority,
+            req.page_png_bytes.len(),
+            move || parser.parse_page(&req).map_err(|e| e.to_string()),
+            move |reply| {
+                let page = &reply.page;
+                let _ = app.emit(
+                    "layout-page-parsed",
+                    serde_json::json!({
+                        "paperHash": page.paper_hash, "pageNumber": page.page_number,
+                        "zones": page.zones, "source": page.engine, "fromCache": reply.from_cache,
+                        "parserKey": parser_key, "renderFingerprint": fingerprint
+                    }),
+                );
+            },
+        )
+        .await
 }
 
 #[tauri::command]

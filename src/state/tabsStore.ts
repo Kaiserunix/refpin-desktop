@@ -609,6 +609,7 @@ interface TabsState {
   setPaperTerms: (tabId: string, terms: PaperTermRecord[]) => void;
   upsertPaperTermLocal: (tabId: string, record: PaperTermRecord) => void;
   deletePaperTermLocal: (tabId: string, term: string) => void;
+  resetVisualZones: (tabId: string) => void;
   setPageLayoutZones: (tabId: string, pageNumber: number, pageZones: PageLayoutZones) => void;
 }
 
@@ -681,6 +682,9 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     const target = tabs[index];
     clearTabAutoPlacedPins(tabId);
     if (target.paperHash) {
+      if (!tabs.some(other => other.id !== tabId && other.paperHash === target.paperHash)) {
+        void desktopAdapter.cancelLayoutParse(target.paperHash).catch(() => {});
+      }
       flushPendingCanvasStateSaves(target.paperHash);
     }
     if (target.pdfDoc) {
@@ -707,6 +711,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       if (tab.id === keepTabId) continue;
       clearTabAutoPlacedPins(tab.id);
       if (tab.paperHash) {
+        if (keep.paperHash !== tab.paperHash) void desktopAdapter.cancelLayoutParse(tab.paperHash).catch(() => {});
         flushPendingCanvasStateSaves(tab.paperHash);
       }
       if (tab.pdfDoc) {
@@ -817,6 +822,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         return {
           ...tab,
           pdfDoc: payload.pdfDoc,
+          builtinZonesByPage: undefined,
+          zonesByPage: undefined,
           paperHash: payload.paperHash,
           fileName: payload.fileName,
           filePath: resolvedFilePath,
@@ -877,6 +884,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
         isImageOnly: result.isImageOnly ?? false,
         refRange: result.refRange ?? null,
         docIsTwoCol: result.docIsTwoCol,
+        builtinZonesByPage: result.zonesByPage,
         zonesByPage: result.zonesByPage,
         backlinksMap:
           result.backlinksMap ??
@@ -1859,6 +1867,12 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       void desktopAdapter.deletePaperTerm(targetTab.paperHash, exactKey).catch(() => {});
     }
   },
+
+  resetVisualZones: (tabId) => set(state => {
+    const tab = state.tabs.find(item => item.id === tabId);
+    if (!tab || tab.zonesByPage === tab.builtinZonesByPage) return state;
+    return { tabs: updateTabInList(state.tabs, tabId, current => ({ ...current, zonesByPage: current.builtinZonesByPage })) };
+  }),
 
   setPageLayoutZones: (tabId, pageNumber, pageZones) =>
     set((state) => ({

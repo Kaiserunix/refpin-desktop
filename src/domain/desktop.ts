@@ -158,10 +158,37 @@ export interface PdfCacheStats {
   maxBytes: number;
 }
 
+export interface LayoutModelProgress {
+  modelId: string;
+  phase: 'downloading' | 'verifying' | 'ready' | 'cancelled' | 'error';
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+export interface LayoutModelStatus {
+  legacyFile: boolean;
+  model: { id: string; name: string; sizeBytes: number; expectedSha256: string };
+  status: 'not_installed' | 'installed' | 'downloading' | 'verifying' | 'error';
+  localPath: string;
+  localBytes: number;
+  sha256: string | null;
+  runtimeReady: boolean;
+  onnxRuntimeCompiled: boolean;
+  progress: LayoutModelProgress | null;
+}
+export interface LayoutCacheKey {
+  paperHash: string;
+  pageNumber: number;
+  parserKey: string;
+  renderFingerprint: string;
+}
+export type LayoutPriority = 'visible' | 'adjacent' | 'background';
+
 export interface LayoutParserStatus {
   onnxCompiled: boolean;
   onnxModelReady: boolean;
   modelPath: string;
+  modelSha256?: string | null;
 }
 
 export type VisualZoneKind =
@@ -187,7 +214,8 @@ export interface ParsedPageLayout {
   pageNumber: number;
   engine: LayoutEngineKind;
   zones: ParsedLayoutZone[];
-  elapsedMs: number;
+  engineVersion?: string;
+  elapsedMs?: number;
 }
 
 export interface ParsePageLayoutMeta {
@@ -205,6 +233,8 @@ export interface WindowDragDropEvent {
 }
 
 export interface LayoutParserConfig {
+  modelMirrorUrl?: string;
+  modelSha256?: string;
   engine: LayoutEngineKind;
   onnxModelReady: boolean;
   externalPreset: ExternalParserPreset;
@@ -373,6 +403,7 @@ export interface PaperTabSession {
   backlinksMap: Record<string, CitationBacklink[]>;
   refRange?: RefRange | null;
   docIsTwoCol?: boolean;
+  builtinZonesByPage?: Record<number, PageLayoutZones>;
   zonesByPage?: Record<number, PageLayoutZones>;
 
   pinnedItems: PinnedItem[];

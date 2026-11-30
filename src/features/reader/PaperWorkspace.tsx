@@ -24,7 +24,7 @@ import { openRecentLibraryPaper } from '../../services/paperSession';
 import { lookupTermDefinition } from '../../services/termDefinitions';
 import { ACADEMIC_RUBY_LEXICON } from '../../services/termRuby';
 import { useDesktopTranslation } from '../../services/useDesktopTranslation';
-import { runVisualPageLayoutParse } from '../../services/visualLayoutParser';
+import { runVisualPageLayoutParse, restoreTabLayouts } from '../../services/visualLayoutParser';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
@@ -2230,6 +2230,23 @@ export function PaperWorkspace({
     setHighlightTarget({ id: highlight.id, anchorEl });
   }, []);
 
+  useEffect(() => {
+    if (tab.builtinZonesByPage) useTabsStore.getState().resetVisualZones(tab.id);
+  }, [tab.id, layoutParserConfig, tab.builtinZonesByPage]);
+
+  const completedLayouts = useMemo(() => new Set<number>(), [tab.pdfDoc, layoutParserConfig, tab.builtinZonesByPage, tab.isParsing]);
+  useEffect(() => {
+    if (tab.isParsing || !desktopAdapter.isDesktop()) return;
+    const controller = new AbortController();
+    void restoreTabLayouts(tab, layoutParserConfig, completedLayouts, controller.signal,
+      (page, zones) => useTabsStore.getState().setPageLayoutZones(tab.id, page, zones))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [tab.id, tab.currentPage, tab.numPages, tab.pdfDoc, tab.paperHash, tab.isParsing, layoutParserConfig, completedLayouts]);
+
+  const manualLayoutRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => manualLayoutRequest.current?.abort(), [tab.pdfDoc, layoutParserConfig]);
+
   const handleVisualParseCurrentPage = useCallback(async () => {
     if (visualParsingPage || !tab.pdfDoc || !tab.paperHash) return;
     if (layoutParserConfig.engine === 'builtin') {
@@ -2242,6 +2259,8 @@ export function PaperWorkspace({
       return;
     }
     const targetPage = tab.currentPage;
+    const controller = new AbortController();
+    manualLayoutRequest.current = controller;
     setVisualParsingPage(true);
     showToast({ key: 'layout.parsingPage', params: { page: targetPage } });
     try {
@@ -2249,10 +2268,13 @@ export function PaperWorkspace({
         pdfDoc: tab.pdfDoc,
         paperHash: tab.paperHash,
         pageNumber: targetPage,
+        signal: controller.signal,
         config: layoutParserConfig,
-        existingZones: tab.zonesByPage?.[targetPage],
+        existingZones: tab.builtinZonesByPage?.[targetPage] ?? tab.zonesByPage?.[targetPage],
       });
-      if (!useTabsStore.getState().tabs.some(item => item.id === tab.id && item.pdfDoc === tab.pdfDoc)) return;
+      controller.signal.throwIfAborted();
+      if (!useTabsStore.getState().tabs.some(item => item.id === tab.id && item.pdfDoc === tab.pdfDoc) ||
+          usePreferencesStore.getState().layoutParserConfig !== layoutParserConfig) return;
       if (!getCachedPageLines(tab.pdfDoc)?.[targetPage]?.length) {
         const text = parsed.zones.map(zone => zone.text?.trim()).filter(Boolean).join('\n');
         if (text) void desktopAdapter.indexPaperPages(tab.paperHash, [{ pageNumber: targetPage, text }])
@@ -2268,6 +2290,7 @@ export function PaperWorkspace({
         showToast({ key: 'layout.parseEmpty', params: { page: targetPage } });
       }
     } catch (err) {
+      if (controller.signal.aborted) return;
       const reason = err instanceof Error ? err.message : String(err);
       showToast({ key: 'layout.parseFailed', params: { reason } });
     } finally {
@@ -2275,6 +2298,7 @@ export function PaperWorkspace({
     }
   }, [
     visualParsingPage,
+    tab.builtinZonesByPage,
     tab.pdfDoc,
     tab.paperHash,
     tab.currentPage,

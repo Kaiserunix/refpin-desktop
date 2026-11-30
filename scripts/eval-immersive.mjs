@@ -359,6 +359,8 @@ async function extractIndependentPageGraphics(page) {
 // ---------- Synthetic ink canvas shim so assetExtractor.ts runs in Node ----------
 
 function installInkCanvasShim() {
+  // The headless reader has no saved user preferences or browser storage file.
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
   globalThis.document = {
     createElement(tag) {
       if (tag !== 'canvas') return {};

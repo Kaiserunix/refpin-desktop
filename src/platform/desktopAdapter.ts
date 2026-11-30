@@ -14,7 +14,7 @@ import type {
   CredentialStatus,
   FullTextSearchHit,
   HttpRequestOptions,
-  LayoutParserStatus,
+  LayoutParserStatus, LayoutModelStatus, LayoutModelProgress, LayoutCacheKey, LayoutPriority,
   PaperTermRecord,
   ParsedPageLayout,
   ParsePageLayoutMeta,
@@ -1306,6 +1306,20 @@ export const desktopAdapter = {
     });
   },
 
+  getLayoutModelStatus: () => tauriInvoke<LayoutModelStatus>('layout_model_status'),
+  downloadLayoutModel: (customUrl?: string) => tauriInvoke<void>('layout_model_download', { customUrl }),
+  cancelLayoutModel: () => tauriInvoke<void>('layout_model_cancel'),
+  deleteLayoutModel: () => tauriInvoke<void>('layout_model_delete'),
+  async onLayoutModelProgress(handler: (progress: LayoutModelProgress) => void) {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<LayoutModelProgress>('layout-model-download-progress', event => handler(event.payload));
+  },
+  layoutCacheGet: (key: LayoutCacheKey) => tauriInvoke<ParsedPageLayout | null>('layout_cache_get', { key }),
+  layoutCachePut: (key: LayoutCacheKey, page: ParsedPageLayout) => tauriInvoke<void>('layout_cache_put', { key, page }),
+  layoutCacheClear: (paperHash?: string) => tauriInvoke<void>('layout_cache_clear', { paperHash }),
+  async cancelLayoutParse(paperHash: string) {
+    if (isTauriRuntime()) await tauriInvoke<void>('layout_parse_cancel', { paperHash });
+  },
   async getLayoutParserStatus(): Promise<LayoutParserStatus> {
     if (!isTauriRuntime()) {
       return { onnxCompiled: false, onnxModelReady: false, modelPath: '' };
@@ -1316,6 +1330,7 @@ export const desktopAdapter = {
   async parsePageLayout(
     meta: ParsePageLayoutMeta,
     pagePngBytes: Uint8Array,
+    queue?: Pick<LayoutCacheKey, 'parserKey' | 'renderFingerprint'> & { priority: LayoutPriority },
   ): Promise<ParsedPageLayout> {
     if (!isTauriRuntime()) {
       throw new Error('Backend layout parser requires the Tauri desktop runtime.');
@@ -1336,8 +1351,9 @@ export const desktopAdapter = {
       pageNumber: meta.pageNumber,
       pageWidthPt: meta.pageWidthPt,
       pageHeightPt: meta.pageHeightPt,
+      ...queue,
     };
-    return tauriInvoke<ParsedPageLayout>('backend_parse_page_layout', payload, {
+    return tauriInvoke<ParsedPageLayout>(queue ? 'layout_parse_enqueue' : 'backend_parse_page_layout', payload, {
       headers: {
         'x-layout-request': encodeURIComponent(JSON.stringify(safeMeta)),
       },

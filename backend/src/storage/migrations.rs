@@ -25,7 +25,21 @@ pub(super) fn initialize(conn: &mut Connection) -> BackendResult<()> {
 }
 
 type Migration = (i64, fn(&Connection) -> BackendResult<()>);
-const MIGRATIONS: &[Migration] = &[(4, migrate_to_v4)];
+const MIGRATIONS: &[Migration] = &[(4, migrate_to_v4), (5, migrate_to_v5)];
+
+fn migrate_to_v5(tx: &Connection) -> BackendResult<()> {
+    tx.execute_batch("CREATE TABLE layout_zone_cache (
+        paper_hash TEXT NOT NULL REFERENCES papers(paper_hash) ON DELETE CASCADE,
+        page_number INTEGER NOT NULL CHECK(page_number > 0),
+        parser_key TEXT NOT NULL, render_fingerprint TEXT NOT NULL,
+        zones_json TEXT NOT NULL, parser_version TEXT NOT NULL, source TEXT NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()), updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        PRIMARY KEY(paper_hash,page_number,parser_key,render_fingerprint)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER layout_cache_on_soft_delete AFTER UPDATE OF deleted_at ON papers
+    WHEN NEW.deleted_at IS NOT NULL BEGIN DELETE FROM layout_zone_cache WHERE paper_hash=NEW.paper_hash; END;")
+    .map_err(sqlite_io("create layout cache"))
+}
 
 fn migrate_to_v4(tx: &Connection) -> BackendResult<()> {
     tx.execute_batch(include_str!("legacy.sql"))

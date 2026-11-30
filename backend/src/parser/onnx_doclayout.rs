@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "onnx-runtime")]
 use std::sync::Mutex;
 
-const MODEL_INPUT_SIZE: u32 = 1024;
+const MODEL_INPUT_SIZE: u32 = super::model_manager::DOCLAYOUT.input_size;
 const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 16_384;
 const MAX_IMAGE_PIXELS: u64 = 64_000_000;
@@ -40,6 +40,24 @@ impl OnnxDocLayoutParser {
             model_path,
             #[cfg(feature = "onnx-runtime")]
             session: Mutex::new(None),
+        }
+    }
+
+    pub fn runtime_available(&self) -> bool {
+        #[cfg(feature = "onnx-runtime")]
+        {
+            onnx_environment(&self.model_path).is_ok()
+        }
+        #[cfg(not(feature = "onnx-runtime"))]
+        {
+            false
+        }
+    }
+
+    pub fn release_session(&self) {
+        #[cfg(feature = "onnx-runtime")]
+        if let Ok(mut session) = self.session.lock() {
+            *session = None;
         }
     }
 
@@ -155,10 +173,7 @@ impl LayoutParserBackend for OnnxDocLayoutParser {
         }
         #[cfg(feature = "onnx-runtime")]
         {
-            find_onnxruntime_dll(&self.model_path).is_some()
-                && ONNX_ENVIRONMENT
-                    .get()
-                    .is_none_or(|environment| environment.is_ok())
+            self.runtime_available()
         }
     }
 
@@ -418,6 +433,10 @@ fn find_onnxruntime_dll(model_path: &Path) -> Option<PathBuf> {
     }
     if let Some(parent) = model_path.parent() {
         candidates.push(parent.join(LIB_NAME));
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        candidates.push(PathBuf::from(root).join("System32").join(LIB_NAME));
     }
     candidates
         .into_iter()

@@ -18,7 +18,7 @@ import { cachePageLines } from './pageLinesCache';
 import {
   detectPageLayoutZones,
   resetLayoutZonesCache,
-  seedDocLayoutPrior,
+  seedDocLayoutPrior, suppressRunningMargins,
 } from './layoutZones';
 
 export interface ParsePaperResult extends GlossaryResult {
@@ -131,6 +131,7 @@ export async function parsePaperCitations(
   }
 
   signal?.throwIfAborted();
+  Object.assign(linesByPage, suppressRunningMargins(linesByPage));
   onLines?.(linesByPage);
   const { referencesMap, refRange } = parseReferences(linesByPage);
   onProgress(20);

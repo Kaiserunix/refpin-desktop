@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-29T04:34:33.900Z",
-  "gitCommit": "b3f601f",
+  "generatedAt": "2026-11-30T06:43:17.521Z",
+  "gitCommit": "c2454e0",
   "stressFactor": 1.25,
   "rubyMode": "smart",
   "rubyAnnotatorActive": true,
@@ -10,20 +10,20 @@
     "hasCalibratedSurfaceVar": true,
     "hasKeepFigureColorBlit": true,
     "maxSeamDeltaE": 0.51,
-    "minWcagContrast": 12.96
+    "minWcagContrast": 12.86
   },
   "summary": {
     "mean": {
       "M1": 100,
       "M2": 97.74,
-      "M3": 95.63,
-      "M4": 97.42,
-      "M5": 99.66,
+      "M3": 95.29,
+      "M4": 97.44,
+      "M5": 99.65,
       "M6": 99.54,
       "M7": 99.04,
-      "S_total": 98.45
+      "S_total": 98.41
     },
-    "minPaperScore": 97.54,
+    "minPaperScore": 97.31,
     "minPaperId": "ligo-gw150914",
     "maxChartPixelMaePct": 0.02,
     "maxEnglishResidueRatePct": 0.18,
@@ -32,7 +32,7 @@
     "totalGibberishRepetitions": 0,
     "totalTruncatedBlocks": 0,
     "totalFusedFootnotes": 0,
-    "totalRubyTermCount": 818,
+    "totalRubyTermCount": 819,
     "totalRubyTopClipCount": 0,
     "gates": {
       "meanScoreTarget": 95,
@@ -159,7 +159,7 @@
         "totalBlocks": 139,
         "metrics": {
           "M1": 100,
-          "M2": 94.73,
+          "M2": 94.69,
           "M3": 91.73,
           "M4": 98.68,
           "M5": 99.42,
@@ -178,9 +178,9 @@
           },
           "m2": {
             "structZoneCount": 16,
-            "structZoneArea": 0.63,
+            "structZoneArea": 0.62,
             "structOverlapArea": 0.01,
-            "structOverlapRatio": 1.32,
+            "structOverlapRatio": 1.33,
             "cellOrEqLeaks": 0
           },
           "m3": {
@@ -205,7 +205,7 @@
             "citationTotal": 214,
             "citationInlineRecall": 100,
             "citationDedupDrops": 0,
-            "glossaryTotal": 16,
+            "glossaryTotal": 23,
             "glossaryRecall": 100,
             "mathRetention": 97.67
           },
@@ -256,16 +256,16 @@
         "title": "Observation of Gravitational Waves from a Binary Black Hole Merger",
         "domain": "Physics / Astrophysics",
         "pagesEvaluated": 16,
-        "totalBlocks": 107,
+        "totalBlocks": 109,
         "metrics": {
           "M1": 100,
           "M2": 100,
-          "M3": 92.52,
-          "M4": 91.61,
-          "M5": 99.75,
+          "M3": 90.83,
+          "M4": 91.73,
+          "M5": 99.67,
           "M6": 98.5,
           "M7": 99.16,
-          "S_total": 97.54
+          "S_total": 97.31
         },
         "details": {
           "m1": {
@@ -284,16 +284,16 @@
             "cellOrEqLeaks": 0
           },
           "m3": {
-            "m3Normal108": 96.26,
-            "m3Stress125": 88.79,
-            "collisionRateNormal": 3.74,
-            "collisionRateStress": 3.74,
+            "m3Normal108": 94.5,
+            "m3Stress125": 87.16,
+            "collisionRateNormal": 5.5,
+            "collisionRateStress": 5.5,
             "clipRateNormal": 0,
-            "clipRateStress": 7.48,
+            "clipRateStress": 7.34,
             "gutterCrossRate": 0
           },
           "m4": {
-            "proseRecall": 86.02,
+            "proseRecall": 86.22,
             "proseGuardRecall": 100,
             "captionRecall": 100,
             "kendallTau": 1,
@@ -307,7 +307,7 @@
             "citationDedupDrops": 0,
             "glossaryTotal": 7,
             "glossaryRecall": 100,
-            "mathRetention": 99.01
+            "mathRetention": 98.7
           },
           "m6": {
             "source": "cdp-proof",
@@ -325,8 +325,8 @@
             "gibberishRepetitionCount": 0,
             "truncatedBlockCount": 0,
             "fusedFootnoteCount": 0,
-            "rubyTermCount": 180,
-            "showcaseRubyTermCount": 104,
+            "rubyTermCount": 181,
+            "showcaseRubyTermCount": 105,
             "showcasePageCount": 5,
             "rubyVisibleCount": 123,
             "rubyTopClipCount": 0,
@@ -356,11 +356,11 @@
         "title": "Topological Pharmacokinetics: A Model-Free Framework for Quantifying the Shape of Concentration-Time Curves",
         "domain": "Quantitative Biology / Medicine (Pharmacology)",
         "pagesEvaluated": 27,
-        "totalBlocks": 133,
+        "totalBlocks": 134,
         "metrics": {
           "M1": 100,
           "M2": 100,
-          "M3": 96.62,
+          "M3": 96.64,
           "M4": 99.93,
           "M5": 100,
           "M6": 100,
@@ -385,11 +385,11 @@
           },
           "m3": {
             "m3Normal108": 99.25,
-            "m3Stress125": 93.98,
+            "m3Stress125": 94.03,
             "collisionRateNormal": 0,
             "collisionRateStress": 0,
             "clipRateNormal": 0.75,
-            "clipRateStress": 6.02,
+            "clipRateStress": 5.97,
             "gutterCrossRate": 0
           },
           "m4": {
@@ -505,7 +505,7 @@
             "citationTotal": 78,
             "citationInlineRecall": 100,
             "citationDedupDrops": 0,
-            "glossaryTotal": 30,
+            "glossaryTotal": 29,
             "glossaryRecall": 100,
             "mathRetention": 98.34
           },

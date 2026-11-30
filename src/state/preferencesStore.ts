@@ -83,6 +83,8 @@ function normalizeLayoutParserConfig(partial?: Partial<LayoutParserConfig>): Lay
   return {
     engine: isValidLayoutEngine(merged.engine) ? merged.engine : 'builtin',
     onnxModelReady: Boolean(merged.onnxModelReady),
+    ...(merged.modelSha256 ? { modelSha256: merged.modelSha256 } : {}),
+    ...(merged.modelMirrorUrl ? { modelMirrorUrl: merged.modelMirrorUrl.trim() } : {}),
     externalPreset: isValidExternalPreset(merged.externalPreset) ? merged.externalPreset : 'mineru',
     externalEndpoint: (merged.externalEndpoint ?? DEFAULT_LAYOUT_PARSER_CONFIG.externalEndpoint).trim(),
     externalApiKey: (merged.externalApiKey ?? '').trim(),
@@ -272,7 +274,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       set((state) => ({
         credentialStatus: credStatus,
         layoutParserConfig: parserStatus
-          ? { ...state.layoutParserConfig, onnxModelReady: parserStatus.onnxModelReady }
+          ? { ...state.layoutParserConfig, onnxModelReady: parserStatus.onnxModelReady, modelSha256: parserStatus.modelSha256 ?? undefined }
           : state.layoutParserConfig,
         hydrated: true,
       }));
@@ -288,7 +290,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     });
     const layoutParserConfig = normalizeLayoutParserConfig({
       ...saved.layoutParserConfig,
-      ...(parserStatus ? { onnxModelReady: parserStatus.onnxModelReady } : {}),
+      ...(parserStatus ? { onnxModelReady: parserStatus.onnxModelReady, modelSha256: parserStatus.modelSha256 ?? undefined } : {}),
     });
     const academicSearchConfig = normalizeAcademicSearchConfig(saved.academicSearchConfig);
     const cloudSyncConfig = normalizeCloudSyncConfig(saved.cloudSyncConfig);
