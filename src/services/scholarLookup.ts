@@ -16,6 +16,64 @@ export interface ScholarMetadata {
   fetchedAt: number;
 }
 
+export function referenceQuery(ref: ReferenceEntry) {
+  const arxivId = ref.rawText.match(
+    /(?:arxiv\s*:\s*|arxiv\.org\/(?:abs|pdf)\/)([\w.-]+\/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?/i,
+  )?.[1];
+  return {
+    title: ref.title || parseReferenceFields(ref.rawText).title || ref.rawText,
+    doi: extractDoi(ref.rawText),
+    arxivId,
+  };
+}
+export function scheduleReferenceHydration(
+  refs: Record<string, ReferenceEntry>,
+  signal: AbortSignal,
+) {
+  if (signal.aborted || !Object.keys(refs).length) return;
+  const requestId = crypto.randomUUID();
+  let started = false;
+  const cancel = () => void desktopAdapter.cancelHydration(requestId).catch(() => {});
+  const timer = window.setTimeout(() => {
+    started = true;
+    void desktopAdapter
+      .hydrateReferences(requestId, Object.values(refs).map(referenceQuery))
+      .then(() => {
+        if (signal.aborted) cancel();
+      })
+      .catch(() => {});
+  }, 350);
+  signal.addEventListener(
+    'abort',
+    () => {
+      window.clearTimeout(timer);
+      if (started) cancel();
+    },
+    { once: true },
+  );
+}
+export function citationGraph(ref: ReferenceEntry, direction: 'references' | 'citations') {
+  return desktopAdapter.citationGraph(referenceQuery(ref), direction);
+}
+export async function readCachedReference(ref: ReferenceEntry): Promise<ScholarMetadata | null> {
+  if (!desktopAdapter.isDesktop()) return getCachedScholarMetadata(ref) ?? null;
+  const hit = await desktopAdapter.cachedReference(referenceQuery(ref)).catch(() => null);
+  return hit
+    ? {
+        title: hit.title,
+        authors: hit.authors.join(' and '),
+        year: hit.year?.toString(),
+        venue: hit.venue ?? undefined,
+        citedByCount: hit.citedByCount ?? undefined,
+        doi: hit.doi ?? undefined,
+        abstractText: hit.abstractSnippet ?? undefined,
+        openAccessPdfUrl: hit.openAccessPdfUrl ?? undefined,
+        bibtex: hit.bibtex,
+        source: hit.sources[0],
+        fetchedAt: Date.now(),
+      }
+    : (getCachedScholarMetadata(ref) ?? null);
+}
 export function extractDoi(text: string): string | undefined {
   let doi = text.match(/\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i)?.[0].replace(/[.;:]+$/, '');
   if (doi?.endsWith(')') && doi.split(')').length > doi.split('(').length) doi = doi.slice(0, -1);
@@ -426,10 +484,15 @@ async function fetchScholarMetadata(
 export async function lookupScholarMetadata(
   ref: ReferenceEntry,
   signal?: AbortSignal,
+  online = true,
 ): Promise<ScholarMetadata | null> {
   if (signal?.aborted) return null;
-  const cached = getCachedScholarMetadata(ref);
+  const cached = desktopAdapter.isDesktop()
+    ? await readCachedReference(ref)
+    : getCachedScholarMetadata(ref);
+  if (signal?.aborted) return null;
   if (cached) return cached;
+  if (!online) return null;
 
   const key = cacheKey(ref);
   let entry = inFlight.get(key);

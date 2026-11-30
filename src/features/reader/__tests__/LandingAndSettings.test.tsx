@@ -181,7 +181,7 @@ describe('LandingView & Unified Settings UI', () => {
     vi.useRealTimers();
   });
 
-  it('switches Settings tabs between Translation, Layout Engine (3-card picker), and Cloud Sync (3-card picker) and persists choices', () => {
+  it('switches Settings tabs between Translation, Layout Engine (3-card picker), and Cloud Sync (4-card picker) and persists choices', () => {
     const onClose = vi.fn();
     const { container, unmount } = render(
       <TranslateSettingsDialog open={true} initialTab="layout" onClose={onClose} />,
@@ -211,7 +211,7 @@ describe('LandingView & Unified Settings UI', () => {
     });
     expect(tabs[3].getAttribute('aria-selected')).toBe('true');
     const syncRadios = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
-    expect(syncRadios.length).toBe(3);
+    expect(syncRadios.length).toBe(4);
     act(() => {
       syncRadios[2].click();
     });

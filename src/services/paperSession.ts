@@ -7,7 +7,12 @@ import { t } from '../i18n/core';
 import { desktopAdapter } from '../platform/desktopAdapter';
 import { useTabsStore } from '../state/tabsStore';
 
-const tabControllers = new Map<string, AbortController>();
+import { scheduleReferenceHydration } from './scholarLookup';
+import { usePreferencesStore } from '../state/preferencesStore';
+import type { ReferenceQuery } from '../domain/desktop';
+
+import { beginTabJob } from './tabJobs';
+export { abortTabJob } from './tabJobs';
 
 function baseNameFromPath(path: string): string {
   const clean = path.split(/[?#]/)[0];
@@ -53,11 +58,6 @@ export function normalizePaperUrlInput(raw: string): { pdfUrl: string; displayNa
   }
 }
 
-export function abortTabJob(tabId: string) {
-  tabControllers.get(tabId)?.abort();
-  tabControllers.delete(tabId);
-}
-
 interface LoadTabOptions {
   fallbackStartPage?: number;
   forcePage?: number;
@@ -73,10 +73,7 @@ async function loadIntoTab(
   sampleId: string | null,
   opts: LoadTabOptions = {},
 ) {
-  abortTabJob(tabId);
-  const controller = new AbortController();
-  tabControllers.set(tabId, controller);
-  const { signal } = controller;
+  const signal = beginTabJob(tabId);
 
   try {
     const hashSeed =
@@ -171,6 +168,13 @@ async function loadIntoTab(
     );
     if (signal.aborted) return;
     useTabsStore.getState().setTabParseResult(tabId, result);
+    if (
+      desktopAdapter.isDesktop() &&
+      !opts.skipPersist &&
+      usePreferencesStore.getState().scholarLookupEnabled
+    ) {
+      scheduleReferenceHydration(result.referencesMap, signal);
+    }
     useTabsStore.getState().setTabParsing(tabId, false, 100);
   } catch (err) {
     if (signal.aborted) return;
@@ -181,10 +185,6 @@ async function loadIntoTab(
           ? err.message
           : String(err);
     useTabsStore.getState().setTabError(tabId, msg);
-  } finally {
-    if (tabControllers.get(tabId) === controller) {
-      tabControllers.delete(tabId);
-    }
   }
 }
 
@@ -335,18 +335,26 @@ function formatPreferredPdfName(preferredTitle?: string): string | null {
 export async function openRemotePaperInput(
   rawInput: string,
   preferredTitle?: string,
+  hints?: Pick<ReferenceQuery, 'arxivId' | 'doi'>,
 ): Promise<string> {
   const parsed = normalizePaperUrlInput(rawInput);
   if (!parsed) throw new Error(t('remote.invalid'));
   const displayName = formatPreferredPdfName(preferredTitle) ?? parsed.displayName;
   const tabId = useTabsStore.getState().createTab({ fileName: displayName });
+  const signal = beginTabJob(tabId);
+  const cancel = () => {
+    if (desktopAdapter.isDesktop()) void desktopAdapter.cancelDownload(tabId).catch(() => {});
+  };
+  signal.addEventListener('abort', cancel, { once: true });
   try {
-    const { buffer, cachedPath } = await desktopAdapter.fetchRemotePdfCached(parsed.pdfUrl);
+    const { buffer, cachedPath } = await desktopAdapter.downloadPdf(tabId, parsed.pdfUrl, hints);
+    signal.removeEventListener('abort', cancel);
+    if (signal.aborted) return tabId;
     await loadIntoTab(tabId, buffer, displayName, cachedPath ?? null, null);
   } catch (err) {
-    useTabsStore
-      .getState()
-      .setTabError(tabId, err instanceof Error ? err.message : String(err));
+    if (!signal.aborted) useTabsStore.getState().setTabError(tabId, err instanceof Error ? err.message : String(err));
+  } finally {
+    signal.removeEventListener('abort', cancel);
   }
   return tabId;
 }

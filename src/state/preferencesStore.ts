@@ -75,7 +75,7 @@ function isValidExternalPreset(value: unknown): value is ExternalParserPreset {
 }
 
 function isValidCloudSyncMode(value: unknown): value is CloudSyncMode {
-  return value === 'off' || value === 'folder' || value === 'webdav';
+  return value === 'off' || value === 'folder' || value === 'webdav' || value === 's3';
 }
 
 function normalizeLayoutParserConfig(partial?: Partial<LayoutParserConfig>): LayoutParserConfig {
@@ -116,10 +116,34 @@ function normalizeAcademicSearchConfig(
   };
 }
 
+function safeS3Endpoint(endpoint?: string): string {
+  if (!endpoint) return '';
+  try {
+    const url = new URL(endpoint.trim());
+    return ['http:', 'https:'].includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+      ? endpoint.trim()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 function normalizeCloudSyncConfig(partial?: Partial<CloudSyncConfig>): CloudSyncConfig {
   const merged = { ...DEFAULT_CLOUD_SYNC_CONFIG, ...partial };
   return {
     mode: isValidCloudSyncMode(merged.mode) ? merged.mode : 'off',
+    autoSync: Boolean(merged.autoSync),
+    s3: {
+      endpoint: safeS3Endpoint(merged.s3?.endpoint),
+      region: merged.s3?.region?.trim() || 'auto',
+      prefix: merged.s3?.prefix?.trim() || '',
+      bucket: merged.s3?.bucket?.trim() || '',
+      pathStyle: merged.s3?.pathStyle ?? true,
+    },
     folderPath: (merged.folderPath ?? '').trim(),
     webdavUrl: (merged.webdavUrl ?? '').trim(),
     webdavUsername: (merged.webdavUsername ?? '').trim(),

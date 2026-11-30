@@ -16,26 +16,89 @@ const MAX_JSON_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 10;
 const USER_AGENT: &str = "RefPin-Desktop/0.1";
 
-pub struct HttpClient {
-    pub client: reqwest::Client,
-    pub no_redirect_client: reqwest::Client,
+#[derive(Clone)]
+pub enum PdfRoute {
+    System,
+    Direct,
+    Manual(Arc<reqwest::Proxy>),
 }
-
+impl PdfRoute {
+    pub fn configured(
+        config: &refpin_backend::proxy::ProxyConfig,
+        vault: &dyn CredentialVault,
+    ) -> Result<Self, String> {
+        Ok(match config.manual(vault).map_err(|e| e.to_string())? {
+            Some(proxy) => Self::Manual(Arc::new(proxy)),
+            None if config.mode == refpin_backend::proxy::Mode::None => Self::Direct,
+            None => Self::System,
+        })
+    }
+    pub fn builder(&self) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder().user_agent(USER_AGENT);
+        match self {
+            Self::Direct => builder.no_proxy(),
+            Self::Manual(proxy) => builder.proxy(proxy.as_ref().clone()),
+            Self::System => builder,
+        }
+    }
+    fn proxied(&self, url: &Url) -> bool {
+        match self {
+            Self::Manual(_) => true,
+            Self::Direct => false,
+            Self::System => url
+                .as_str()
+                .parse()
+                .ok()
+                .and_then(|uri| {
+                    hyper_util::client::proxy::matcher::Matcher::from_system().intercept(&uri)
+                })
+                .is_some(),
+        }
+    }
+}
+#[derive(Clone)]
+pub struct HttpClient {
+    clients: Arc<std::sync::RwLock<(reqwest::Client, reqwest::Client, PdfRoute)>>,
+}
 impl HttpClient {
     pub fn new() -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
+        Ok(Self {
+            clients: Arc::new(std::sync::RwLock::new(Self::build(PdfRoute::System)?)),
+        })
+    }
+    fn build(route: PdfRoute) -> Result<(reqwest::Client, reqwest::Client, PdfRoute), String> {
+        let client = route
+            .builder()
             .build()
-            .map_err(|e| format!("build reqwest client: {e}"))?;
-        let no_redirect_client = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
+            .map_err(|_| "Could not build HTTP client")?;
+        let strict = route
+            .builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| format!("build no-redirect reqwest client: {e}"))?;
-        Ok(Self {
-            client,
-            no_redirect_client,
-        })
+            .map_err(|_| "Could not build HTTP client")?;
+        Ok((client, strict, route))
+    }
+    pub fn configure(&self, route: PdfRoute) -> Result<(), String> {
+        *self
+            .clients
+            .write()
+            .map_err(|_| "HTTP client lock failed")? = Self::build(route)?;
+        Ok(())
+    }
+    fn client(&self, strict: bool) -> reqwest::Client {
+        let clients = self.clients.read().unwrap_or_else(|e| e.into_inner());
+        if strict {
+            clients.1.clone()
+        } else {
+            clients.0.clone()
+        }
+    }
+    pub(crate) fn route(&self) -> PdfRoute {
+        self.clients
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .2
+            .clone()
     }
 }
 
@@ -138,7 +201,7 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
-            v4.is_loopback()
+            a == 0 || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
@@ -174,7 +237,14 @@ pub fn is_blocked_hostname(host: &str) -> bool {
 }
 
 pub async fn validate_remote_pdf_url(raw: &str) -> Result<Url, String> {
+    resolve_pdf_url(raw).await.map(|(url, _)| url)
+}
+async fn resolve_pdf_url(raw: &str) -> Result<(Url, Vec<std::net::SocketAddr>), String> {
+    let mut addresses = Vec::new();
     let parsed = validate_http_url(raw)?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Remote PDF URL contains credentials".into());
+    }
     match parsed.host() {
         Some(Host::Ipv4(v4)) => {
             if is_blocked_ip(IpAddr::V4(v4)) {
@@ -206,7 +276,8 @@ pub async fn validate_remote_pdf_url(raw: &str) -> Result<Url, String> {
             if addrs.is_empty() {
                 return Err("Remote PDF host resolved to no IP addresses.".to_string());
             }
-            for addr in addrs {
+            addresses = addrs;
+            for addr in &addresses {
                 if is_blocked_ip(addr.ip()) {
                     return Err(
                         "Blocked remote PDF URL resolving to loopback, private, or link-local IP."
@@ -217,11 +288,19 @@ pub async fn validate_remote_pdf_url(raw: &str) -> Result<Url, String> {
         }
         None => return Err("Remote PDF URL must include a valid host.".to_string()),
     }
-    Ok(parsed)
+    Ok((parsed, addresses))
 }
 
 pub async fn fetch_remote_pdf_bytes(http: &HttpClient, raw_url: &str) -> Result<Vec<u8>, String> {
-    let mut current_url = validate_remote_pdf_url(raw_url).await?;
+    stream_pdf(&http.route(), raw_url, |_, _| {}).await
+}
+
+pub(crate) async fn stream_pdf(
+    route: &PdfRoute,
+    raw_url: &str,
+    mut progress: impl FnMut(usize, Option<u64>),
+) -> Result<Vec<u8>, String> {
+    let (mut current_url, mut addresses) = resolve_pdf_url(raw_url).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
 
     for _hop in 0..=MAX_REDIRECT_HOPS {
@@ -229,19 +308,29 @@ pub async fn fetch_remote_pdf_bytes(http: &HttpClient, raw_url: &str) -> Result<
             .checked_duration_since(tokio::time::Instant::now())
             .ok_or_else(|| "Remote PDF fetch timed out.".to_string())?;
 
+        let via_proxy = route.proxied(&current_url);
+        let client = route
+            .builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(
+                current_url.host_str().ok_or("Missing PDF host")?,
+                &addresses,
+            )
+            .build()
+            .map_err(|_| "Could not build PDF client")?;
         let response = tokio::time::timeout(
             remaining,
-            http.no_redirect_client
+            client
                 .get(current_url.clone())
                 .header("Accept", "application/pdf,*/*;q=0.8")
                 .send(),
         )
         .await
         .map_err(|_| "Remote PDF fetch timed out.".to_string())?
-        .map_err(|e| format!("fetch remote pdf: {e}"))?;
+        .map_err(|e| format!("fetch remote pdf: {}", e.without_url()))?;
 
         if let Some(remote_addr) = response.remote_addr() {
-            if is_blocked_ip(remote_addr.ip()) {
+            if !via_proxy && is_blocked_ip(remote_addr.ip()) {
                 return Err(
                     "Blocked remote PDF connection to loopback, private, or link-local IP."
                         .to_string(),
@@ -258,7 +347,7 @@ pub async fn fetch_remote_pdf_bytes(http: &HttpClient, raw_url: &str) -> Result<
             let next_url = current_url
                 .join(loc)
                 .map_err(|e| format!("Invalid redirect URL: {e}"))?;
-            current_url = validate_remote_pdf_url(next_url.as_str()).await?;
+            (current_url, addresses) = resolve_pdf_url(next_url.as_str()).await?;
             continue;
         }
 
@@ -272,6 +361,7 @@ pub async fn fetch_remote_pdf_bytes(http: &HttpClient, raw_url: &str) -> Result<
             }
         }
 
+        let total = response.content_length();
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk_res) = {
@@ -282,15 +372,22 @@ pub async fn fetch_remote_pdf_bytes(http: &HttpClient, raw_url: &str) -> Result<
                 .await
                 .map_err(|_| "Remote PDF download timed out.".to_string())?
         } {
-            let chunk = chunk_res.map_err(|e| format!("read remote pdf bytes: {e}"))?;
+            let chunk =
+                chunk_res.map_err(|e| format!("read remote pdf bytes: {}", e.without_url()))?;
             if bytes.len().saturating_add(chunk.len()) > MAX_REMOTE_PDF_BYTES {
                 return Err("Remote PDF exceeds 80 MiB safety limit.".to_string());
             }
             bytes.extend_from_slice(&chunk);
+            if bytes.len() >= 8 && !is_valid_pdf_bytes(&bytes) {
+                return Err("Missing PDF header".into());
+            }
+            progress(bytes.len(), total);
         }
 
         if !is_valid_pdf_bytes(&bytes) {
-            return Err("Remote file is not a valid PDF document (missing %PDF- header).".to_string());
+            return Err(
+                "Remote file is not a valid PDF document (missing %PDF- header).".to_string(),
+            );
         }
 
         return Ok(bytes);
@@ -386,7 +483,7 @@ pub fn parse_sse_line_delta(raw_line: &str) -> SseLineAction {
     SseLineAction::Ignore
 }
 
-async fn read_bounded_text(
+pub(crate) async fn read_bounded_text(
     response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<String, String> {
@@ -421,6 +518,14 @@ async fn resolve_bearer_from_slot(
     let Some(slot) = auth_slot else {
         return Ok(None);
     };
+    if !matches!(
+        slot,
+        CredentialSlot::LlmApiKey
+            | CredentialSlot::ExternalParserToken
+            | CredentialSlot::SemanticScholarApiKey
+    ) {
+        return Err("Credential slot cannot be used for bearer authentication".into());
+    }
     if has_explicit_auth {
         return Ok(None);
     }
@@ -456,11 +561,7 @@ pub async fn http_post_json(
     let has_content_type = headers
         .keys()
         .any(|k| k.eq_ignore_ascii_case("content-type"));
-    let client = if auth_slot.is_some() {
-        &http.no_redirect_client
-    } else {
-        &http.client
-    };
+    let client = http.client(auth_slot.is_some());
     let mut req = client.post(parsed_url).timeout(timeout).body(body);
     if !has_content_type {
         req = req.header("Content-Type", "application/json");
@@ -530,11 +631,7 @@ pub async fn http_get_json(
     let bearer_token = resolve_bearer_from_slot(&vault, auth_slot, explicit_auth).await?;
 
     let has_accept = headers.keys().any(|k| k.eq_ignore_ascii_case("accept"));
-    let client = if auth_slot.is_some() {
-        &http.no_redirect_client
-    } else {
-        &http.client
-    };
+    let client = http.client(auth_slot.is_some());
     let mut req = client.get(parsed_url).timeout(timeout);
     if !has_accept {
         req = req.header("Accept", "application/json");
@@ -630,11 +727,7 @@ pub async fn http_post_sse(
         .keys()
         .any(|k| k.eq_ignore_ascii_case("content-type"));
     let has_accept = headers.keys().any(|k| k.eq_ignore_ascii_case("accept"));
-    let client = if auth_slot.is_some() {
-        &http.no_redirect_client
-    } else {
-        &http.client
-    };
+    let client = http.client(auth_slot.is_some());
     let mut req = client.post(parsed_url).body(body);
     if !has_content_type {
         req = req.header("Content-Type", "application/json");

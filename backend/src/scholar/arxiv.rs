@@ -210,6 +210,16 @@ pub fn search_keywords(
             .append_pair("sortOrder", "descending");
     }
 
+    fetch(client,url,timeout)
+}
+
+pub(super) fn lookup_ids(client:&Client,base:Option<&str>,ids:&[&str],timeout:Duration)->Result<Vec<RawScholarHit>,(bool,String)>{
+    let mut url=Url::parse(base.unwrap_or(DEFAULT_BASE_URL)).map_err(|e|(false,e.to_string()))?;
+    url.query_pairs_mut().append_pair("id_list",&ids.join(",")).append_pair("max_results",&ids.len().to_string());
+    fetch(client,url,timeout)
+}
+
+fn fetch(client:&Client,url:Url,timeout:Duration)->Result<Vec<RawScholarHit>,(bool,String)>{
     let resp = client
         .get(url)
         .timeout(timeout)

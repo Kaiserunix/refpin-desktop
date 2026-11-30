@@ -13,6 +13,7 @@ import type {
   TermLookupPayload,
   WorkspaceStage,
 } from '../domain/desktop';
+import { abortTabJob } from '../services/tabJobs';
 import { desktopAdapter, type PersistedCanvasState } from '../platform/desktopAdapter';
 import type {
   GlossaryEntry,
@@ -680,6 +681,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     const index = tabs.findIndex((item) => item.id === tabId);
     if (index < 0) return;
     const target = tabs[index];
+    abortTabJob(tabId);
     clearTabAutoPlacedPins(tabId);
     if (target.paperHash) {
       if (!tabs.some(other => other.id !== tabId && other.paperHash === target.paperHash)) {

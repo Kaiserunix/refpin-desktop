@@ -194,6 +194,7 @@ describe('LandingView Spotlight Academic Search & Settings', () => {
     expect(onOpenRemote).toHaveBeenCalledWith(
       'https://arxiv.org/pdf/1706.03762.pdf',
       'Attention Is All You Need',
+      {doi:'10.48550/arxiv.1706.03762',arxivId:'1706.03762'},
     );
     unmount();
   });

@@ -2,6 +2,8 @@ pub mod arxiv;
 pub mod crossref;
 pub mod openalex;
 pub mod ranker;
+pub mod references;
+#[cfg(test)] mod reference_tests;
 pub mod semantic_scholar;
 pub mod unpaywall;
 
@@ -129,10 +131,12 @@ pub fn sanitize_contact_email(raw: Option<&str>) -> String {
 }
 
 pub struct ScholarEngine {
-    client: Client,
+    client: std::sync::RwLock<Client>,
     vault: Arc<dyn CredentialVault>,
     cache: Mutex<ScholarCache>,
     s2_cooldown_until: Mutex<Option<Instant>>,
+    openalex_retry_at: Mutex<Option<Instant>>,
+    arxiv_batch_after: Mutex<Option<Instant>>,
     endpoints: ScholarEndpoints,
 }
 
@@ -151,14 +155,25 @@ impl ScholarEngine {
             .build()
             .map_err(|e| BackendError::Network(format!("build scholar http client: {e}")))?;
         Ok(Self {
-            client,
+            client: std::sync::RwLock::new(client),
             vault,
             cache: Mutex::new(ScholarCache::default()),
             s2_cooldown_until: Mutex::new(None),
+            openalex_retry_at: Mutex::new(None),
+            arxiv_batch_after: Mutex::new(None),
             endpoints,
         })
     }
 
+    fn client(&self)->Client {self.client.read().unwrap_or_else(|e|e.into_inner()).clone()}
+    pub fn configure_proxy(&self,config:&crate::proxy::ProxyConfig)->BackendResult<()>{
+        let mut builder=Client::builder().user_agent(USER_AGENT).connect_timeout(Duration::from_secs(3));
+        if let Some(proxy)=config.manual(self.vault.as_ref())? {builder=builder.proxy(proxy);}
+        else if config.mode==crate::proxy::Mode::None {builder=builder.no_proxy();}
+        let client=builder.build().map_err(|_|BackendError::Network("Could not configure scholar client".into()))?;
+        *self.client.write().unwrap_or_else(|e|e.into_inner())=client;
+        Ok(())
+    }
     fn is_s2_cooling_down(&self) -> bool {
         let Ok(mut guard) = self.s2_cooldown_until.lock() else {
             return false;
@@ -282,7 +297,7 @@ impl ScholarEngine {
         s2_skip: bool,
     ) -> (Vec<ScholarPaperHitDto>, Vec<ScholarSourceStatusDto>) {
         let per_source_limit = limit.clamp(6, 15);
-        let client = &self.client;
+        let client = &self.client();
         let endpoints = &self.endpoints;
 
         let (oa_res, s2_res, ax_res, cr_res) = std::thread::scope(|scope| {
@@ -391,7 +406,7 @@ impl ScholarEngine {
         s2_api_key: Option<&str>,
         s2_skip: bool,
     ) -> (Vec<ScholarPaperHitDto>, Vec<ScholarSourceStatusDto>) {
-        let client = &self.client;
+        let client = &self.client();
         let endpoints = &self.endpoints;
         let arxiv_from_doi = normalize_arxiv_id(doi);
 
@@ -608,7 +623,7 @@ impl ScholarEngine {
             return;
         }
 
-        let client = &self.client;
+        let client = &self.client();
         let base_url = self.endpoints.unpaywall.as_deref();
         let mut resolved_count = 0usize;
         let mut any_ok = false;
@@ -747,7 +762,7 @@ impl ScholarEngine {
 
         // 1. Primary: Unpaywall
         if let Ok(Some(up)) = unpaywall::lookup_doi(
-            &self.client,
+            &self.client(),
             self.endpoints.unpaywall.as_deref(),
             &doi,
             &email,
@@ -775,7 +790,7 @@ impl ScholarEngine {
         let (oa_res, s2_res) = std::thread::scope(|scope| {
             let h_oa = scope.spawn(|| {
                 openalex::lookup_doi(
-                    &self.client,
+                    &self.client(),
                     self.endpoints.openalex.as_deref(),
                     &doi,
                     &email,
@@ -787,7 +802,7 @@ impl ScholarEngine {
                     Err((true, "cooling down".to_string()))
                 } else {
                     semantic_scholar::lookup_doi(
-                        &self.client,
+                        &self.client(),
                         self.endpoints.semantic_scholar.as_deref(),
                         &doi,
                         s2_api_key.as_deref(),

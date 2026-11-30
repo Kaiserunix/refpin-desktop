@@ -24,7 +24,6 @@ import { usePreferencesStore } from './state/preferencesStore';
 import { useOverlayStore } from './state/overlayStore';
 import { loadSavedSessionTabs, useTabsStore } from './state/tabsStore';
 import {
-  abortTabJob,
   openEvalPdfFromPath,
   openPdfFromFile,
   openPdfFromPath,
@@ -33,6 +32,7 @@ import {
   openSamplePaper,
 } from './services/paperSession';
 import { TabBar } from './features/tabs/TabBar';
+import { NetworkActivity } from './features/reader/NetworkActivity';
 import { LandingView } from './features/reader/LandingView';
 import type { RefPinLogoState } from './features/reader/RefPinLogoMark';
 import {
@@ -653,7 +653,6 @@ export default function App() {
         }
         if (!event.shiftKey && key === 'w' && activeTabId) {
           event.preventDefault();
-          abortTabJob(activeTabId);
           closeTab(activeTabId);
           return;
         }
@@ -826,6 +825,7 @@ export default function App() {
       onDrop={handleAppDrop}
       className="relative flex h-full flex-col bg-paper-bg text-paper-ink"
     >
+      <NetworkActivity/>
       <TabBar
         onOpenLocalPicker={() => void handleOpenLocalPicker()}
         onChangeStage={handleChangeStage}
@@ -845,7 +845,6 @@ export default function App() {
             scope="tab"
             tabName={activeTab.fileName}
             onCloseTab={() => {
-              abortTabJob(activeTab.id);
               closeTab(activeTab.id);
             }}
           >

@@ -10,6 +10,12 @@ import type {
   ArchiveBackupPayload,
   ArchiveBackupTranslation,
   CloudSyncConfig,
+  ReferenceQuery,
+  LibraryConfig,
+  LibraryPdf,
+  ProxyConfig,
+  DownloadProgress,
+  ScholarPaperHit,
   CredentialSlot,
   CredentialStatus,
   FullTextSearchHit,
@@ -90,13 +96,30 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 }
 
+const syncableCommands = new Set([
+  'db_upsert_paper',
+  'db_delete_paper',
+  'db_save_pins',
+  'db_save_highlights',
+  'save_canvas',
+  'delete_canvas_entities',
+  'db_put_translations',
+  'db_clear_translations',
+  'db_put_explanation',
+  'db_import_archive',
+  'upsert_paper_term',
+  'delete_paper_term',
+]);
+
 async function tauriInvoke<T>(
   cmd: string,
   args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
   options?: { headers: HeadersInit },
 ): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(cmd, args, options);
+  const result = await invoke<T>(cmd, args, options);
+  if (syncableCommands.has(cmd)) window.dispatchEvent?.(new Event('refpin-sync-write'));
+  return result;
 }
 
 // Serialize gestures per scope so asynchronous IPC cannot reorder edits.
@@ -1255,6 +1278,7 @@ export const desktopAdapter = {
     await tauriInvoke<void>('backend_probe_sync', {
       config: {
         mode: config.mode,
+        ...(config.s3 ? { s3: config.s3 } : {}),
         folderPath: config.folderPath,
         webdavUrl: config.webdavUrl,
         webdavUsername: config.webdavUsername,
@@ -1274,6 +1298,7 @@ export const desktopAdapter = {
     return tauriInvoke<SyncReport>('backend_sync_now', {
       config: {
         mode: config.mode,
+        ...(config.s3 ? { s3: config.s3 } : {}),
         folderPath: config.folderPath,
         webdavUrl: config.webdavUrl,
         webdavUsername: config.webdavUsername,
@@ -1358,6 +1383,72 @@ export const desktopAdapter = {
         'x-layout-request': encodeURIComponent(JSON.stringify(safeMeta)),
       },
     });
+  },
+
+  hydrateReferences(requestId: string, references: ReferenceQuery[]) {
+    return tauriInvoke<ScholarPaperHit[]>('backend_scholar_hydrate_references', {
+      requestId,
+      references,
+    });
+  },
+  cancelHydration(requestId: string) {
+    return tauriInvoke<void>('backend_scholar_cancel_hydration', { requestId });
+  },
+  cachedReference(reference: ReferenceQuery) {
+    return tauriInvoke<ScholarPaperHit | null>('backend_scholar_get_cached_reference', {
+      reference,
+    });
+  },
+  citationGraph(reference: ReferenceQuery, direction: 'references' | 'citations') {
+    return tauriInvoke<ScholarPaperHit[]>('backend_scholar_' + direction, { reference });
+  },
+  getLibraryConfig() {
+    return tauriInvoke<LibraryConfig>('library_bridge_get_config');
+  },
+  setLibraryConfig(config: LibraryConfig) {
+    return tauriInvoke<void>('library_bridge_set_config', { config });
+  },
+  detectZotero() {
+    return tauriInvoke<string | null>('library_bridge_detect_zotero');
+  },
+  scanLibrary(watchedOnly = false) {
+    return tauriInvoke<LibraryPdf[]>('library_bridge_scan', { watchedOnly });
+  },
+  listSnapshots() {
+    return tauriInvoke<string[]>('sync_list_local_snapshots');
+  },
+  async restoreSnapshot(name: string) {
+    await Promise.all(pendingWrites.values());
+    return tauriInvoke<void>('sync_restore_local_snapshot', { name });
+  },
+  getProxy() {
+    return tauriInvoke<ProxyConfig>('http_get_proxy');
+  },
+  setProxy(config: ProxyConfig) {
+    return tauriInvoke<void>('http_set_proxy', { config });
+  },
+  testProxy(config: ProxyConfig) {
+    return tauriInvoke<{ reachable: boolean; latencyMs: number; error: string | null }>(
+      'http_test_proxy',
+      { config },
+    );
+  },
+  cancelDownload(requestId: string) {
+    return tauriInvoke<boolean>('http_cancel_download', { requestId });
+  },
+  async onDownloadProgress(fn: (event: DownloadProgress) => void) {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<DownloadProgress>('remote-pdf-download-progress', (event) => fn(event.payload));
+  },
+  async downloadPdf(
+    requestId: string,
+    url: string,
+    hints?: Pick<ReferenceQuery, 'arxivId' | 'doi'>,
+  ) {
+    if (!isTauriRuntime()) return this.fetchRemotePdfCached(url);
+    return unpackCachedRemotePdf(
+      await tauriInvoke('http_download_pdf_stream', { requestId, url, ...hints }),
+    );
   },
 
   async searchScholar(request: ScholarSearchRequest): Promise<ScholarSearchResponse> {

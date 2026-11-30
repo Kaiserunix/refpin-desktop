@@ -1,6 +1,9 @@
 pub mod cache;
+pub mod library_bridge;
+#[cfg(test)] mod library_bridge_tests;
 pub mod credentials;
 pub mod parser;
+pub mod proxy;
 pub mod schema;
 pub mod scholar;
 pub mod storage;

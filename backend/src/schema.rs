@@ -33,11 +33,35 @@ pub enum CloudSyncMode {
     Off,
     Folder,
     Webdav,
+    S3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct S3Config {
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: String,
+    pub prefix: String,
+    pub path_style: bool,
+}
+impl Default for S3Config {
+    fn default() -> Self {
+        Self {
+            endpoint: String::new(),
+            bucket: String::new(),
+            region: "auto".into(),
+            prefix: String::new(),
+            path_style: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSyncConfigDto {
+    #[serde(default)]
+    pub s3: S3Config,
     pub mode: CloudSyncMode,
     pub folder_path: String,
     pub webdav_url: String,
@@ -257,6 +281,7 @@ mod tests {
     fn sync_config_never_serializes_secret_password_field() {
         let cfg = CloudSyncConfigDto {
             mode: CloudSyncMode::Webdav,
+            s3: Default::default(),
             folder_path: String::new(),
             webdav_url: "https://dav.example.com/refpin/".to_string(),
             webdav_username: "reader".to_string(),

@@ -1,3 +1,5 @@
+mod s3;
+pub mod snapshots;
 use crate::cache::{DiskPdfCacheManager, PdfCacheManager, DEFAULT_MAX_PDF_CACHE_BYTES};
 use crate::credentials::{CredentialSlot, CredentialVault};
 use crate::parser::{validate_http_url, validate_response_peer, SsrfPolicy, ValidatedUrl};
@@ -148,7 +150,10 @@ impl LocalFirstSyncEngine {
             let decrypted = self.decrypt_payload(config, &payload)?;
             let remote_db = temporary.path().join("remote.db");
             write_new_file(&remote_db, &decrypted)?;
+            snapshots::save(db_path)?;
             counts = merge_snapshot(&remote_db, db_path, config)?;
+        } else {
+            snapshots::save(db_path)?;
         }
         let safe_snapshot = temporary.path().join("local.db");
         self.export_atomic_snapshot(db_path, &safe_snapshot)?;
@@ -161,25 +166,44 @@ impl LocalFirstSyncEngine {
         Ok(counts.report(CloudSyncMode::Folder))
     }
 
-    fn sync_webdav(
+    fn sync_object(
         &self,
         db_path: &Path,
         config: &CloudSyncConfigDto,
     ) -> BackendResult<SyncReportDto> {
         validate_regular_file(db_path, "SQLite database")?;
         let policy = webdav_policy();
-        let url = validate_http_url(&config.webdav_url, policy)?;
+        let endpoint = if config.mode == CloudSyncMode::S3 {
+            s3::object_url(&config.s3)?.to_string()
+        } else {
+            config.webdav_url.clone()
+        };
+        let url = validate_http_url(&endpoint, policy)?;
         let client = pinned_client(&url)?;
-        let password = self
-            .vault
-            .get_secret(CredentialSlot::WebdavPassword)?
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| BackendError::Security("WebDAV password is not configured".into()))?;
-        let mut get_response = client
-            .get(url.url.clone())
-            .basic_auth(&config.webdav_username, Some(&password))
+        let request = |method: Method, body: &[u8]| {
+            if config.mode == CloudSyncMode::S3 {
+                return s3::request(
+                    &client,
+                    method,
+                    &url.url,
+                    body,
+                    &config.s3.region,
+                    self.vault.as_ref(),
+                );
+            }
+            let password = self
+                .vault
+                .get_secret(CredentialSlot::WebdavPassword)?
+                .ok_or_else(|| {
+                    BackendError::Security("WebDAV password is not configured".into())
+                })?;
+            Ok(client
+                .request(method, url.url.clone())
+                .basic_auth(&config.webdav_username, Some(password)))
+        };
+        let mut get_response = request(Method::GET, &[])?
             .send()
-            .map_err(|error| network_error("download WebDAV snapshot", error))?;
+            .map_err(|error| network_error("download remote snapshot", error))?;
         validate_response_peer(&url, get_response.remote_addr(), policy)?;
         reject_redirect(&get_response)?;
         let mut etag = get_response
@@ -194,7 +218,7 @@ impl LocalFirstSyncEngine {
         if remote_exists {
             if !get_response.status().is_success() {
                 return Err(http_error(
-                    "download WebDAV snapshot",
+                    "download remote snapshot",
                     get_response.status(),
                 ));
             }
@@ -202,17 +226,16 @@ impl LocalFirstSyncEngine {
             let decrypted = self.decrypt_payload(config, &payload)?;
             let remote_db = temporary.path().join("remote.db");
             write_new_file(&remote_db, &decrypted)?;
+            snapshots::save(db_path)?;
             counts = merge_snapshot(&remote_db, db_path, config)?;
             if etag.is_none() {
-                let head = client
-                    .head(url.url.clone())
-                    .basic_auth(&config.webdav_username, Some(&password))
+                let head = request(Method::HEAD, &[])?
                     .send()
-                    .map_err(|error| network_error("read WebDAV ETag", error))?;
+                    .map_err(|error| network_error("read remote ETag", error))?;
                 validate_response_peer(&url, head.remote_addr(), policy)?;
                 reject_redirect(&head)?;
                 if !head.status().is_success() {
-                    return Err(http_error("read WebDAV ETag", head.status()));
+                    return Err(http_error("read remote ETag", head.status()));
                 }
                 etag = head
                     .headers()
@@ -221,19 +244,18 @@ impl LocalFirstSyncEngine {
                     .map(|value| value.trim().to_string())
                     .filter(|value| !value.is_empty());
             }
+        } else {
+            snapshots::save(db_path)?;
         }
 
         let snapshot = temporary.path().join("upload.db");
         self.export_atomic_snapshot(db_path, &snapshot)?;
         let plaintext = read_file_limited(&snapshot, MAX_REMOTE_BYTES)?;
         let payload = self.encrypt_payload(config, &plaintext)?;
-        let mut request = client
-            .put(url.url.clone())
-            .basic_auth(&config.webdav_username, Some(&password))
-            .body(payload);
+        let mut request = request(Method::PUT, &payload)?.body(payload);
         request = if remote_exists {
             let etag = etag.ok_or_else(|| {
-                BackendError::Conflict("WebDAV server did not provide an ETag".to_string())
+                BackendError::Conflict("Remote server did not provide an ETag".to_string())
             })?;
             request.header(IF_MATCH, etag)
         } else {
@@ -241,18 +263,18 @@ impl LocalFirstSyncEngine {
         };
         let response = request
             .send()
-            .map_err(|error| network_error("upload WebDAV snapshot", error))?;
+            .map_err(|error| network_error("upload remote snapshot", error))?;
         validate_response_peer(&url, response.remote_addr(), policy)?;
         reject_redirect(&response)?;
         if response.status() == StatusCode::PRECONDITION_FAILED {
             return Err(BackendError::Conflict(
-                "WebDAV snapshot changed during synchronization".to_string(),
+                "Remote snapshot changed during synchronization".to_string(),
             ));
         }
         if !response.status().is_success() {
-            return Err(http_error("upload WebDAV snapshot", response.status()));
+            return Err(http_error("upload remote snapshot", response.status()));
         }
-        Ok(counts.report(CloudSyncMode::Webdav))
+        Ok(counts.report(config.mode))
     }
 }
 
@@ -291,7 +313,7 @@ impl SyncEngine for LocalFirstSyncEngine {
         match config.mode {
             CloudSyncMode::Off => Ok(MergeCounts::default().report(CloudSyncMode::Off)),
             CloudSyncMode::Folder => self.sync_folder(db_path, config),
-            CloudSyncMode::Webdav => self.sync_webdav(db_path, config),
+            CloudSyncMode::Webdav | CloudSyncMode::S3 => self.sync_object(db_path, config),
         }
     }
 
@@ -304,6 +326,26 @@ impl SyncEngine for LocalFirstSyncEngine {
                 write_new_file(&probe, b"probe")?;
                 std::fs::remove_file(probe)
                     .map_err(|error| BackendError::Io(format!("remove sync probe: {error}")))
+            }
+            CloudSyncMode::S3 => {
+                let policy = webdav_policy();
+                let url = validate_http_url(s3::object_url(&config.s3)?.as_str(), policy)?;
+                let response = s3::request(
+                    &pinned_client(&url)?,
+                    Method::HEAD,
+                    &url.url,
+                    &[],
+                    &config.s3.region,
+                    self.vault.as_ref(),
+                )?
+                .send()
+                .map_err(|e| network_error("probe S3", e))?;
+                validate_response_peer(&url, response.remote_addr(), policy)?;
+                if response.status().is_success() || response.status() == StatusCode::NOT_FOUND {
+                    Ok(())
+                } else {
+                    Err(http_error("probe S3", response.status()))
+                }
             }
             CloudSyncMode::Webdav => {
                 let policy = webdav_policy();
@@ -876,6 +918,26 @@ fn strip_snapshot_secrets(path: &Path) -> BackendResult<()> {
             .execute_batch("DELETE FROM paper_pages;")
             .map_err(sqlite_error("remove local page cache"))?;
     }
+    transaction
+        .execute(
+            "DELETE FROM kv WHERE key IN ('library.bridge','network.proxy')",
+            [],
+        )
+        .map_err(sqlite_error("remove local configuration"))?;
+    for table in ["scholar_reference_cache", "scholar_graph_cache"] {
+        let exists = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+                [table],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(sqlite_error("inspect scholar cache"))?;
+        if exists {
+            transaction
+                .execute(&format!("DELETE FROM {table}"), [])
+                .map_err(sqlite_error("remove local scholar cache"))?;
+        }
+    }
     let rows = {
         let mut statement = transaction
             .prepare("SELECT key, value_json FROM kv")
@@ -1065,6 +1127,7 @@ fn webdav_policy() -> SsrfPolicy {
 
 fn pinned_client(validated: &ValidatedUrl) -> BackendResult<Client> {
     Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(&validated.host, &validated.addrs)
         .connect_timeout(Duration::from_secs(10))
@@ -1345,7 +1408,7 @@ fn paths_refer_to_same_file(left: &Path, right: &Path) -> bool {
 fn reject_redirect(response: &Response) -> BackendResult<()> {
     if response.status().is_redirection() {
         return Err(BackendError::Security(
-            "WebDAV redirects are forbidden".to_string(),
+            "Sync redirects are forbidden".to_string(),
         ));
     }
     Ok(())
@@ -1395,6 +1458,87 @@ mod tests {
     use std::thread;
     use tempfile::tempdir;
 
+    #[test]
+    fn s3_put_get_roundtrip_and_rolling_restore() {
+        let tmp = tempdir().unwrap();
+        let db = tmp.path().join("one.db");
+        create_db(&db, "first", 1);
+        let other = tmp.path().join("two.db");
+        create_db(&other, "second", 2);
+        let (engine, vault) = engine();
+        vault
+            .set_secret(CredentialSlot::S3AccessKeyId, "mock-id")
+            .unwrap();
+        vault
+            .set_secret(CredentialSlot::S3SecretAccessKey, "mock-secret")
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut cfg = config(CloudSyncMode::S3);
+        cfg.s3.endpoint = format!("http://{}", listener.local_addr().unwrap());
+        cfg.s3.bucket = "papers".into();
+        let server = thread::spawn(move || {
+            let mut object = Vec::new();
+            for i in 0..4 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(&mut socket);
+                use std::io::BufRead;
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line);
+                }
+                let method = if i % 2 == 0 { "GET" } else { "PUT" };
+                assert!(headers.starts_with(&format!("{method} /papers/refpin.snapshot ")));
+                assert!(headers.contains("authorization: AWS4-HMAC-SHA256 Credential=mock-id/"));
+                assert!(!headers.contains("mock-secret"));
+                if method == "PUT" {
+                    assert!(headers.contains(if i == 1 {
+                        "if-none-match: *"
+                    } else {
+                        "if-match: \"v1\""
+                    }));
+                    let len: usize = headers
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    object.resize(len, 0);
+                    reader.read_exact(&mut object).unwrap();
+                }
+                let body = if i == 2 { object.as_slice() } else { &[] };
+                write!(socket,"HTTP/1.1 {}\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",if i==0{"404 Not Found"}else{"200 OK"},body.len()).unwrap();
+                socket.write_all(body).unwrap();
+            }
+        });
+        engine.sync_now(&db, &cfg).unwrap();
+        engine.sync_now(&other, &cfg).unwrap();
+        server.join().unwrap();
+        let conn = Connection::open(&other).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM papers", [], |r| r.get::<_, usize>(0))
+                .unwrap(),
+            2
+        );
+        let premerge = snapshots::list(&other).unwrap().remove(0);
+        snapshots::restore(&other, &premerge).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM papers", [], |r| r.get::<_, usize>(0))
+                .unwrap(),
+            1
+        );
+        for _ in 0..4 {
+            snapshots::save(&other).unwrap()
+        }
+        assert_eq!(snapshots::list(&other).unwrap().len(), 3);
+        assert!(!snapshots::list(&other).unwrap().contains(&premerge));
+        assert!(snapshots::restore(&other, "../other.db").is_err());
+    }
+
     fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         let mut bytes = Vec::new();
         let mut buffer = [0_u8; 4096];
@@ -1427,6 +1571,7 @@ mod tests {
     fn config(mode: CloudSyncMode) -> CloudSyncConfigDto {
         CloudSyncConfigDto {
             mode,
+            s3: Default::default(),
             folder_path: String::new(),
             webdav_url: String::new(),
             webdav_username: "user".into(),

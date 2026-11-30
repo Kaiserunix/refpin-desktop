@@ -25,7 +25,12 @@ pub(super) fn initialize(conn: &mut Connection) -> BackendResult<()> {
 }
 
 type Migration = (i64, fn(&Connection) -> BackendResult<()>);
-const MIGRATIONS: &[Migration] = &[(4, migrate_to_v4), (5, migrate_to_v5)];
+const MIGRATIONS: &[Migration] = &[(4, migrate_to_v4), (5, migrate_to_v5), (6, migrate_to_v6)];
+
+fn migrate_to_v6(tx: &Connection) -> BackendResult<()> {
+    tx.execute_batch(include_str!("scholar.sql"))
+        .map_err(sqlite_io("create scholar cache"))
+}
 
 fn migrate_to_v5(tx: &Connection) -> BackendResult<()> {
     tx.execute_batch("CREATE TABLE layout_zone_cache (

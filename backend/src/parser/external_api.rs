@@ -104,6 +104,7 @@ impl LayoutParserBackend for ExternalLayoutApiParser {
         let endpoint = validate_http_url(&self.endpoint, policy)?;
         let client = Client::builder()
             .redirect(Policy::none())
+            .no_proxy()
             .resolve_to_addrs(&endpoint.host, &endpoint.addrs)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(90))

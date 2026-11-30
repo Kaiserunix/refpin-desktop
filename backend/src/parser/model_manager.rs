@@ -325,6 +325,7 @@ async fn model_response(raw: &str) -> Result<reqwest::Response, String> {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(Policy::none())
+            .no_proxy()
             .resolve_to_addrs(&target.host, &target.addrs)
             .connect_timeout(Duration::from_secs(12))
             .read_timeout(Duration::from_secs(45))

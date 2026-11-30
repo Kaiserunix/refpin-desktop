@@ -6,7 +6,7 @@ use std::time::Duration;
 use url::Url;
 
 const DEFAULT_BASE_URL: &str = "https://api.semanticscholar.org/graph/v1";
-const S2_FIELDS: &str =
+pub(super) const S2_FIELDS: &str =
     "title,authors,year,venue,citationCount,externalIds,openAccessPdf,url,abstract";
 
 #[derive(Debug, Deserialize)]
@@ -16,7 +16,7 @@ struct S2SearchResponse {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct S2Paper {
+pub(super) struct S2Paper {
     title: Option<String>,
     authors: Option<Vec<S2Author>>,
     year: Option<u16>,
@@ -47,7 +47,7 @@ struct S2OpenAccessPdf {
     url: Option<String>,
 }
 
-fn map_paper(paper: S2Paper) -> Option<RawScholarHit> {
+pub(super) fn map_paper(paper: S2Paper) -> Option<RawScholarHit> {
     let title = paper.title?.trim().to_string();
     if title.is_empty() {
         return None;

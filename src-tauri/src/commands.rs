@@ -188,25 +188,13 @@ pub fn pack_cached_pdf_frame(cached_path: &str, pdf_bytes: &[u8]) -> Result<Vec<
     Ok(frame)
 }
 
-fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
-    }
-    let tmp_name = format!(
-        "{}.tmp.{}.{}",
-        target
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("cache.pdf"),
-        std::process::id(),
-        now_epoch_ms()
-    );
-    let tmp_path = target.with_file_name(tmp_name);
-    std::fs::write(&tmp_path, bytes).map_err(|e| format!("write cache temp file: {e}"))?;
-    if std::fs::rename(&tmp_path, target).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        std::fs::write(target, bytes).map_err(|e| format!("write cache file: {e}"))?;
-    }
+pub(crate) fn write_file_atomic(target:&Path, bytes:&[u8])->Result<(),String>{
+    use std::io::Write;
+    let dir=target.parent().ok_or("Invalid cache path")?;
+    std::fs::create_dir_all(dir).map_err(|e|e.to_string())?;
+    let mut temp=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
+    temp.write_all(bytes).map_err(|e|e.to_string())?;
+    temp.persist(target).map_err(|e|e.to_string())?;
     Ok(())
 }
 

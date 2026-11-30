@@ -496,6 +496,55 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
     });
   });
 
+  it('routes scholar, library, recovery, proxy and cancellable download requests through IPC', async () => {
+    const q = { title: 'Title', doi: '10.1234/paper' };
+    const proxy = { mode: 'manual' as const, url: 'socks5h://127.0.0.1:1080' };
+    const cfg = { watchedFolders: ['C:/Papers'], zoteroDirectory: null };
+    mockInvoke.mockResolvedValue(null);
+    await desktopAdapter.hydrateReferences('job', [q]);
+    await desktopAdapter.cachedReference(q);
+    await desktopAdapter.cancelHydration('job');
+    await desktopAdapter.citationGraph(q, 'citations');
+    await desktopAdapter.citationGraph(q, 'references');
+    await desktopAdapter.setLibraryConfig(cfg);
+    await desktopAdapter.getLibraryConfig();
+    await desktopAdapter.detectZotero();
+    await desktopAdapter.scanLibrary(true);
+    await desktopAdapter.setProxy(proxy);
+    await desktopAdapter.testProxy(proxy);
+    await desktopAdapter.getProxy();
+    await desktopAdapter.listSnapshots();
+    await desktopAdapter.restoreSnapshot('sync-1.db');
+    await desktopAdapter.cancelDownload('dl');
+    const pdf = new TextEncoder().encode('%PDF-1.7');
+    mockInvoke.mockResolvedValue(packFramedCachedPdf('original.pdf', pdf));
+    const result = await desktopAdapter.downloadPdf('dl', 'https://example.org/a.pdf', {
+      doi: q.doi,
+    });
+    expect(result.cachedPath).toBe('original.pdf');
+    expect(mockInvoke.mock.calls.map(([cmd, args]) => [cmd, args])).toEqual([
+      ['backend_scholar_hydrate_references', { requestId: 'job', references: [q] }],
+      ['backend_scholar_get_cached_reference', { reference: q }],
+      ['backend_scholar_cancel_hydration', { requestId: 'job' }],
+      ['backend_scholar_citations', { reference: q }],
+      ['backend_scholar_references', { reference: q }],
+      ['library_bridge_set_config', { config: cfg }],
+      ['library_bridge_get_config', undefined],
+      ['library_bridge_detect_zotero', undefined],
+      ['library_bridge_scan', { watchedOnly: true }],
+      ['http_set_proxy', { config: proxy }],
+      ['http_test_proxy', { config: proxy }],
+      ['http_get_proxy', undefined],
+      ['sync_list_local_snapshots', undefined],
+      ['sync_restore_local_snapshot', { name: 'sync-1.db' }],
+      ['http_cancel_download', { requestId: 'dl' }],
+      [
+        'http_download_pdf_stream',
+        { requestId: 'dl', url: 'https://example.org/a.pdf', doi: q.doi },
+      ],
+    ]);
+  });
+
   it('wires fetchRemotePdfCached and SQLite v2 commands to Tauri backend', async () => {
     const pdfBytes = new TextEncoder().encode('%PDF-1.7\ncached');
     const framed = packFramedCachedPdf('C:/AppData/pdf_cache/abcd.pdf', pdfBytes);

@@ -1,7 +1,9 @@
 mod commands;
 mod db;
 mod diagnostics;
+mod downloads;
 mod http;
+mod library;
 
 use commands::LaunchFiles;
 use db::Database;
@@ -179,11 +181,36 @@ pub fn run() {
             app.manage(pdf_cache);
             app.manage(sync_engine);
             app.manage(SyncGuard(tokio::sync::Mutex::new(())));
+            let proxy = library::config(&app.state::<Arc<SqliteStorage>>(), "network.proxy")?;
+            app.state::<HttpClient>()
+                .configure(http::PdfRoute::configured(
+                    &proxy,
+                    app.state::<Arc<dyn CredentialVault>>().as_ref(),
+                )?)?;
+            scholar_engine.configure_proxy(&proxy)?;
+            app.manage(Arc::new(library::Hydrations::default()));
             app.manage(scholar_engine);
             app.manage(paths);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            library::library_bridge_get_config,
+            library::library_bridge_set_config,
+            library::library_bridge_detect_zotero,
+            library::library_bridge_scan,
+            library::backend_scholar_cancel_hydration,
+            library::backend_scholar_hydrate_references,
+            library::backend_scholar_get_cached_reference,
+            library::backend_scholar_references,
+            library::backend_scholar_citations,
+            library::sync_list_local_snapshots,
+            library::sync_restore_local_snapshot,
+            downloads::http_download_pdf_stream,
+            downloads::http_cancel_download,
+            downloads::http_fetch_binary,
+            downloads::http_test_proxy,
+            downloads::http_get_proxy,
+            downloads::http_set_proxy,
             commands::get_launch_files,
             commands::read_pdf_file,
             commands::write_export_file,
