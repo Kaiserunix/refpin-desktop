@@ -9,6 +9,7 @@ pub use layout_cache::LayoutCacheKey;
 mod canvas_pages_tests;
 mod pages;
 mod papers;
+pub(crate) mod retrieval;
 use crate::schema::{FullTextSearchHitDto, PaperTermRecordDto};
 use crate::{BackendError, BackendResult};
 pub(crate) use canvas::merge_legacy_canvases;
@@ -16,9 +17,9 @@ pub use canvas::CanvasState;
 pub use migrations::SCHEMA_VERSION;
 pub use pages::{PageHit, PageInput};
 pub use papers::{ImportArchiveResult, PaperRecord, PaperStatePayload, TranslationEntryInput};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub(crate) fn now_ms() -> i64 {
@@ -48,6 +49,7 @@ pub trait FullTextSearchStore: Send + Sync {
 
 pub struct SqliteStorage {
     connection: Mutex<Connection>,
+    db_path: Option<PathBuf>,
 }
 
 impl SqliteStorage {
@@ -62,7 +64,11 @@ impl SqliteStorage {
         }
         let connection = Connection::open(path)
             .map_err(|error| BackendError::Io(format!("open sqlite database: {error}")))?;
-        Self::from_connection(connection)
+        let db_path = connection
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from);
+        Self::initialize(connection, db_path)
     }
 
     pub fn open_in_memory() -> BackendResult<Self> {
@@ -71,11 +77,36 @@ impl SqliteStorage {
         Self::from_connection(connection)
     }
 
-    pub fn from_connection(mut connection: Connection) -> BackendResult<Self> {
+    pub fn from_connection(connection: Connection) -> BackendResult<Self> {
+        Self::initialize(connection, None)
+    }
+
+    fn initialize(mut connection: Connection, db_path: Option<PathBuf>) -> BackendResult<Self> {
         migrations::initialize(&mut connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
+            db_path,
         })
+    }
+
+    pub(crate) fn with_reader<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> BackendResult<T>,
+    ) -> BackendResult<T> {
+        if let Some(path) = &self.db_path {
+            let reader = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(sqlite_io("open SQLite reader"))?;
+            reader
+                .execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON;")
+                .map_err(sqlite_io("configure SQLite reader"))?;
+            read(&reader)
+        } else {
+            let connection = self.lock_connection()?;
+            read(&connection)
+        }
     }
 
     pub(crate) fn lock_connection(&self) -> BackendResult<MutexGuard<'_, Connection>> {
@@ -189,37 +220,38 @@ impl FullTextSearchStore for SqliteStorage {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let connection = self.lock_connection()?;
-        let mut statement = connection
-            .prepare_cached(&format!(
-                "SELECT * FROM (SELECT paper_hash, file_name, source_kind,
+        self.with_reader(|connection| {
+            let mut statement = connection
+                .prepare_cached(&format!(
+                    "SELECT * FROM (SELECT paper_hash, file_name, source_kind,
                         CASE WHEN page_number = '' THEN NULL ELSE CAST(page_number AS INTEGER) END,
                         snippet(library_fts, 4, '<b>', '</b>', '…', 24), rank AS score
                  FROM library_fts
                  WHERE library_fts MATCH ?1
                  ORDER BY rank LIMIT ?2) UNION ALL SELECT * FROM ({}) ORDER BY score LIMIT ?2",
-                pages::SEARCH
-            ))
-            .map_err(sqlite_io("prepare full-text search"))?;
-        let rows = statement
-            .query_map(
-                params![match_query, limit.min(i64::MAX as usize) as i64],
-                |row| {
-                    let page: Option<i64> = row.get(3)?;
-                    Ok(FullTextSearchHitDto {
-                        paper_hash: row.get(0)?,
-                        file_name: row.get(1)?,
-                        source_kind: row.get(2)?,
-                        page_number: page.and_then(|value| u32::try_from(value).ok()),
-                        snippet: collapse_cjk_spacing(&row.get::<_, String>(4)?),
-                    })
-                },
-            )
-            .map_err(|error| {
-                BackendError::InvalidInput(format!("invalid search query: {error}"))
-            })?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(sqlite_io("read full-text search results"))
+                    pages::SEARCH
+                ))
+                .map_err(sqlite_io("prepare full-text search"))?;
+            let rows = statement
+                .query_map(
+                    params![match_query, limit.min(i64::MAX as usize) as i64],
+                    |row| {
+                        let page: Option<i64> = row.get(3)?;
+                        Ok(FullTextSearchHitDto {
+                            paper_hash: row.get(0)?,
+                            file_name: row.get(1)?,
+                            source_kind: row.get(2)?,
+                            page_number: page.and_then(|value| u32::try_from(value).ok()),
+                            snippet: collapse_cjk_spacing(&row.get::<_, String>(4)?),
+                        })
+                    },
+                )
+                .map_err(|error| {
+                    BackendError::InvalidInput(format!("invalid search query: {error}"))
+                })?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(sqlite_io("read full-text search results"))
+        })
     }
 }
 

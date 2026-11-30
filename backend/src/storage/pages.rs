@@ -71,22 +71,23 @@ impl SqliteStorage {
     }
     pub fn search_paper_pages(&self, query: &str, limit: usize) -> BackendResult<Vec<PageHit>> {
         let query = sanitize_fts_query(query)?;
-        let conn = self.lock_connection()?;
-        let mut stmt = conn
-            .prepare_cached(SEARCH)
-            .map_err(sqlite_io("prepare page search"))?;
-        let rows = stmt
-            .query_map(params![query, limit.min(200)], |r| {
-                Ok(PageHit {
-                    paper_id: r.get(0)?,
-                    paper_title: r.get(1)?,
-                    page_number: r.get(3)?,
-                    snippet: collapse_cjk_spacing(&r.get::<_, String>(4)?),
-                    score: r.get(5)?,
+        self.with_reader(|conn| {
+            let mut stmt = conn
+                .prepare_cached(SEARCH)
+                .map_err(sqlite_io("prepare page search"))?;
+            let rows = stmt
+                .query_map(params![query, limit.min(200)], |r| {
+                    Ok(PageHit {
+                        paper_id: r.get(0)?,
+                        paper_title: r.get(1)?,
+                        page_number: r.get(3)?,
+                        snippet: collapse_cjk_spacing(&r.get::<_, String>(4)?),
+                        score: r.get(5)?,
+                    })
                 })
-            })
-            .map_err(sqlite_io("search PDF pages"))?;
-        rows.collect::<Result<_, _>>()
-            .map_err(sqlite_io("read page search"))
+                .map_err(sqlite_io("search PDF pages"))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(sqlite_io("read page search"))
+        })
     }
 }

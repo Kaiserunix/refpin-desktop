@@ -1,7 +1,7 @@
 mod embedding;
 #[cfg(test)]
 mod tests;
-use crate::storage::{tokenize_for_fts, SqliteStorage};
+use crate::storage::{retrieval::Candidates, tokenize_for_fts, SqliteStorage};
 pub use embedding::{EmbeddingConfig, Provider};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -102,12 +102,12 @@ pub(crate) fn replace_source(
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-fn cosine(a: &[f32], b: &[f32]) -> f64 {
+pub(crate) fn cosine(a: &[f32], b: impl ExactSizeIterator<Item = f32>) -> f64 {
     if a.len() != b.len() {
         return 0.;
     }
     let (mut dot, mut aa, mut bb) = (0., 0., 0.);
-    for (&x, &y) in a.iter().zip(b) {
+    for (&x, y) in a.iter().zip(b) {
         let (x, y) = (f64::from(x), f64::from(y));
         dot += x * y;
         aa += x * x;
@@ -124,7 +124,7 @@ fn fuse(scores: &mut HashMap<i64, f64>, ranked: impl IntoIterator<Item = i64>) {
         *scores.entry(id).or_default() += 1. / (61. + rank as f64);
     }
 }
-fn descending(a: &(i64, f64), b: &(i64, f64)) -> std::cmp::Ordering {
+pub(crate) fn descending(a: &(i64, f64), b: &(i64, f64)) -> std::cmp::Ordering {
     b.1.total_cmp(&a.1).then(a.0.cmp(&b.0))
 }
 impl SqliteStorage {
@@ -261,127 +261,81 @@ impl SqliteStorage {
             .map(|t| format!("\"{t}\""))
             .collect::<Vec<_>>()
             .join(" OR ");
-        let conn = self.lock_connection().map_err(err)?;
         let subset = papers.map(|p| serde_json::json!(p).to_string());
-        let mut fts = conn.prepare(
-            "SELECT f.rowid FROM paper_chunks_fts f JOIN paper_chunks c ON c.id=f.rowid
-             JOIN papers p ON p.paper_hash=c.paper_hash WHERE paper_chunks_fts MATCH ?1
-             AND p.deleted_at IS NULL AND (?2 IS NULL OR c.paper_hash IN (SELECT value FROM json_each(?2)))
-             ORDER BY rank,f.rowid"
-        ).map_err(err)?;
-        let lexical_ids = fts
-            .query_map(params![expr, subset], |r| r.get::<_, i64>(0))
-            .map_err(err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
-        let lexical_matches: HashSet<_> = lexical_ids.iter().copied().collect();
-        let mut stmt=conn.prepare("SELECT c.id,c.paper_hash,p.file_name,c.page_number,c.asset_id,c.asset_label,c.chunk_text,e.embedding_blob FROM paper_chunks c JOIN papers p USING(paper_hash) LEFT JOIN paper_chunk_embeddings e ON e.chunk_id=c.id AND e.embedding_model=? WHERE p.deleted_at IS NULL AND (?2 IS NULL OR c.paper_hash IN (SELECT value FROM json_each(?2))) ORDER BY c.id").map_err(err)?;
-        let mut rows = stmt
-            .query(params![config.identity(), subset])
-            .map_err(err)?;
-        let mut matches = HashMap::new();
-        let mut semantic = vec![];
-        let mut frequencies = HashMap::new();
-        let mut documents = vec![];
-        let mut count = 0.;
-        while let Some(row) = rows.next().map_err(err)? {
-            count += 1.;
-            let id = row.get::<_, i64>(0).map_err(err)?;
-            let excerpt: String = row.get(6).map_err(err)?;
-            let normalized = tokenize_for_fts(&excerpt.to_lowercase());
-            let mut tf = HashMap::new();
-            let mut length = 0usize;
-            for word in normalized
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-            {
-                length += 1;
-                if let Some(&term) = terms.get(word) {
-                    *tf.entry(term).or_insert(0u32) += 1;
-                }
-            }
-            for term in tf.keys() {
-                *frequencies.entry(*term).or_insert(0u32) += 1;
-            }
-            let score = if let (Some(v), Some(blob)) =
-                (vector, row.get::<_, Option<Vec<u8>>>(7).map_err(err)?)
-            {
-                let values = blob
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| f32::from_le_bytes(*b))
-                    .collect::<Vec<_>>();
-                cosine(v, &values)
-            } else {
-                0.
-            };
-            if score > 0. {
-                semantic.push((id, score));
-            }
-            if !tf.is_empty() || score > 0. || lexical_matches.contains(&id) {
-                documents.push((id, length, tf));
-                matches.insert(
-                    id,
-                    Citation {
-                        paper_hash: row.get(1).map_err(err)?,
-                        paper_title: row.get(2).map_err(err)?,
-                        page_number: row.get(3).map_err(err)?,
-                        asset_id: row.get(4).map_err(err)?,
-                        asset_label: row.get(5).map_err(err)?,
-                        excerpt,
-                        score: 0.,
-                    },
-                );
-            }
-        }
-        let mut tfidf: Vec<_> = documents
-            .into_iter()
-            .filter(|(_, _, tf)| !tf.is_empty())
-            .map(|(id, len, tf)| {
-                let score = tf
-                    .iter()
-                    .map(|(term, n)| {
-                        (1. + (*n as f64).ln())
-                            * (1. + ((1. + count) / (1. + frequencies[term] as f64)).ln())
-                    })
-                    .sum::<f64>()
-                    / (len.max(1) as f64).sqrt();
-                (id, score)
+        let model = vector.map(|_| config.identity());
+        let candidates = self
+            .with_reader(|conn| {
+                Candidates::load(conn, &expr, subset.as_deref(), model.as_deref().zip(vector))
             })
-            .collect();
-        tfidf.sort_by(descending);
-        semantic.sort_by(descending);
-        let mut scores = HashMap::new();
-        fuse(&mut scores, tfidf.into_iter().map(|r| r.0));
-        fuse(&mut scores, semantic.into_iter().map(|r| r.0));
-        fuse(&mut scores, lexical_ids);
-        let mut pages=conn.prepare("SELECT p.paper_id,p.page_number FROM paper_pages_fts JOIN paper_pages p ON p.rowid=paper_pages_fts.rowid WHERE paper_pages_fts MATCH ?1 AND (?2 IS NULL OR p.paper_id IN (SELECT value FROM json_each(?2))) ORDER BY rank,p.rowid LIMIT 100").map_err(err)?;
-        let page_ranks = pages
-            .query_map(params![expr, subset], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?))
-            })
-            .map_err(err)?
-            .enumerate()
-            .map(|(rank, row)| row.map(|page| (page, rank)))
-            .collect::<Result<HashMap<_, _>, _>>()
             .map_err(err)?;
-        for (id, hit) in &matches {
-            if let Some(rank) = page_ranks.get(&(hit.paper_hash.clone(), hit.page_number)) {
-                *scores.entry(*id).or_default() += 1. / (61. + *rank as f64);
-            }
-        }
-        let mut order = scores.into_iter().collect::<Vec<_>>();
-        order.sort_by(descending);
-        Ok(order
-            .into_iter()
-            .take(limit.min(50))
-            .filter_map(|(id, score)| {
-                matches.remove(&id).map(|mut c| {
-                    c.score = score;
-                    c
-                })
-            })
-            .collect())
+        Ok(rank_candidates(candidates, &terms, limit))
     }
+}
+
+fn rank_candidates(candidates: Candidates, terms: &HashSet<&str>, limit: usize) -> Vec<Citation> {
+    let Candidates {
+        lexical,
+        semantic,
+        mut chunks,
+        page_ranks,
+    } = candidates;
+    let mut frequencies = HashMap::new();
+    let mut documents = Vec::new();
+    let count = chunks.len() as f64;
+    for (&id, hit) in &chunks {
+        let normalized = tokenize_for_fts(&hit.excerpt.to_lowercase());
+        let mut tf = HashMap::new();
+        let mut length = 0usize;
+        for word in normalized
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+        {
+            length += 1;
+            if let Some(&term) = terms.get(word) {
+                *tf.entry(term).or_insert(0u32) += 1;
+            }
+        }
+        for term in tf.keys() {
+            *frequencies.entry(*term).or_insert(0u32) += 1;
+        }
+        if !tf.is_empty() {
+            documents.push((id, length, tf));
+        }
+    }
+    let mut tfidf: Vec<_> = documents
+        .into_iter()
+        .map(|(id, len, tf)| {
+            let score = tf
+                .iter()
+                .map(|(term, n)| {
+                    (1. + (*n as f64).ln())
+                        * (1. + ((1. + count) / (1. + frequencies[term] as f64)).ln())
+                })
+                .sum::<f64>()
+                / (len.max(1) as f64).sqrt();
+            (id, score)
+        })
+        .collect();
+    tfidf.sort_by(descending);
+    let mut scores = HashMap::new();
+    fuse(&mut scores, tfidf.into_iter().map(|r| r.0));
+    fuse(&mut scores, semantic);
+    fuse(&mut scores, lexical);
+    for (id, hit) in &chunks {
+        if let Some(rank) = page_ranks.get(&(hit.paper_hash.clone(), hit.page_number)) {
+            *scores.entry(*id).or_default() += 1. / (61. + *rank as f64);
+        }
+    }
+    let mut order = scores.into_iter().collect::<Vec<_>>();
+    order.sort_by(descending);
+    order
+        .into_iter()
+        .take(limit.min(50))
+        .filter_map(|(id, score)| {
+            chunks.remove(&id).map(|mut c| {
+                c.score = score;
+                c
+            })
+        })
+        .collect()
 }

@@ -5,6 +5,74 @@ use crate::{
 };
 use serde_json::json;
 use std::net::TcpListener;
+use std::{sync::mpsc, thread, time::Duration};
+
+#[test]
+fn file_searches_read_committed_pages_while_writer_holds_transaction() {
+    use crate::storage::{FullTextSearchStore, PageInput};
+    use crate::sync::snapshots;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("library.db");
+    let db = SqliteStorage::open(&path).unwrap();
+    db.lock_connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO papers(paper_hash,file_name) VALUES('p','Original')",
+            [],
+        )
+        .unwrap();
+    db.index_paper_pages(
+        "p",
+        &[PageInput {
+            page_number: 1,
+            text: "attention".into(),
+        }],
+    )
+    .unwrap();
+    snapshots::save(&path).unwrap();
+    let snapshot = snapshots::list(&path).unwrap().pop().unwrap();
+
+    thread::scope(|scope| {
+        let mut writer = db.lock_connection().unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute(
+            "UPDATE papers SET file_name='Renamed' WHERE paper_hash='p'",
+            [],
+        )
+        .unwrap();
+        let (done, received) = mpsc::channel();
+        let db = &db;
+        scope.spawn(move || {
+            let hits = db
+                .retrieve("attention", None, 1, &Default::default(), None)
+                .unwrap();
+            assert_eq!(hits[0].paper_title, "Original");
+            assert_eq!(
+                db.search_library("attention", 1).unwrap()[0].file_name,
+                "Original"
+            );
+            assert_eq!(
+                db.search_paper_pages("attention", 1).unwrap()[0].paper_title,
+                "Original"
+            );
+            done.send(()).unwrap();
+        });
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("searches stalled behind writer");
+        tx.commit().unwrap();
+    });
+    let title = || {
+        db.retrieve("attention", None, 1, &Default::default(), None)
+            .unwrap()
+            .remove(0)
+            .paper_title
+    };
+    assert_eq!(title(), "Renamed");
+    snapshots::restore_into(&db, &path, &snapshot).unwrap();
+    assert_eq!(title(), "Original");
+}
 
 #[test]
 fn migration_backfills_read_pages_and_cascades_on_paper_deletion() {
@@ -54,9 +122,9 @@ fn unicode_chunks_overlap_and_fusion_preserves_consensus() {
         let prefix = pair[1].chars().take(100).collect::<Vec<_>>();
         assert!(suffix.into_iter().rev().eq(prefix));
     }
-    assert_eq!(cosine(&[1., 0.], &[0., 1.]), 0.);
-    assert_eq!(cosine(&[1.], &[2.]), 1.);
-    assert_eq!(cosine(&[1.], &[]), 0.);
+    assert_eq!(cosine(&[1., 0.], [0., 1.].into_iter()), 0.);
+    assert_eq!(cosine(&[1.], [2.].into_iter()), 1.);
+    assert_eq!(cosine(&[1.], [].into_iter()), 0.);
     let mut scores = HashMap::new();
     fuse(&mut scores, [1, 2]);
     fuse(&mut scores, [3, 2]);
