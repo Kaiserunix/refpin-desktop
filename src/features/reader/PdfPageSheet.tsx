@@ -46,6 +46,7 @@ export interface PdfPageSheetProps {
   activeMatchId?: string;
   flash?: FlashHighlight | null;
   translatedBlocks?: TranslatedBlock[];
+  streamingBlocks?: Record<string, string>;
   showTranslationOverlay: boolean;
   figureRects?: NormalizedRect[];
   pageAssets?: PaperAsset[];
@@ -334,6 +335,7 @@ export const PdfPageSheet = memo(function PdfPageSheet({
   activeMatchId,
   flash,
   translatedBlocks,
+  streamingBlocks,
   showTranslationOverlay,
   figureRects,
   pageAssets,
@@ -386,9 +388,9 @@ export const PdfPageSheet = memo(function PdfPageSheet({
   const activeTranslatedBlocks = useMemo(() => {
     if (!showTranslationOverlay || !translatedBlocks?.length) return [];
     return translatedBlocks
-      .filter((b) => Boolean(b.translated || b.error))
+      .filter((b) => Boolean(b.translated || b.error || (b.blockHash && streamingBlocks?.[b.blockHash])))
       .map((b) => guardBlockAgainstFigures(b, figureRects));
-  }, [showTranslationOverlay, translatedBlocks, figureRects]);
+  }, [showTranslationOverlay, translatedBlocks, streamingBlocks, figureRects]);
 
   const pageTypoScale = useMemo(
     () =>
@@ -930,6 +932,7 @@ export const PdfPageSheet = memo(function PdfPageSheet({
             <OverlayBlockView
               key={block.id}
               block={block}
+              streamingText={block.blockHash ? streamingBlocks?.[block.blockHash] : undefined}
               pageWidth={pageWidth}
               pageHeight={pageHeight}
               citations={citations}

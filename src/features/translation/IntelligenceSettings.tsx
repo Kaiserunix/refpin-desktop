@@ -1,10 +1,32 @@
 import { useEffect, useState } from 'react';
-import { BarChart3, Cpu, ShieldCheck, Sparkles } from 'lucide-react';
+import { BarChart3, BookOpenCheck, Cpu, ShieldCheck, Sparkles } from 'lucide-react';
 import { desktopAdapter as desktop } from '../../platform/desktopAdapter';
+import type { AcademicDomain, GlossaryPack } from '../../domain/desktop';
 import type { SchedulerConfig, SchedulerStatus, UsageSummary, UpdateReport } from '../../domain/intelligence';
 import { useI18n } from '../../i18n';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { Secret } from './LocalNetworkSettings';
+
+const PACK_DOMAINS: readonly AcademicDomain[] = [
+  'nlp',
+  'cv',
+  'physics',
+  'ee_power',
+  'econ_finance',
+  'bio_pharma',
+  'math',
+];
+
+const PACK_DOMAIN_LABELS = {
+  nlp: 'terms.domain.nlp',
+  cv: 'terms.domain.cv',
+  physics: 'terms.domain.physics',
+  ee_power: 'terms.domain.ee_power',
+  econ_finance: 'terms.domain.econ_finance',
+  bio_pharma: 'terms.domain.bio_pharma',
+  math: 'terms.domain.math',
+  general: 'terms.domain.general',
+} as const satisfies Record<AcademicDomain, `terms.domain.${AcademicDomain}`>;
 
 const fieldClass =
   'mt-1 block w-full rounded-lg border border-[color:var(--hairline-strong)] bg-paper-card/70 px-2.5 py-1.5 text-xs text-paper-ink outline-none transition-colors focus:border-[color:var(--amber-line)]';
@@ -24,6 +46,9 @@ export function IntelligenceSettings({
   const saved = usePreferencesStore((state) => state.schedulerConfig);
   const [usage, setUsage] = useState<UsageSummary>();
   const [status, setStatus] = useState<SchedulerStatus>();
+  const [packs, setPacks] = useState<GlossaryPack[]>([]);
+  const [packMirrorUrl, setPackMirrorUrl] = useState('');
+  const [updatingDomain, setUpdatingDomain] = useState<AcademicDomain | null>(null);
   const [update, setUpdate] = useState<UpdateReport>();
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -50,6 +75,12 @@ export function IntelligenceSettings({
       .usageSummary()
       .then((v) => {
         if (live) setUsage(v);
+      })
+      .catch(() => {});
+    void desktop
+      .listPacks()
+      .then((list) => {
+        if (live) setPacks(list);
       })
       .catch(() => {});
     return () => {
@@ -321,6 +352,85 @@ export function IntelligenceSettings({
               >
                 {t('intelligence.reset')}
               </button>
+            </div>
+          </details>
+
+          <details className="refpin-disclosure">
+            <summary>
+              <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-paper-gold" aria-hidden="true" />
+              <span>{t('terminology.packsTitle')}</span>
+              {packs.length > 0 && (
+                <span className="ml-auto rounded-full bg-[var(--hover-wash)] px-2 py-0.5 text-[10px] tabular-nums text-paper-muted">
+                  {packs.reduce((sum, p) => sum + p.termCount, 0)}
+                </span>
+              )}
+            </summary>
+            <div className="refpin-disclosure-body space-y-2.5">
+              <p className="text-[11px] leading-relaxed text-paper-muted">
+                {t('terminology.packsHint')}
+              </p>
+              <label className="block">
+                <span className="text-[11px] font-medium text-[var(--paper-ink-2)]">
+                  {t('terminology.packsMirror')}
+                </span>
+                <input
+                  type="url"
+                  className={fieldClass}
+                  value={packMirrorUrl}
+                  placeholder="https://github.com/..."
+                  onChange={(e) => setPackMirrorUrl(e.target.value)}
+                />
+              </label>
+              <div className="space-y-1.5">
+                {PACK_DOMAINS.map((domain) => {
+                  const pack = packs.find((p) => p.domain === domain);
+                  const domainLabel = t(PACK_DOMAIN_LABELS[domain]);
+                  return (
+                    <div
+                      key={domain}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[color:var(--hairline)] bg-paper-card/55 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-[11px] font-medium text-paper-ink">{domainLabel}</span>
+                        <span className="ml-2 text-[10px] tabular-nums text-paper-muted">
+                          {pack
+                            ? `${pack.version} · ${t('terminology.packsTermsCount', { count: pack.termCount })}`
+                            : t('terminology.packsTermsCount', { count: 0 })}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className={buttonClass}
+                        disabled={busy || updatingDomain !== null}
+                        onClick={() =>
+                          void run(async () => {
+                            setUpdatingDomain(domain);
+                            try {
+                              const installed = await desktop.installPack({
+                                domain,
+                                mirrorUrl: packMirrorUrl.trim() || undefined,
+                              });
+                              setPacks(await desktop.listPacks());
+                              setNotice(
+                                t('terminology.packsUpdated', {
+                                  domain: domainLabel,
+                                  count: installed.termCount,
+                                }),
+                              );
+                            } finally {
+                              setUpdatingDomain(null);
+                            }
+                          })
+                        }
+                      >
+                        {updatingDomain === domain
+                          ? t('terminology.packsUpdating')
+                          : t('terminology.packsUpdate')}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </details>
         </>

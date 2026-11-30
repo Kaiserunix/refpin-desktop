@@ -57,6 +57,7 @@ export interface PdfViewportProps {
   activeMatch?: SearchMatch;
   showTranslationOverlay: boolean;
   translatedBlocksByPage?: Record<number, TranslatedBlock[]>;
+  streamingBlocks?: Record<string, string>;
   zonesByPage?: Record<number, PageLayoutZones>;
   assetsByPage?: Record<number, PaperAsset[]>;
   pinnedAssetKeys?: Set<string>;
@@ -97,6 +98,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     activeMatch,
     showTranslationOverlay,
     translatedBlocksByPage,
+    streamingBlocks,
     zonesByPage,
     assetsByPage,
     pinnedAssetKeys,
@@ -525,6 +527,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
                   flash={flash?.pageNumber === pageNumber ? flash : null}
                   showTranslationOverlay={showTranslationOverlay}
                   translatedBlocks={translatedBlocksByPage?.[pageNumber]}
+                  streamingBlocks={streamingBlocks}
                   figureRects={zonesByPage?.[pageNumber]?.figureRects}
                   pageAssets={assetsByPage?.[pageNumber]}
                   pinnedAssetKeys={pinnedAssetKeys}

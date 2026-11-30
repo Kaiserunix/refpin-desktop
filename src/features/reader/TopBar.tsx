@@ -17,6 +17,7 @@ export interface TopBarProps {
   pinCount?: number;
   translating?: boolean;
   translatedPages?: number;
+  pipelinePhase?: 'idle' | 'terms' | 'streaming' | 'polishing' | 'done';
   translateError?: string | null;
   canJumpBack?: boolean;
   jumpBackPage?: number | null;
@@ -76,6 +77,7 @@ export function TopBar({
   assetCount = 0,
   translating = false,
   translatedPages = 0,
+  pipelinePhase = 'idle',
   translateError = null,
   canJumpBack = false,
   jumpBackPage = null,
@@ -427,12 +429,19 @@ export function TopBar({
           {translating && (
             <span
               data-translate-progress="true"
+              data-pipeline-phase={pipelinePhase}
               title={t('translate.done', { done: translatedPages, total: numPages })}
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-[10.5px] text-paper-goldtext"
             >
               <Loader2 className="h-2.5 w-2.5 animate-spin text-paper-gold" />
               <span>
-                {translatedPages}/{numPages}
+                {pipelinePhase === 'terms'
+                  ? t('translate.phaseTerms')
+                  : pipelinePhase === 'polishing'
+                    ? t('translate.phasePolishing')
+                    : pipelinePhase === 'streaming'
+                      ? `${t('translate.phaseStreaming')} ${translatedPages}/${numPages}`
+                      : `${translatedPages}/${numPages}`}
               </span>
             </span>
           )}

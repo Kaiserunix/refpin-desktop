@@ -1057,6 +1057,61 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         </label>
 
         {/* Term Annotations (smart / underline / all / off) */}
+        {/* Section-Parallel Streaming & Post-Section Polish Mode */}
+        <div className="mt-3 space-y-2 border-t border-[color:var(--hairline)] pt-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-paper-muted">
+              {t('translate.polishModeLabel')}
+            </span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-paper-muted">
+            {t('translate.polishModeHint')}
+          </p>
+          <div
+            role="group"
+            aria-label={t('translate.polishModeLabel')}
+            className="grid grid-cols-3 gap-1 rounded-xl border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-1"
+          >
+            {(
+              [
+                ['off', t('translate.polishOff')],
+                ['fast', t('translate.polishFast')],
+                ['strong', t('translate.polishStrong')],
+              ] as const
+            ).map(([modeValue, label]) => {
+              const selected = (draft.polishMode ?? 'fast') === modeValue;
+              return (
+                <button
+                  key={modeValue}
+                  type="button"
+                  data-polish-mode-option={modeValue}
+                  aria-pressed={selected}
+                  onClick={() => setDraft((prev) => ({ ...prev, polishMode: modeValue }))}
+                  className={clsx(
+                    'rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition-colors',
+                    selected
+                      ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-[color:var(--amber-line)]'
+                      : 'text-paper-muted hover:bg-paper-card/50 hover:text-paper-ink',
+                  )}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-[11.5px] text-paper-ink">
+            <input
+              type="checkbox"
+              checked={draft.streamingTranslationEnabled ?? true}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, streamingTranslationEnabled: e.target.checked }))
+              }
+              className="h-3.5 w-3.5 accent-paper-gold"
+            />
+            <span>{t('translate.streamingToggle')}</span>
+          </label>
+        </div>
+
         <div className="mt-3 border-t border-[color:var(--hairline)] pt-3">
           <span className="text-[11px] font-medium text-paper-muted">
             {t('translate.rubyModeLabel')}

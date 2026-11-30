@@ -16,6 +16,7 @@ import { OverlayRichText } from './OverlayRichText';
 
 export interface OverlayBlockViewProps {
   block: TranslatedBlock;
+  streamingText?: string;
   pageWidth: number;
   pageHeight: number;
   maxBottom?: number;
@@ -324,6 +325,7 @@ function estimateStage1Typography(params: {
 
 export const OverlayBlockView = memo(function OverlayBlockView({
   block,
+  streamingText,
   pageWidth,
   pageHeight,
   maxBottom,
@@ -373,9 +375,11 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   const rawBottom = slotTop + slot.height * pageHeight + padTop + padBottom;
   const slotH = Math.max(10, Math.min(maxAllowedBottom, rawBottom) - slotTop);
 
-  const hasTranslated = Boolean(block.translated);
+  const isStreaming = Boolean(streamingText && streamingText.length > 0);
+  const displayText = isStreaming ? streamingText! : (block.translated ?? block.text);
+  const hasTranslated = Boolean(block.translated || isStreaming);
   const hasErrorOnly = Boolean(block.error && !hasTranslated);
-  const hasSegments = Boolean(block.segments?.length);
+  const hasSegments = Boolean(!isStreaming && block.segments?.length);
 
   // Fallback trailing citation chips when plain translated text lacks structured RichSegment[]
   const trailingCitations = useMemo(() => {
@@ -865,8 +869,8 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         )}
       >
         <OverlayRichText
-          text={block.translated ?? block.text}
-          segments={block.segments}
+          text={displayText}
+          segments={isStreaming ? undefined : block.segments}
           rubyTermMode={rubyTermMode}
           isHeading={isEffectiveHeading}
           blockContext={blockContext}
@@ -875,6 +879,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
           onMentionClick={onMentionClick}
           onTermClick={onTermClick}
         />
+        {isStreaming && <span className="refpin-stream-caret" aria-hidden="true" />}
         {trailingCitations.length > 0 && (
           <span className="ml-1 inline-flex flex-wrap items-baseline gap-0.5 align-baseline">
             {trailingCitations.map((cite) => (

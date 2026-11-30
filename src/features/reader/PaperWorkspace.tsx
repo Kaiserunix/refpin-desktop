@@ -2626,6 +2626,7 @@ export function PaperWorkspace({
     activeMatch: searchMatches[matchIndex],
     showTranslationOverlay: translateMode === 'overlay',
     translatedBlocksByPage: translation.blocksByPage,
+    streamingBlocks: translation.streamingBlocks,
     zonesByPage: tab.zonesByPage,
     assetsByPage,
     pinnedAssetKeys,
@@ -2776,6 +2777,7 @@ export function PaperWorkspace({
             pinCount={tab.pinnedItems.length}
             translating={translation.running}
             translatedPages={translation.donePages}
+            pipelinePhase={translation.pipelinePhase}
             translateError={translation.error}
             canJumpBack={canJumpBack}
             jumpBackPage={jumpBackPage}
@@ -3087,6 +3089,8 @@ export function PaperWorkspace({
               backlinksMap={tab.backlinksMap}
               paperHash={tab.paperHash}
               paperTitle={paperTitle}
+              activeDomains={translation.activeDomains}
+              onRetranslateTerm={(term) => void translation.retranslateBlocksForTerm(term)}
               onJump={(p, r) => handleJump(p, r)}
               onPinGlossary={handlePinGlossary}
               onPinTerm={handlePinGlossary}
