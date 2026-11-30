@@ -1,4 +1,5 @@
 import { loadReaderPdf } from '../engine/pdfLoader';
+import { indexParsedPages } from './pageIndex';
 import { parsePaper } from '../engine/parsePaper';
 import { recropPageRegion } from '../engine/assetExtractor';
 import { getSampleById } from '../config/samples';
@@ -6,7 +7,12 @@ import { t } from '../i18n/core';
 import { desktopAdapter } from '../platform/desktopAdapter';
 import { useTabsStore } from '../state/tabsStore';
 
-const tabControllers = new Map<string, AbortController>();
+import { scheduleReferenceHydration } from './scholarLookup';
+import { usePreferencesStore } from '../state/preferencesStore';
+import type { ReferenceQuery } from '../domain/desktop';
+
+import { tabJobSignal } from './tabJobs';
+export { abortTabJob } from './tabJobs';
 
 function baseNameFromPath(path: string): string {
   const clean = path.split(/[?#]/)[0];
@@ -52,35 +58,36 @@ export function normalizePaperUrlInput(raw: string): { pdfUrl: string; displayNa
   }
 }
 
-export function abortTabJob(tabId: string) {
-  tabControllers.get(tabId)?.abort();
-  tabControllers.delete(tabId);
-}
-
 interface LoadTabOptions {
   fallbackStartPage?: number;
   forcePage?: number;
   forceScale?: number;
   skipPersist?: boolean;
+  paperHash?: string;
 }
 
 async function loadIntoTab(
   tabId: string,
-  source: ArrayBuffer | string,
+  source: ArrayBuffer | Uint8Array | string,
   fileName: string,
   filePath: string | null,
   sampleId: string | null,
   opts: LoadTabOptions = {},
 ) {
-  abortTabJob(tabId);
-  const controller = new AbortController();
-  tabControllers.set(tabId, controller);
-  const { signal } = controller;
+  const signal = tabJobSignal(tabId);
 
   try {
+    signal.throwIfAborted();
     const hashSeed =
       sampleId && typeof source === 'string' ? `/samples/${source.split('/').pop()}` : source;
-    const { doc, paperHash } = await loadReaderPdf(source, fileName, signal, hashSeed);
+    const { doc, paperHash, legacyHash } = await loadReaderPdf(source, fileName, signal, hashSeed, opts.paperHash);
+    if (signal.aborted) { await doc.destroy(); return; }
+    if (!opts.skipPersist && desktopAdapter.isDesktop() && legacyHash && legacyHash !== paperHash) {
+      try {
+        await desktopAdapter.migratePaperIdentity(legacyHash, paperHash, filePath);
+        signal.throwIfAborted();
+      } catch (error) { await doc.destroy(); throw error; }
+    }
     const [saved, savedTerms, savedCanvas] = opts.skipPersist
       ? [{ record: null, pins: [], highlights: [] }, [], null]
       : await Promise.all([
@@ -152,15 +159,40 @@ async function loadIntoTab(
       }
     })();
 
+    let indexedPages: Promise<void> = Promise.resolve();
     const result = await parsePaper(
       doc,
       (pct) => {
         if (!signal.aborted) useTabsStore.getState().setTabParsing(tabId, true, pct);
       },
       signal,
+      undefined,
+      desktopAdapter.isDesktop() && !opts.skipPersist
+        ? lines => {
+            const isCurrent = () => !signal.aborted &&
+              useTabsStore.getState().tabs.some(tab => tab.id === tabId && tab.pdfDoc === doc);
+            indexedPages = indexParsedPages(paperHash, lines, isCurrent).catch(() =>
+              desktopAdapter.logDiagnosticEvent('warn', 'search', 'Could not index PDF pages'));
+          }
+        : undefined,
     );
     if (signal.aborted) return;
     useTabsStore.getState().setTabParseResult(tabId, result);
+    if (desktopAdapter.isDesktop() && !opts.skipPersist) {
+      const sources = Object.values(result.assetsMap).map(asset => ({
+        pageNumber: asset.pageNumber, assetId: asset.key, assetLabel: asset.label,
+        text: [asset.label, asset.caption].filter(Boolean).join(' '),
+      }));
+      void indexedPages.then(() => signal.aborted ? undefined : desktopAdapter.ragIndexPaper(paperHash, sources))
+        .catch(() => desktopAdapter.logDiagnosticEvent('warn', 'search', 'Could not index paper captions'));
+    }
+    if (
+      desktopAdapter.isDesktop() &&
+      !opts.skipPersist &&
+      usePreferencesStore.getState().scholarLookupEnabled
+    ) {
+      scheduleReferenceHydration(result.referencesMap, signal);
+    }
     useTabsStore.getState().setTabParsing(tabId, false, 100);
   } catch (err) {
     if (signal.aborted) return;
@@ -171,10 +203,6 @@ async function loadIntoTab(
           ? err.message
           : String(err);
     useTabsStore.getState().setTabError(tabId, msg);
-  } finally {
-    if (tabControllers.get(tabId) === controller) {
-      tabControllers.delete(tabId);
-    }
   }
 }
 
@@ -214,8 +242,7 @@ export async function openRecentLibraryPaper(
     return openTab.id;
   }
 
-  const recent = await desktopAdapter.listRecentPapers(100).catch(() => []);
-  const record = recent.find((item) => item.paperHash === trimmed);
+  const { record } = await desktopAdapter.loadPaperState(trimmed);
   if (!record) return null;
 
   if (record.sampleId) {
@@ -259,8 +286,9 @@ export async function openPdfFromPath(
     persist: opts?.persist,
   });
   try {
-    const buffer = await desktopAdapter.readPdfFile(filePath);
-    await loadIntoTab(tabId, buffer, fileName, filePath, null, {
+    const { bytes, paperHash } = await desktopAdapter.readPdfForReader(filePath, tabJobSignal(tabId));
+    await loadIntoTab(tabId, bytes, fileName, filePath, null, {
+      paperHash,
       ...(opts?.initialPage ? { forcePage: opts.initialPage } : {}),
     });
   } catch (err) {
@@ -274,7 +302,19 @@ export async function openPdfFromPath(
 export async function openPdfFromFile(file: File): Promise<string> {
   const tabId = useTabsStore.getState().createTab({ fileName: file.name });
   try {
-    const buffer = await file.arrayBuffer();
+    const signal = tabJobSignal(tabId);
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      signal.throwIfAborted();
+      const reader = new FileReader();
+      const cancel = () => reader.abort();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.onabort = () => reject(signal.reason);
+      reader.onloadend = () => signal.removeEventListener('abort', cancel);
+      signal.addEventListener('abort', cancel, { once: true });
+      reader.readAsArrayBuffer(file);
+    });
+    if (signal.aborted) return tabId;
     await loadIntoTab(tabId, buffer, file.name, null, null);
   } catch (err) {
     useTabsStore
@@ -326,18 +366,26 @@ function formatPreferredPdfName(preferredTitle?: string): string | null {
 export async function openRemotePaperInput(
   rawInput: string,
   preferredTitle?: string,
+  hints?: Pick<ReferenceQuery, 'arxivId' | 'doi'>,
 ): Promise<string> {
   const parsed = normalizePaperUrlInput(rawInput);
   if (!parsed) throw new Error(t('remote.invalid'));
   const displayName = formatPreferredPdfName(preferredTitle) ?? parsed.displayName;
   const tabId = useTabsStore.getState().createTab({ fileName: displayName });
+  const signal = tabJobSignal(tabId);
+  const cancel = () => {
+    if (desktopAdapter.isDesktop()) void desktopAdapter.cancelDownload(tabId).catch(() => {});
+  };
+  signal.addEventListener('abort', cancel, { once: true });
   try {
-    const { buffer, cachedPath } = await desktopAdapter.fetchRemotePdfCached(parsed.pdfUrl);
+    const { buffer, cachedPath } = await desktopAdapter.downloadPdf(tabId, parsed.pdfUrl, hints, signal);
+    signal.removeEventListener('abort', cancel);
+    if (signal.aborted) return tabId;
     await loadIntoTab(tabId, buffer, displayName, cachedPath ?? null, null);
   } catch (err) {
-    useTabsStore
-      .getState()
-      .setTabError(tabId, err instanceof Error ? err.message : String(err));
+    if (!signal.aborted) useTabsStore.getState().setTabError(tabId, err instanceof Error ? err.message : String(err));
+  } finally {
+    signal.removeEventListener('abort', cancel);
   }
   return tabId;
 }
@@ -390,10 +438,10 @@ export async function openEvalPdfFromPath(
   try {
     let buffer: ArrayBuffer;
     if (desktopAdapter.isDesktop() && /^[a-zA-Z]:[\\/]/.test(trimmed)) {
-      buffer = await desktopAdapter.readPdfFile(trimmed);
+      buffer = await desktopAdapter.readPdfFile(trimmed, tabJobSignal(tabId));
     } else {
       const url = resolveEvalPdfUrl(trimmed);
-      const res = await fetch(url);
+      const res = await fetch(url, {signal: tabJobSignal(tabId)});
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} (${url})`);
       }

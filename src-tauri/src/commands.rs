@@ -9,15 +9,20 @@ use crate::{AppPaths, SyncGuard};
 use refpin_backend::cache::{DiskPdfCacheManager, PdfCacheManager, DEFAULT_MAX_PDF_CACHE_BYTES};
 use refpin_backend::credentials::{CredentialSlot, CredentialVault};
 use refpin_backend::parser::{
-    ExternalLayoutApiParser, LayoutParserBackend, OnnxDocLayoutParser, PageParseRequest,
+    model_manager::{ModelManager, ModelStatus},
+    queue::{LayoutQueue, Priority},
 };
-use refpin_backend::scholar::ScholarEngine;
+use refpin_backend::parser::{ExternalLayoutApiParser, LayoutParserBackend, PageParseRequest};
 use refpin_backend::schema::{
     CloudSyncConfigDto, FullTextSearchHitDto, LayoutEngineKind, LayoutParserConfigDto,
     PaperTermRecordDto, ParsedPageLayoutDto, PdfCacheStatsDto, ScholarOaResolutionDto,
     ScholarSearchRequestDto, ScholarSearchResponseDto, SyncReportDto,
 };
-use refpin_backend::storage::{FullTextSearchStore, PaperTermsStore, SqliteStorage};
+use refpin_backend::scholar::ScholarEngine;
+use refpin_backend::storage::LayoutCacheKey;
+use refpin_backend::storage::{
+    CanvasState, FullTextSearchStore, PageHit, PageInput, PaperTermsStore, SqliteStorage,
+};
 use refpin_backend::sync::SyncEngine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -26,7 +31,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::ipc::{InvokeBody, Request as IpcRequest, Response as IpcResponse};
-use tauri::State;
+use tauri::{Emitter, State};
 
 const MAX_LOCAL_PDF_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
@@ -52,11 +57,18 @@ pub struct LayoutParserStatusDto {
     pub onnx_compiled: bool,
     pub onnx_model_ready: bool,
     pub model_path: String,
+    pub model_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayoutParseHeaderDto {
+    #[serde(default)]
+    pub priority: Priority,
+    #[serde(default)]
+    pub parser_key: String,
+    #[serde(default)]
+    pub render_fingerprint: String,
     pub config: LayoutParserConfigDto,
     pub paper_hash: String,
     pub page_number: u32,
@@ -122,22 +134,56 @@ pub fn validate_pdf_read_path(raw: &str) -> Result<&Path, String> {
     Ok(path)
 }
 
-pub fn read_validated_pdf_bytes(path_str: &str) -> Result<Vec<u8>, String> {
+fn read_pdf(
+    path_str: &str,
+    hash_content: bool,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let path = validate_pdf_read_path(path_str)?;
-    let meta = std::fs::metadata(path).map_err(|e| format!("read pdf '{path_str}': {e}"))?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("open PDF: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("inspect PDF: {e}"))?;
     if !meta.is_file() {
-        return Err(format!("read pdf '{path_str}': path is not a regular file."));
+        return Err("PDF must be a regular file".into());
     }
     if meta.len() > MAX_LOCAL_PDF_BYTES {
-        return Err("PDF exceeds 256 MiB local file safety limit.".to_string());
+        return Err("PDF exceeds 256 MiB local file safety limit.".into());
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("read pdf '{path_str}': {e}"))?;
-    if !is_valid_pdf_bytes(&bytes) {
-        return Err(format!(
-            "File '{path_str}' is not a valid PDF document (missing %PDF- header)."
-        ));
+    let prefix = if hash_content { 32 } else { 0 };
+    let mut bytes = Vec::with_capacity(meta.len() as usize + prefix);
+    bytes.resize(prefix, 0);
+    let mut digest = Sha256::new();
+    let mut chunk = vec![0; 128 * 1024];
+    loop {
+        if cancelled() {
+            return Err("PDF read cancelled".into());
+        }
+        let n = file
+            .read(&mut chunk)
+            .map_err(|e| format!("read PDF: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if bytes.len() - prefix + n > MAX_LOCAL_PDF_BYTES as usize {
+            return Err("PDF exceeds 256 MiB local file safety limit.".into());
+        }
+        if hash_content {
+            digest.update(&chunk[..n]);
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    if !is_valid_pdf_bytes(&bytes[prefix..]) {
+        return Err("Invalid PDF document (missing %PDF- header).".into());
+    }
+    if hash_content {
+        bytes[..prefix].copy_from_slice(&digest.finalize());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+fn read_validated_pdf_bytes(path: &str) -> Result<Vec<u8>, String> {
+    read_pdf(path, false, || false)
 }
 
 pub fn validate_export_path(raw: &str) -> Result<PathBuf, String> {
@@ -146,10 +192,7 @@ pub fn validate_export_path(raw: &str) -> Result<PathBuf, String> {
         return Err("Invalid export file path.".to_string());
     }
     let path = PathBuf::from(trimmed);
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("Export path must not contain parent directory traversal ('..').".to_string());
     }
     let ext = path
@@ -177,25 +220,14 @@ pub fn pack_cached_pdf_frame(cached_path: &str, pdf_bytes: &[u8]) -> Result<Vec<
     Ok(frame)
 }
 
-fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
-    }
-    let tmp_name = format!(
-        "{}.tmp.{}.{}",
-        target
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("cache.pdf"),
-        std::process::id(),
-        now_epoch_ms()
-    );
-    let tmp_path = target.with_file_name(tmp_name);
-    std::fs::write(&tmp_path, bytes).map_err(|e| format!("write cache temp file: {e}"))?;
-    if std::fs::rename(&tmp_path, target).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        std::fs::write(target, bytes).map_err(|e| format!("write cache file: {e}"))?;
-    }
+pub(crate) fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let dir = target.parent().ok_or("Invalid cache path")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(target).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -241,18 +273,84 @@ struct LegacyExportPayload {
 
 #[tauri::command]
 pub fn get_launch_files(state: State<'_, LaunchFiles>) -> Result<Vec<String>, String> {
-    let mut guard = state.0.lock().map_err(|e| format!("lock launch files: {e}"))?;
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|e| format!("lock launch files: {e}"))?;
     Ok(std::mem::take(&mut *guard))
 }
 
 #[tauri::command]
-pub fn read_pdf_file(path: String) -> Result<IpcResponse, String> {
-    let bytes = read_validated_pdf_bytes(&path)?;
+pub async fn read_pdf_file(
+    path: String,
+    with_digest: Option<bool>,
+    request_id: Option<String>,
+    registry: State<'_, crate::http::RequestRegistry>,
+) -> Result<IpcResponse, String> {
+    let (_guard, mut cancel) = request_id.map(|id| registry.register(id)).unzip();
+    let bytes = crate::library::worker(move || {
+        read_pdf(&path, with_digest.unwrap_or(false), || {
+            cancel.as_mut().is_some_and(|rx| rx.try_recv().is_ok())
+        })
+    })
+    .await?;
     Ok(IpcResponse::new(bytes))
 }
 
 #[tauri::command]
-pub fn write_export_file(request: IpcRequest<'_>) -> Result<(), String> {
+pub async fn select_export_path(
+    app: tauri::AppHandle,
+    default_name: String,
+    ext: String,
+) -> Result<Option<String>, String> {
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    if !ALLOWED_EXPORT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("Unsupported export extension".into());
+    }
+    crate::library::worker(move || {
+        let name = Path::new(&default_name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid export name")?;
+        let Some(selection) = app
+            .dialog()
+            .file()
+            .add_filter(ext.to_uppercase(), &[&ext])
+            .set_file_name(name)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = selection.into_path().map_err(|e| e.to_string())?;
+        let path = validate_export_path(path.to_str().ok_or("Invalid export path")?)?;
+        let result = path.to_string_lossy().into_owned();
+        app.state::<ExportPaths>()
+            .0
+            .lock()
+            .map_err(|_| "Export path lock")?
+            .insert(path);
+        Ok::<_, String>(Some(result))
+    })
+    .await
+}
+
+#[derive(Default)]
+pub struct ExportPaths(Mutex<std::collections::HashSet<PathBuf>>);
+impl ExportPaths {
+    fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        if !self.0.lock().map_err(|_| "Export path lock")?.remove(path) {
+            return Err("Select a destination in the save dialog".into());
+        }
+        write_file_atomic(path, bytes)
+    }
+}
+
+#[tauri::command]
+pub fn write_export_file(
+    approved: State<'_, ExportPaths>,
+    request: IpcRequest<'_>,
+) -> Result<(), String> {
     match request.body() {
         InvokeBody::Raw(bytes) => {
             if bytes.len() > MAX_EXPORT_BYTES {
@@ -275,8 +373,7 @@ pub fn write_export_file(request: IpcRequest<'_>) -> Result<(), String> {
                 raw_header.to_string()
             };
             let target = validate_export_path(&decoded_path)?;
-            std::fs::write(&target, bytes)
-                .map_err(|e| format!("write export '{}': {e}", target.display()))
+            approved.write(&target, bytes)
         }
         InvokeBody::Json(value) => {
             let payload: LegacyExportPayload = serde_json::from_value(value.clone())
@@ -285,8 +382,7 @@ pub fn write_export_file(request: IpcRequest<'_>) -> Result<(), String> {
                 return Err("Export payload exceeds 256 MiB safety limit.".to_string());
             }
             let target = validate_export_path(&payload.path)?;
-            std::fs::write(&target, &payload.bytes)
-                .map_err(|e| format!("write export '{}': {e}", target.display()))
+            approved.write(&target, &payload.bytes)
         }
     }
 }
@@ -317,38 +413,78 @@ pub async fn fetch_remote_pdf_cached(
 #[tauri::command]
 pub fn db_list_recent_papers(
     limit: Option<i64>,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<Vec<PaperRecord>, String> {
     db.list_recent_papers(limit.unwrap_or(50))
 }
 
 #[tauri::command]
-pub fn db_upsert_paper(
-    record: PaperRecord,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
-) -> Result<(), String> {
-    let paper_hash = record.paper_hash.clone();
-    db.upsert_paper(&record)?;
-    let _ = storage.reindex_paper(&paper_hash);
-    Ok(())
+pub fn db_upsert_paper(record: PaperRecord, db: State<'_, Arc<Database>>) -> Result<(), String> {
+    db.upsert_paper(&record)
 }
 
 #[tauri::command]
-pub fn db_delete_paper(
+pub fn db_delete_paper(paper_hash: String, db: State<'_, Arc<Database>>) -> Result<(), String> {
+    db.delete_paper(&paper_hash)
+}
+
+#[tauri::command]
+pub async fn db_migrate_paper_identity(
+    legacy_hash: String,
     paper_hash: String,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    file_path: Option<String>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<(), String> {
-    db.delete_paper(&paper_hash)?;
-    let _ = storage.reindex_paper(&paper_hash);
-    Ok(())
+    let db = Arc::clone(&db);
+    crate::library::worker(move || {
+        migrate_opened_paper(&db, &legacy_hash, &paper_hash, file_path.as_deref())
+    })
+    .await
+}
+
+fn migrate_opened_paper(
+    db: &Database,
+    legacy_hash: &str,
+    paper_hash: &str,
+    file_path: Option<&str>,
+) -> Result<(), String> {
+    let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let full = paper_hash
+        .strip_prefix("v2-")
+        .filter(|s| valid(s))
+        .ok_or("Invalid full digest")?;
+    if !valid(legacy_hash) {
+        return Err("Invalid legacy digest".to_string());
+    }
+    let Some(record) = db.load_paper_state(legacy_hash)?.record else {
+        return Ok(());
+    };
+    if legacy_hash != full {
+        if let Some(original) = record
+            .file_path
+            .as_deref()
+            .filter(|p| file_path != Some(*p))
+        {
+            match std::fs::File::open(validate_pdf_read_path(original)?) {
+                Ok(mut file) => {
+                    let mut hasher = Sha256::new();
+                    std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
+                    if format!("{:x}", hasher.finalize()) != full {
+                        return Ok(());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+    db.remap_paper_identity(legacy_hash, paper_hash)
 }
 
 #[tauri::command]
 pub fn db_load_paper_state(
     paper_hash: String,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<PaperStatePayload, String> {
     db.load_paper_state(&paper_hash)
 }
@@ -357,24 +493,20 @@ pub fn db_load_paper_state(
 pub fn db_save_pins(
     paper_hash: String,
     items: Vec<(String, String)>,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
+    previous: Option<Vec<(String, String)>>,
 ) -> Result<(), String> {
-    db.save_pins(&paper_hash, &items)?;
-    let _ = storage.reindex_paper(&paper_hash);
-    Ok(())
+    db.save_note_changes("pins", &paper_hash, &items, previous.as_deref())
 }
 
 #[tauri::command]
 pub fn db_save_highlights(
     paper_hash: String,
     items: Vec<(String, String)>,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
+    previous: Option<Vec<(String, String)>>,
 ) -> Result<(), String> {
-    db.save_highlights(&paper_hash, &items)?;
-    let _ = storage.reindex_paper(&paper_hash);
-    Ok(())
+    db.save_note_changes("highlights", &paper_hash, &items, previous.as_deref())
 }
 
 #[tauri::command]
@@ -383,7 +515,7 @@ pub fn db_get_translations(
     provider_key: String,
     model: String,
     target_lang: String,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<HashMap<String, String>, String> {
     db.get_translations(&paper_hash, &provider_key, &model, &target_lang)
 }
@@ -395,8 +527,7 @@ pub fn db_put_translations(
     model: String,
     target_lang: String,
     entries: Vec<TranslationEntryInput>,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<(), String> {
     db.put_translations(
         &paper_hash,
@@ -405,39 +536,21 @@ pub fn db_put_translations(
         &target_lang,
         &entries,
         now_epoch_ms(),
-    )?;
-    if !entries.is_empty() {
-        let _ = storage.reindex_paper(&paper_hash);
-    }
-    Ok(())
+    )
 }
 
 #[tauri::command]
 pub fn db_clear_translations(
     paper_hash: Option<String>,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<(), String> {
-    db.clear_translations(paper_hash.as_deref())?;
-    match paper_hash.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(hash) => {
-            let _ = storage.reindex_paper(hash);
-        }
-        None => {
-            if let Ok(hashes) = db.list_paper_hashes() {
-                for hash in hashes {
-                    let _ = storage.reindex_paper(&hash);
-                }
-            }
-        }
-    }
-    Ok(())
+    db.clear_translations(paper_hash.as_deref())
 }
 
 #[tauri::command]
 pub fn db_get_explanation(
     cache_key: String,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<Option<String>, String> {
     db.get_explanation(&cache_key)
 }
@@ -447,7 +560,7 @@ pub fn db_put_explanation(
     cache_key: String,
     paper_hash: String,
     markdown: String,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<(), String> {
     db.put_explanation(&cache_key, &paper_hash, &markdown, now_epoch_ms())
 }
@@ -455,35 +568,43 @@ pub fn db_put_explanation(
 #[tauri::command]
 pub fn db_export_archive(
     include_api_key: bool,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<String, String> {
     db.export_archive(include_api_key, now_epoch_ms())
 }
 
 #[tauri::command]
 pub fn db_import_archive(
+    vault: State<'_, Arc<dyn CredentialVault>>,
     json: String,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<ImportArchiveResult, String> {
-    let result = db.import_archive(&json, now_epoch_ms())?;
-    if result.papers_imported > 0 || result.translations_imported > 0 {
-        if let Ok(hashes) = db.list_paper_hashes() {
-            for hash in hashes {
-                let _ = storage.reindex_paper(&hash);
-            }
-        }
-    }
-    Ok(result)
+    db.import_archive_with_credentials(&json, now_epoch_ms(), Some(vault.as_ref()))
 }
 
 #[tauri::command]
-pub fn db_get_kv(key: String, db: State<'_, Database>) -> Result<Option<String>, String> {
+pub fn db_get_kv(key: String, db: State<'_, Arc<Database>>) -> Result<Option<String>, String> {
     db.get_kv(&key)
 }
 
 #[tauri::command]
-pub fn db_set_kv(key: String, value_json: String, db: State<'_, Database>) -> Result<(), String> {
+pub fn db_set_kv(
+    vault: State<'_, Arc<dyn CredentialVault>>,
+    key: String,
+    value_json: String,
+    db: State<'_, Arc<Database>>,
+) -> Result<(), String> {
+    if matches!(
+        key.as_str(),
+        crate::PREFS_KV_KEY | "network.proxy" | "llm.scheduler.v1"
+    ) {
+        let value: serde_json::Value =
+            serde_json::from_str(&value_json).map_err(|_| "Invalid preferences")?;
+        let mut settings = serde_json::json!({&key: value});
+        refpin_backend::credentials::preferences::migrate(&mut settings, vault.as_ref())
+            .map_err(|e| e.to_string())?;
+        return db.set_kv(&key, &settings[&key].to_string());
+    }
     db.set_kv(&key, &value_json)
 }
 
@@ -579,6 +700,83 @@ pub async fn delete_paper_term(
 }
 
 #[tauri::command]
+pub async fn load_canvas(
+    paper_hash: String,
+    legacy: Option<CanvasState>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<CanvasState, String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || match legacy {
+        Some(state) if paper_hash.is_empty() => storage.import_cross_canvas(&state),
+        _ => storage.load_canvas(&paper_hash),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_canvas(
+    paper_hash: String,
+    state: CanvasState,
+    previous: Option<CanvasState>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<(), String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || {
+        storage.save_canvas(&paper_hash, &state, previous.as_ref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_canvas_entities(
+    paper_hash: String,
+    removed: HashMap<String, Vec<String>>,
+    viewport: Option<serde_json::Value>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<(), String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || {
+        storage.delete_canvas_entities(&paper_hash, &removed, viewport)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn index_paper_pages(
+    gate: State<'_, crate::IndexGate>,
+    paper_id: String,
+    pages: Vec<PageInput>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<usize, String> {
+    let _indexing = gate.0.read().await;
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || storage.index_paper_pages(&paper_id, &pages))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_paper_pages(
+    query: String,
+    limit: Option<usize>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<Vec<PageHit>, String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || {
+        storage.search_paper_pages(&query, limit.unwrap_or(50))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
 pub async fn backend_reindex_paper(
     paper_hash: String,
     storage: State<'_, Arc<SqliteStorage>>,
@@ -655,11 +853,44 @@ pub async fn backend_delete_credential(
     .map_err(|e| e.to_string())
 }
 
+fn saved_sync_config(
+    db: &Database,
+    config: &CloudSyncConfigDto,
+) -> Result<CloudSyncConfigDto, String> {
+    use refpin_backend::schema::CloudSyncMode;
+    if config.mode == CloudSyncMode::Off {
+        return Ok(config.clone());
+    }
+    let prefs = crate::destinations::preferences(db)?;
+    let saved: CloudSyncConfigDto = serde_json::from_value(prefs["cloudSyncConfig"].clone())
+        .map_err(|_| "Save sync settings first")?;
+    if config.mode != saved.mode
+        || config.encrypt_e2e != saved.encrypt_e2e
+        || config.sync_notes != saved.sync_notes
+        || config.sync_translations != saved.sync_translations
+        || config.sync_pdf_cache != saved.sync_pdf_cache
+        || match config.mode {
+            CloudSyncMode::S3 => config.s3 != saved.s3,
+            CloudSyncMode::Webdav => {
+                config.webdav_url != saved.webdav_url
+                    || config.webdav_username != saved.webdav_username
+            }
+            CloudSyncMode::Folder => config.folder_path != saved.folder_path,
+            CloudSyncMode::Off => false,
+        }
+    {
+        return Err("Save changed sync settings before connecting".into());
+    }
+    Ok(saved)
+}
+
 #[tauri::command]
 pub async fn backend_probe_sync(
+    db: State<'_, Arc<Database>>,
     config: CloudSyncConfigDto,
     sync_engine: State<'_, Arc<dyn SyncEngine>>,
 ) -> Result<(), String> {
+    let config = saved_sync_config(&db, &config)?;
     let sync_engine = Arc::clone(&sync_engine);
     tauri::async_runtime::spawn_blocking(move || sync_engine.probe_remote(&config))
         .await
@@ -669,6 +900,7 @@ pub async fn backend_probe_sync(
 
 #[tauri::command]
 pub async fn backend_sync_now(
+    db: State<'_, Arc<Database>>,
     config: CloudSyncConfigDto,
     paths: State<'_, AppPaths>,
     sync_engine: State<'_, Arc<dyn SyncEngine>>,
@@ -678,6 +910,7 @@ pub async fn backend_sync_now(
         .0
         .try_lock()
         .map_err(|_| "Cloud sync already in progress.".to_string())?;
+    let config = saved_sync_config(&db, &config)?;
     let db_path = paths.db_path.clone();
     let sync_engine = Arc::clone(&sync_engine);
     tauri::async_runtime::spawn_blocking(move || sync_engine.sync_now(&db_path, &config))
@@ -731,24 +964,40 @@ pub async fn backend_enforce_pdf_cache_limit(
 
 #[tauri::command]
 pub async fn backend_layout_parser_status(
-    onnx_parser: State<'_, Arc<OnnxDocLayoutParser>>,
+    models: State<'_, Arc<ModelManager>>,
 ) -> Result<LayoutParserStatusDto, String> {
-    let onnx_parser = Arc::clone(&onnx_parser);
-    tauri::async_runtime::spawn_blocking(move || LayoutParserStatusDto {
-        onnx_compiled: cfg!(feature = "onnx-runtime"),
-        onnx_model_ready: onnx_parser.is_ready(),
-        model_path: onnx_parser.model_path().to_string_lossy().into_owned(),
+    let status = layout_model_status(models).await?;
+    Ok(LayoutParserStatusDto {
+        onnx_compiled: status.onnx_runtime_compiled,
+        onnx_model_ready: status.status == "installed" && status.runtime_ready,
+        model_path: status.local_path.to_string_lossy().into_owned(),
+        model_sha256: status.sha256,
     })
-    .await
-    .map_err(|e| format!("layout parser status task failed: {e}"))
 }
 
 #[tauri::command]
 pub async fn backend_parse_page_layout(
+    storage: State<'_, Arc<Database>>,
     request: IpcRequest<'_>,
     vault: State<'_, Arc<dyn CredentialVault>>,
-    onnx_parser: State<'_, Arc<OnnxDocLayoutParser>>,
+    onnx_parser: State<'_, Arc<ModelManager>>,
 ) -> Result<ParsedPageLayoutDto, String> {
+    let (meta, page_request) = layout_request(&request)?;
+    let parser = select_parser(
+        &storage,
+        meta.config,
+        Arc::clone(&vault),
+        Arc::clone(&onnx_parser),
+    )?;
+    tauri::async_runtime::spawn_blocking(move || parser.parse_page(&page_request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+fn layout_request(
+    request: &IpcRequest<'_>,
+) -> Result<(LayoutParseHeaderDto, PageParseRequest), String> {
     let png_bytes = match request.body() {
         InvokeBody::Raw(bytes) => bytes.clone(),
         InvokeBody::Json(_) => {
@@ -767,30 +1016,169 @@ pub async fn backend_parse_page_layout(
     validate_layout_parse_input(&meta, &png_bytes)?;
 
     let page_request = PageParseRequest {
-        paper_hash: meta.paper_hash,
+        paper_hash: meta.paper_hash.clone(),
         page_number: meta.page_number,
         page_png_bytes: png_bytes,
         page_width_pt: meta.page_width_pt,
         page_height_pt: meta.page_height_pt,
     };
-    let config = meta.config;
-    let vault = Arc::clone(&vault);
-    let onnx_parser = Arc::clone(&onnx_parser);
+    Ok((meta, page_request))
+}
 
-    tauri::async_runtime::spawn_blocking(move || match config.engine {
-        LayoutEngineKind::ExternalApi => {
+fn select_parser(
+    db: &Database,
+    config: LayoutParserConfigDto,
+    vault: Arc<dyn CredentialVault>,
+    onnx: Arc<ModelManager>,
+) -> Result<Arc<dyn LayoutParserBackend>, String> {
+    if config.engine == LayoutEngineKind::ExternalApi {
+        crate::destinations::bearer(
+            db,
+            Some(CredentialSlot::ExternalParserToken),
+            &crate::http::validate_http_url(&config.external_endpoint)?,
+        )?;
+    }
+    match config.engine {
+        LayoutEngineKind::ExternalApi => Ok(Arc::new(
             ExternalLayoutApiParser::new(config.external_preset, config.external_endpoint)
-                .with_vault(vault)
-                .parse_page(&page_request)
-        }
-        LayoutEngineKind::LocalOnnx => onnx_parser.parse_page(&page_request),
-        LayoutEngineKind::Builtin => Err(refpin_backend::BackendError::InvalidInput(
-            "builtin layout engine runs in frontend".to_string(),
+                .with_vault(vault),
         )),
+        LayoutEngineKind::LocalOnnx => Ok(onnx),
+        LayoutEngineKind::Builtin => Err("Builtin layout runs in the reader".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn layout_model_status(
+    models: State<'_, Arc<ModelManager>>,
+) -> Result<ModelStatus, String> {
+    let models = models.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || models.status())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn layout_model_download(
+    app: tauri::AppHandle,
+    models: State<'_, Arc<ModelManager>>,
+    custom_url: Option<String>,
+) -> Result<(), String> {
+    models
+        .download(custom_url, |p| {
+            let _ = app.emit("layout-model-download-progress", p);
+        })
+        .await
+}
+#[tauri::command]
+pub fn layout_model_cancel(models: State<'_, Arc<ModelManager>>) {
+    models.cancel();
+}
+#[tauri::command]
+pub async fn layout_model_delete(models: State<'_, Arc<ModelManager>>) -> Result<(), String> {
+    let models = models.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || models.delete())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn layout_cache_get(
+    storage: State<'_, Arc<SqliteStorage>>,
+    key: LayoutCacheKey,
+) -> Result<Option<ParsedPageLayoutDto>, String> {
+    let db = storage.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.layout_cache_get(&key))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn layout_cache_put(
+    storage: State<'_, Arc<SqliteStorage>>,
+    key: LayoutCacheKey,
+    page: ParsedPageLayoutDto,
+) -> Result<(), String> {
+    let db = storage.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.layout_cache_put(&key, &page))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn layout_cache_clear(
+    storage: State<'_, Arc<SqliteStorage>>,
+    queue: State<'_, LayoutQueue>,
+    paper_hash: Option<String>,
+) -> Result<(), String> {
+    let queue = queue.inner().clone();
+    let db = storage.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        queue.cancel(paper_hash.as_deref());
+        db.layout_cache_clear(paper_hash.as_deref())
     })
     .await
-    .map_err(|e| format!("parse page layout task failed: {e}"))?
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn layout_parse_cancel(
+    queue: State<'_, LayoutQueue>,
+    paper_hash: String,
+) -> Result<(), String> {
+    let queue = queue.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || queue.cancel(Some(&paper_hash)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn layout_parse_enqueue(
+    app: tauri::AppHandle,
+    request: IpcRequest<'_>,
+    queue: State<'_, LayoutQueue>,
+    storage: State<'_, Arc<SqliteStorage>>,
+    vault: State<'_, Arc<dyn CredentialVault>>,
+    onnx_parser: State<'_, Arc<ModelManager>>,
+) -> Result<ParsedPageLayoutDto, String> {
+    use tauri::Manager;
+    let _indexing = app.state::<crate::IndexGate>().0.clone().read_owned().await;
+    let (meta, req) = layout_request(&request)?;
+    let parser = select_parser(
+        &storage,
+        meta.config,
+        Arc::clone(&vault),
+        Arc::clone(&onnx_parser),
+    )?;
+    let key = LayoutCacheKey {
+        paper_hash: meta.paper_hash,
+        page_number: meta.page_number,
+        parser_key: meta.parser_key,
+        render_fingerprint: meta.render_fingerprint,
+    };
+    if key.page_number == 0 || key.parser_key.is_empty() || key.render_fingerprint.is_empty() {
+        return Err("Missing layout cache identity".into());
+    }
+    let parser_key = key.parser_key.clone();
+    let fingerprint = key.render_fingerprint.clone();
+    queue
+        .parse(
+            storage.inner().clone(),
+            key,
+            meta.priority,
+            req.page_png_bytes.len(),
+            move || parser.parse_page(&req).map_err(|e| e.to_string()),
+            move |reply| {
+                let page = &reply.page;
+                let _ = app.emit(
+                    "layout-page-parsed",
+                    serde_json::json!({
+                        "paperHash": page.paper_hash, "pageNumber": page.page_number,
+                        "zones": page.zones, "source": page.engine, "fromCache": reply.from_cache,
+                        "parserKey": parser_key, "renderFingerprint": fingerprint
+                    }),
+                );
+            },
+        )
+        .await
 }
 
 #[tauri::command]
@@ -958,6 +1346,83 @@ mod tests {
     }
 
     #[test]
+    fn full_file_identity_isolates_sample_collisions_and_recovers_moved_annotations() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.pdf");
+        let different = dir.path().join("different.pdf");
+        let moved = dir.path().join("moved.pdf");
+        let mut bytes = vec![0; 3 * 1024 * 1024];
+        bytes[..5].copy_from_slice(b"%PDF-");
+        let chunk = 512 * 1024;
+        let middle = (bytes.len() - chunk) / 2;
+        let mut sampled = Sha256::new();
+        sampled.update((bytes.len() as u64).to_be_bytes());
+        for start in [0, middle, bytes.len() - chunk] {
+            sampled.update(&bytes[start..start + chunk]);
+        }
+        let legacy = format!("{:x}", sampled.finalize());
+        std::fs::write(&original, &bytes).unwrap();
+        bytes[chunk] = 1;
+        std::fs::write(&different, &bytes).unwrap();
+        let identity = |p: &Path| {
+            let frame = read_pdf(p.to_str().unwrap(), true, || false).unwrap();
+            format!(
+                "v2-{}",
+                frame[..32]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            )
+        };
+        let full = identity(&original);
+        let other = identity(&different);
+        assert_ne!(full, other);
+        let db = Database::open(dir.path().join("library.db")).unwrap();
+        let mut record = PaperRecord {
+            paper_hash: legacy.clone(),
+            file_path: original.to_str().map(str::to_owned),
+            file_name: "original.pdf".into(),
+            sample_id: None,
+            num_pages: 1,
+            last_page: 1,
+            last_scroll_top: 0.,
+            scale: 1.,
+            last_opened_at: 1,
+            pin_count: 0,
+        };
+        db.upsert_paper(&record).unwrap();
+        let note = (
+            "pin".into(),
+            r#"{"id":"pin","noteText":"legacy note"}"#.into(),
+        );
+        db.save_pins(&legacy, std::slice::from_ref(&note)).unwrap();
+        migrate_opened_paper(&db, &legacy, &other, different.to_str()).unwrap();
+        record.paper_hash = other.clone();
+        record.file_path = different.to_str().map(str::to_owned);
+        db.upsert_paper(&record).unwrap();
+        assert!(db.load_paper_state(&other).unwrap().pins_json.is_empty());
+        std::fs::rename(&original, &moved).unwrap();
+        assert_eq!(identity(&moved), full);
+        migrate_opened_paper(&db, &legacy, &full, moved.to_str()).unwrap();
+        assert_eq!(db.load_paper_state(&full).unwrap().pins_json, vec![note.1]);
+        assert!(db.load_paper_state(&legacy).unwrap().record.is_none());
+    }
+
+    #[test]
+    fn export_requires_a_one_use_native_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("notes.json");
+        std::fs::write(&file, b"existing").unwrap();
+        let paths = ExportPaths::default();
+        assert!(paths.write(&file, b"unapproved").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"existing");
+        paths.0.lock().unwrap().insert(file.clone());
+        paths.write(&file, b"updated").unwrap();
+        assert!(paths.write(&file, b"again").is_err());
+        assert_eq!(std::fs::read(file).unwrap(), b"updated");
+    }
+
+    #[test]
     fn validates_export_paths_and_percent_decoding() {
         assert!(validate_export_path("C:/Users/Zero/notes.zip").is_ok());
         assert!(validate_export_path("C:/Users/Zero/notes.md").is_ok());
@@ -1036,7 +1501,10 @@ mod tests {
 
     #[test]
     fn validates_external_browser_url_allowlist() {
-        assert!(validate_external_browser_url("https://scholar.google.com/scholar?q=attention&hl=en").is_ok());
+        assert!(validate_external_browser_url(
+            "https://scholar.google.com/scholar?q=attention&hl=en"
+        )
+        .is_ok());
         assert!(validate_external_browser_url("http://arxiv.org/abs/1706.03762").is_ok());
         assert!(validate_external_browser_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_external_browser_url("javascript:alert(1)").is_err());
@@ -1059,7 +1527,9 @@ mod tests {
 
         assert!(validate_layout_parse_input(&parsed, &[0x89, b'P', b'N', b'G']).is_ok());
         assert!(validate_layout_parse_input(&parsed, &[]).is_err());
-        assert!(validate_layout_parse_input(&parsed, &vec![0u8; MAX_LAYOUT_PNG_BYTES + 1]).is_err());
+        assert!(
+            validate_layout_parse_input(&parsed, &vec![0u8; MAX_LAYOUT_PNG_BYTES + 1]).is_err()
+        );
 
         let mut builtin = parsed.clone();
         builtin.config.engine = LayoutEngineKind::Builtin;

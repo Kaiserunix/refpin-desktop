@@ -1,6 +1,6 @@
 [package]
 name = "refpin-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first Windows bilingual academic PDF reader"
 authors = ["RefPin Desktop"]
 edition = "2021"
@@ -20,12 +20,27 @@ tauri-build = { version = "2", features = [] }
 refpin-backend = { path = "../backend" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "zip"] }
+regex = "1"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "socks", "system-proxy"] }
 tokio = { version = "1", features = ["sync", "time", "net", "macros", "rt"] }
+tempfile = "3"
+hyper-util = {version="0.1",features= ["client-proxy-system", "client-proxy"] }
 futures-util = "0.3"
 sha2 = "0.10"
 url = "2"
+
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+updater-http = { package = "reqwest", version = "0.13", default-features = false }
+
+# The desktop binaries load ONNX Runtime on demand. Optimize the packaged code for size.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"

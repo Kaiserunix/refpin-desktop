@@ -27,7 +27,10 @@ const DEFAULT_CREDENTIAL_STATUS: CredentialStatus = {
   semanticScholarApiKey: false,
 };
 
+import type { SchedulerConfig } from '../domain/intelligence';
+
 interface PreferencesState {
+  schedulerConfig: SchedulerConfig | null;
   theme: Theme;
   keepFigureColor: boolean;
   autoSyncEnabled: boolean;
@@ -75,7 +78,7 @@ function isValidExternalPreset(value: unknown): value is ExternalParserPreset {
 }
 
 function isValidCloudSyncMode(value: unknown): value is CloudSyncMode {
-  return value === 'off' || value === 'folder' || value === 'webdav';
+  return value === 'off' || value === 'folder' || value === 'webdav' || value === 's3';
 }
 
 function normalizeLayoutParserConfig(partial?: Partial<LayoutParserConfig>): LayoutParserConfig {
@@ -83,6 +86,8 @@ function normalizeLayoutParserConfig(partial?: Partial<LayoutParserConfig>): Lay
   return {
     engine: isValidLayoutEngine(merged.engine) ? merged.engine : 'builtin',
     onnxModelReady: Boolean(merged.onnxModelReady),
+    ...(merged.modelSha256 ? { modelSha256: merged.modelSha256 } : {}),
+    ...(merged.modelMirrorUrl ? { modelMirrorUrl: merged.modelMirrorUrl.trim() } : {}),
     externalPreset: isValidExternalPreset(merged.externalPreset) ? merged.externalPreset : 'mineru',
     externalEndpoint: (merged.externalEndpoint ?? DEFAULT_LAYOUT_PARSER_CONFIG.externalEndpoint).trim(),
     externalApiKey: (merged.externalApiKey ?? '').trim(),
@@ -114,10 +119,34 @@ function normalizeAcademicSearchConfig(
   };
 }
 
+function safeS3Endpoint(endpoint?: string): string {
+  if (!endpoint) return '';
+  try {
+    const url = new URL(endpoint.trim());
+    return ['http:', 'https:'].includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+      ? endpoint.trim()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 function normalizeCloudSyncConfig(partial?: Partial<CloudSyncConfig>): CloudSyncConfig {
   const merged = { ...DEFAULT_CLOUD_SYNC_CONFIG, ...partial };
   return {
     mode: isValidCloudSyncMode(merged.mode) ? merged.mode : 'off',
+    autoSync: Boolean(merged.autoSync),
+    s3: {
+      endpoint: safeS3Endpoint(merged.s3?.endpoint),
+      region: merged.s3?.region?.trim() || 'auto',
+      prefix: merged.s3?.prefix?.trim() || '',
+      bucket: merged.s3?.bucket?.trim() || '',
+      pathStyle: merged.s3?.pathStyle ?? true,
+    },
     folderPath: (merged.folderPath ?? '').trim(),
     webdavUrl: (merged.webdavUrl ?? '').trim(),
     webdavUsername: (merged.webdavUsername ?? '').trim(),
@@ -192,25 +221,16 @@ applyThemeToDom(initialTheme);
 applyKeepFigureColorToDom(true);
 
 function persistPreferences(state: PreferencesState) {
-  const isDesktop = desktopAdapter.isDesktop();
   const payload = {
     theme: state.theme,
     keepFigureColor: state.keepFigureColor,
     autoSyncEnabled: state.autoSyncEnabled,
     readingRulerEnabled: state.readingRulerEnabled,
     scholarLookupEnabled: state.scholarLookupEnabled,
-    translateProfile: isDesktop
-      ? { ...state.translateProfile, apiKey: '' }
-      : state.translateProfile,
-    layoutParserConfig: isDesktop
-      ? { ...state.layoutParserConfig, externalApiKey: '' }
-      : state.layoutParserConfig,
-    academicSearchConfig: isDesktop
-      ? { ...state.academicSearchConfig, semanticScholarApiKey: '' }
-      : state.academicSearchConfig,
-    cloudSyncConfig: isDesktop
-      ? { ...state.cloudSyncConfig, webdavPassword: '' }
-      : state.cloudSyncConfig,
+    translateProfile: { ...state.translateProfile, apiKey: '' },
+    layoutParserConfig: { ...state.layoutParserConfig, externalApiKey: '' },
+    academicSearchConfig: { ...state.academicSearchConfig, semanticScholarApiKey: '' },
+    cloudSyncConfig: { ...state.cloudSyncConfig, webdavPassword: '' },
   };
   try {
     window.localStorage?.setItem('refpin.theme.v1', state.theme);
@@ -221,6 +241,7 @@ function persistPreferences(state: PreferencesState) {
 }
 
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
+  schedulerConfig: null,
   theme: initialTheme,
   keepFigureColor: true,
   autoSyncEnabled: true,
@@ -249,7 +270,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   },
 
   hydrate: async () => {
-    const [saved, credStatus, parserStatus] = await Promise.all([
+    const [saved, credStatus, parserStatus, schedulerConfig] = await Promise.all([
       desktopAdapter.getKv<{
         theme?: Theme;
         keepFigureColor?: boolean;
@@ -267,12 +288,14 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       desktopAdapter.isDesktop()
         ? desktopAdapter.getLayoutParserStatus().catch(() => null)
         : Promise.resolve(null),
+      desktopAdapter.isDesktop() ? desktopAdapter.schedulerConfig().catch(() => null) : Promise.resolve(null),
     ]);
+    set({ schedulerConfig });
     if (!saved) {
       set((state) => ({
         credentialStatus: credStatus,
         layoutParserConfig: parserStatus
-          ? { ...state.layoutParserConfig, onnxModelReady: parserStatus.onnxModelReady }
+          ? { ...state.layoutParserConfig, onnxModelReady: parserStatus.onnxModelReady, modelSha256: parserStatus.modelSha256 ?? undefined }
           : state.layoutParserConfig,
         hydrated: true,
       }));
@@ -288,7 +311,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     });
     const layoutParserConfig = normalizeLayoutParserConfig({
       ...saved.layoutParserConfig,
-      ...(parserStatus ? { onnxModelReady: parserStatus.onnxModelReady } : {}),
+      ...(parserStatus ? { onnxModelReady: parserStatus.onnxModelReady, modelSha256: parserStatus.modelSha256 ?? undefined } : {}),
     });
     const academicSearchConfig = normalizeAcademicSearchConfig(saved.academicSearchConfig);
     const cloudSyncConfig = normalizeCloudSyncConfig(saved.cloudSyncConfig);
@@ -305,7 +328,10 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       credentialStatus: credStatus,
       hydrated: true,
     });
-    if (!isValidRubyTermMode(saved.translateProfile?.rubyTermMode)) {
+    const hasLegacyWebSecret = !desktopAdapter.isDesktop() &&
+      Boolean(translateProfile.apiKey || layoutParserConfig.externalApiKey ||
+        academicSearchConfig.semanticScholarApiKey || cloudSyncConfig.webdavPassword);
+    if (hasLegacyWebSecret || !isValidRubyTermMode(saved.translateProfile?.rubyTermMode)) {
       persistPreferences(get());
     }
   },

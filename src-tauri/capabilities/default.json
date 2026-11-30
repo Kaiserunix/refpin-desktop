@@ -5,7 +5,9 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-destroy",
     "core:event:default",
+    "updater:deny-check",
     "dialog:default",
     "dialog:allow-open",
     "dialog:allow-save"

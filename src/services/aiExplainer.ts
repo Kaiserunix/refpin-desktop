@@ -4,6 +4,7 @@ import type {
   TranslateTargetLang,
 } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
+import { usePreferencesStore } from '../state/preferencesStore';
 import { t } from '../i18n/core';
 import {
   buildCompletionsEndpoint,
@@ -360,7 +361,8 @@ export async function streamExplainTarget(
     throw createAbortError();
   }
 
-  const cacheKey = buildExplainCacheKey(request, profile.targetLang);
+  const strong = usePreferencesStore.getState().schedulerConfig?.strongModel.trim();
+  const cacheKey = buildExplainCacheKey(request, profile.targetLang) + (strong && profile.providerKind !== 'deterministic_eval' ? '|' + strong : '');
 
   // 1. Local SQLite cache hit
   if (!bypassCache) {
@@ -413,6 +415,19 @@ export async function streamExplainTarget(
     ],
   };
 
+  if (desktopAdapter.isDesktop()) {
+    let streamed = '';
+    const markdown = (await desktopAdapter.schedulerExecute({
+      taskKind: 'deep_explain', endpoint, model: profile.model, provider: kind,
+      messages: baseBody.messages, paperHash: request.paperHash,
+    }, signal, delta => {
+      streamed = delta ? streamed + delta : '';
+      onChunk(delta, streamed);
+    }, profile.apiKey.trim() || undefined)).trim();
+    if (streamed.trim() !== markdown) onChunk(markdown, markdown);
+    await desktopAdapter.putExplanation(cacheKey, request.paperHash, markdown).catch(() => {});
+    return { markdown, cached: false };
+  }
   let fullText = '';
   let sseError: unknown = null;
 

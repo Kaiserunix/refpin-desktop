@@ -1,3 +1,4 @@
+pub mod preferences;
 use crate::{BackendError, BackendResult};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -8,8 +9,14 @@ const KEYRING_SERVICE: &str = "top.refpin.desktop";
 #[serde(rename_all = "snake_case")]
 pub enum CredentialSlot {
     LlmApiKey,
+    EmbeddingApiKey,
     ExternalParserToken,
     WebdavPassword,
+    OpenalexApiKey,
+    S3AccessKeyId,
+    S3SecretAccessKey,
+    ProxyUsername,
+    ProxyPassword,
     SyncE2ePassphrase,
     SemanticScholarApiKey,
 }
@@ -18,7 +25,13 @@ impl CredentialSlot {
     pub fn account_name(self) -> &'static str {
         match self {
             Self::LlmApiKey => "llm_api_key",
+            Self::EmbeddingApiKey => "embedding_api_key",
             Self::ExternalParserToken => "external_parser_token",
+            Self::OpenalexApiKey => "openalex_api_key",
+            Self::S3AccessKeyId => "s3_access_key_id",
+            Self::S3SecretAccessKey => "s3_secret_access_key",
+            Self::ProxyUsername => "proxy_username",
+            Self::ProxyPassword => "proxy_password",
             Self::WebdavPassword => "webdav_password",
             Self::SyncE2ePassphrase => "sync_e2e_passphrase",
             Self::SemanticScholarApiKey => "semantic_scholar_api_key",

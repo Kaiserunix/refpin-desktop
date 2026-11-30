@@ -35,7 +35,7 @@ import {
   type TranslateProviderKind,
 } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
-import { desktopAdapter } from '../../platform/desktopAdapter';
+import { desktopAdapter, flushOrderedWrites } from '../../platform/desktopAdapter';
 import { isValidEzproxyPrefix } from '../../services/academicSearchUtils';
 import { testDesktopTranslation } from '../../services/desktopTranslator';
 import { resolveTermDisplayStyle } from '../../services/termDefinitions';
@@ -45,6 +45,9 @@ import { useTranslationStore } from '../../state/translationStore';
 import { ModalDialog } from '../../ui/ModalDialog';
 import { RefPinLogoMark } from '../reader/RefPinLogoMark';
 import { AcademicSearchSettingsPanel } from './AcademicSearchSettingsPanel';
+import { IntelligenceSettings } from './IntelligenceSettings';
+import { LocalLibrarySettings } from './LocalNetworkSettings';
+import type { SchedulerConfig } from '../../domain/intelligence';
 import { CloudSyncSettingsPanel } from './CloudSyncSettingsPanel';
 import { LayoutEngineSettingsPanel } from './LayoutEngineSettingsPanel';
 
@@ -115,7 +118,7 @@ function isValidHttpUrl(raw: string): boolean {
   if (!trimmed) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    return !parsed.username && !parsed.password && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
   } catch {
     return false;
   }
@@ -143,6 +146,8 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   const refreshCredentialStatus = usePreferencesStore((s) => s.refreshCredentialStatus);
   const showToast = useOverlayStore((s) => s.showToast);
 
+  const schedulerConfig = usePreferencesStore(s => s.schedulerConfig);
+  const [schedulerDraft, setSchedulerDraft] = useState<SchedulerConfig | null>(null);
   const [sectionTab, setSectionTab] = useState<SettingsSectionTab>(initialTab);
   const [draft, setDraft] = useState<TranslateProfile>(profile);
   const [layoutDraft, setLayoutDraft] = useState<LayoutParserConfig>(layoutParserConfig);
@@ -178,6 +183,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   useEffect(() => {
     if (!open) return;
     setSectionTab(initialTab);
+    setSchedulerDraft(null);
     setDraft(profile);
     setLayoutDraft(layoutParserConfig);
     setSearchDraft(academicSearchConfig);
@@ -289,7 +295,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     });
   };
 
-  const handleSave = (event: FormEvent) => {
+  const handleSave = async (event: FormEvent) => {
     event.preventDefault();
     const translationEdited =
       draft.providerKind !== profile.providerKind ||
@@ -326,6 +332,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       return;
     }
 
+    const invalidLayout = layoutDraft.engine === 'external_api' && !isValidHttpUrl(layoutDraft.externalEndpoint);
+    const invalidSync = (syncDraft.mode === 'folder' && !syncDraft.folderPath.trim()) ||
+      (syncDraft.mode === 'webdav' && !isValidHttpUrl(syncDraft.webdavUrl)) ||
+      (syncDraft.mode === 's3' && (!syncDraft.s3?.bucket.trim() || !isValidHttpUrl(syncDraft.s3.endpoint)));
+    if (invalidLayout || invalidSync) {
+      setSectionTab(invalidLayout ? 'layout' : 'sync');
+      setValidationError(t('intelligence.invalid'));
+      return;
+    }
     setValidationError(null);
     setSearchEzproxyError(null);
     const rubyTermMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
@@ -337,22 +352,32 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     const e2eSecret = e2ePassphrase.trim();
 
     if (isDesktop) {
-      const writes: Array<Promise<void>> = [];
-      if (llmSecret) writes.push(desktopAdapter.setCredential('llm_api_key', llmSecret));
-      if (parserSecret) {
-        writes.push(desktopAdapter.setCredential('external_parser_token', parserSecret));
+      if (schedulerDraft) {
+        try {
+          await desktopAdapter.validateSchedulerConfig(schedulerDraft);
+        } catch { setValidationError(t('intelligence.invalid')); return; }
       }
-      if (s2Secret) {
-        writes.push(desktopAdapter.setCredential('semantic_scholar_api_key', s2Secret));
+      const secrets = [
+        ['llm_api_key', llmSecret], ['external_parser_token', parserSecret],
+        ['semantic_scholar_api_key', s2Secret], ['webdav_password', webdavSecret],
+        ['sync_e2e_passphrase', e2eSecret],
+      ] as const;
+      const writes = secrets.filter(([, secret]) => secret.length > 0);
+      if (writes.length) {
+        const results = await Promise.allSettled(writes.map(([slot, secret]) => desktopAdapter.setCredential(slot, secret)));
+        await refreshCredentialStatus();
+        const failed = writes.filter((_, i) => results[i].status === 'rejected');
+        if (failed.length) {
+          setValidationError([t('intelligence.keyringFailed'), ...failed.map(([slot]) => slot)].join(' · '));
+          setSectionTab('translation');
+          return;
+        }
       }
-      if (webdavSecret) {
-        writes.push(desktopAdapter.setCredential('webdav_password', webdavSecret));
-      }
-      if (e2eSecret) {
-        writes.push(desktopAdapter.setCredential('sync_e2e_passphrase', e2eSecret));
-      }
-      if (writes.length > 0) {
-        void Promise.allSettled(writes).then(() => refreshCredentialStatus());
+      if (schedulerDraft) {
+        try {
+          await desktopAdapter.setSchedulerConfig(schedulerDraft);
+          usePreferencesStore.setState({schedulerConfig: schedulerDraft});
+        } catch { setValidationError(t('intelligence.failed')); return; }
       }
     }
 
@@ -384,6 +409,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     setCloudSyncConfig(
       isDesktop ? { ...syncDraft, webdavPassword: '' } : syncDraft,
     );
+    try { if (isDesktop) await flushOrderedWrites(); } catch { setValidationError(t('storage.retry')); return; }
     setE2ePassphrase('');
     showToast(t('settings.saved'));
     onClose();
@@ -490,11 +516,11 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
             </button>
           </div>
 
-          {/* Unified 3-Section Settings Tabs (shape-indicated via aria-selected) */}
+          {/* Unified 4-Section Settings Tabs (single-row scrollable, shape-indicated via aria-selected) */}
           <div
             role="tablist"
             aria-label={t('settings.dialogTitle')}
-            className="mt-2.5 flex items-center gap-1 border-b border-[color:var(--hairline)]"
+            className="mt-2.5 flex items-center gap-1 overflow-x-auto border-b border-[color:var(--hairline)]"
           >
             {(
               [
@@ -598,19 +624,22 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           hidden={sectionTab !== 'search'}
         >
           {sectionTab === 'search' && (
-            <AcademicSearchSettingsPanel
-              draft={searchDraft}
-              onChange={setSearchDraft}
-              hasStoredS2Key={Boolean(credentialStatus.semanticScholarApiKey)}
-              ezproxyError={searchEzproxyError}
-              onClearEzproxyError={() => setSearchEzproxyError(null)}
-              onClearStoredS2Key={async () => {
-                await desktopAdapter.deleteCredential('semantic_scholar_api_key').catch(() => {});
-                setSearchDraft((prev) => ({ ...prev, semanticScholarApiKey: '' }));
-                await refreshCredentialStatus();
-                showToast(t('settings.keyCleared'));
-              }}
-            />
+            <>
+              <AcademicSearchSettingsPanel
+                draft={searchDraft}
+                onChange={setSearchDraft}
+                hasStoredS2Key={Boolean(credentialStatus.semanticScholarApiKey)}
+                ezproxyError={searchEzproxyError}
+                onClearEzproxyError={() => setSearchEzproxyError(null)}
+                onClearStoredS2Key={async () => {
+                  await desktopAdapter.deleteCredential('semantic_scholar_api_key').catch(() => {});
+                  setSearchDraft((prev) => ({ ...prev, semanticScholarApiKey: '' }));
+                  await refreshCredentialStatus();
+                  showToast(t('settings.keyCleared'));
+                }}
+              />
+              {open && desktopAdapter.isDesktop() && <LocalLibrarySettings />}
+            </>
           )}
         </div>
 
@@ -1171,6 +1200,13 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           </div>
         )}
 
+        {open && sectionTab === 'translation' && desktopAdapter.isDesktop() && (
+          <IntelligenceSettings
+            sections="ai"
+            config={schedulerDraft ?? schedulerConfig}
+            change={setSchedulerDraft}
+          />
+        )}
         {cacheNotice && (
           <div
             role="status"

@@ -46,6 +46,7 @@ import { usePreferencesStore } from '../../state/preferencesStore';
 import { ftsSourceLabelKey, renderFtsSnippet } from '../../ui/FtsSnippet';
 import { RefPinGhostPaper, RefPinLogoMark, type RefPinLogoState } from './RefPinLogoMark';
 
+import { LocalLibrary } from './LocalLibrary';
 interface LandingViewProps {
   recent: RecentPaperRecord[];
   onPickLocal: () => void;
@@ -55,7 +56,11 @@ interface LandingViewProps {
   onOpenRecent: (record: RecentPaperRecord) => void;
   onOpenLibraryHit?: (hit: FullTextSearchHit) => void;
   onDeleteRecent: (paperHash: string) => void;
-  onOpenRemote: (urlOrArxiv: string, preferredTitle?: string) => Promise<unknown>;
+  onOpenRemote: (
+    urlOrArxiv: string,
+    preferredTitle?: string,
+    hints?: { doi?: string; arxivId?: string },
+  ) => Promise<unknown>;
   onOpenSearchSettings?: () => void;
   onOpenTranslateSettings?: () => void;
   onOpenBackup?: () => void;
@@ -615,14 +620,17 @@ export function LandingView({
   ]);
 
   const handleOpenOnlinePdf = useCallback(
-    async (pdfUrl: string, title: string, hitId: string) => {
+    async (pdfUrl: string, title: string, hitId: string, hit?: ScholarPaperHit) => {
       if (openingRemote) return;
       setRemoteError(null);
       setOpeningRemote(true);
       setOpeningHitId(hitId);
       setLogoState('entering');
       try {
-        await onOpenRemote(pdfUrl, title);
+        await onOpenRemote(pdfUrl, title, {
+          doi: hit?.doi ?? undefined,
+          arxivId: hit?.arxivId ?? undefined,
+        });
         setRemoteInput('');
       } catch (err) {
         setLogoState('empty');
@@ -656,7 +664,7 @@ export function LandingView({
                 : item,
             ),
           );
-          await handleOpenOnlinePdf(res.openAccessPdfUrl, hit.title, hit.id);
+          await handleOpenOnlinePdf(res.openAccessPdfUrl, hit.title, hit.id, hit);
         } else {
           setConfirmedNoOaIds((prev) => ({ ...prev, [hit.id]: true }));
           if (res.landingUrl) {
@@ -689,7 +697,7 @@ export function LandingView({
   const activateOnlineHit = useCallback(
     (hit: ScholarPaperHit) => {
       if (hit.openAccessPdfUrl) {
-        void handleOpenOnlinePdf(hit.openAccessPdfUrl, hit.title, hit.id);
+        void handleOpenOnlinePdf(hit.openAccessPdfUrl, hit.title, hit.id, hit);
         return;
       }
       if (hit.doi && !confirmedNoOaIds[hit.id]) {
@@ -1076,7 +1084,7 @@ export function LandingView({
                               </span>
                               <span className="min-w-0 flex-1">
                                 <span className="flex items-center gap-1.5 text-xs font-medium text-paper-ink">
-                                  <span className="truncate">{hit.fileName}</span>
+                                  <span className="truncate">{hit.fileName || t('canvas.scopeCross')}</span>
                                   {hit.pageNumber ? (
                                     <span className="shrink-0 font-mono text-[10.5px] text-paper-muted">
                                       p.{hit.pageNumber}
@@ -1218,6 +1226,7 @@ export function LandingView({
                                         hit.openAccessPdfUrl!,
                                         hit.title,
                                         hit.id,
+                                        hit,
                                       )
                                     }
                                     className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2 py-1 text-[11px] font-medium text-paper-goldtext transition-colors hover:bg-[rgb(var(--paper-gold-rgb)/18%)] disabled:opacity-50"
@@ -1376,6 +1385,8 @@ export function LandingView({
               </ul>
             </section>
           )}
+
+          <LocalLibrary open={(path) => onDropPaths?.([path])} />
         </div>
       </div>
     </div>

@@ -43,7 +43,6 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
 
   const [tab, setTab] = useState<BackupTab>('export');
   const [includeTranslations, setIncludeTranslations] = useState(true);
-  const [includeApiKey, setIncludeApiKey] = useState(false);
   const [working, setWorking] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [status, setStatus] = useState<StatusNotice | null>(null);
@@ -51,7 +50,6 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
   // Always reset sensitive toggle & transient feedback whenever the modal opens or closes.
   useEffect(() => {
     if (!open) {
-      setIncludeApiKey(false);
       setWorking(false);
       setDragging(false);
       setStatus(null);
@@ -64,7 +62,6 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
     setStatus(null);
     try {
       const payload = await buildArchiveBackup({
-        includeApiKey,
         includeTranslations,
       });
       const serialized = JSON.stringify(payload, null, 2);
@@ -214,27 +211,8 @@ export function BackupDialog({ open, onClose, onImported }: BackupDialogProps) {
                 <span>{t('backup.includeTranslations')}</span>
               </label>
 
-              <label className="flex cursor-pointer items-center gap-2.5 py-2.5 text-paper-ink">
-                <input
-                  type="checkbox"
-                  checked={includeApiKey}
-                  disabled={working}
-                  onChange={(e) => setIncludeApiKey(e.target.checked)}
-                  className="accent-paper-gold"
-                />
-                <span>{t('backup.includeKey')}</span>
-              </label>
             </div>
 
-            {includeApiKey && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] p-2.5 text-[11px] leading-relaxed text-paper-goldtext"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-paper-gold" />
-                <span>{t('backup.keyRisk')}</span>
-              </div>
-            )}
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button

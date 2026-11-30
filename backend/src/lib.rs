@@ -1,6 +1,14 @@
 pub mod cache;
 pub mod credentials;
+pub mod library_bridge;
+#[cfg(test)]
+mod library_bridge_tests;
+pub mod llm;
+#[cfg(test)]
+mod mock_http;
 pub mod parser;
+pub mod proxy;
+pub mod rag;
 pub mod schema;
 pub mod scholar;
 pub mod storage;
@@ -16,6 +24,7 @@ pub enum BackendError {
     Network(String),
     Conflict(String),
     Security(String),
+    SchemaTooNew(i64),
 }
 
 impl fmt::Display for BackendError {
@@ -28,6 +37,9 @@ impl fmt::Display for BackendError {
             Self::Io(msg) => write!(f, "io error: {msg}"),
             Self::Network(msg) => write!(f, "network error: {msg}"),
             Self::Conflict(msg) => write!(f, "sync conflict: {msg}"),
+            Self::SchemaTooNew(version) => {
+                write!(f, "SchemaTooNew: unsupported database version {version}")
+            }
             Self::Security(msg) => write!(f, "security error: {msg}"),
         }
     }

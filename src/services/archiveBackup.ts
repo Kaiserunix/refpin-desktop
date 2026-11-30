@@ -434,7 +434,16 @@ export function stripSensitiveKeys(payload: ArchiveBackupPayload): ArchiveBackup
   }
 
   if (payload.kv) {
-    next.kv = scrubApiKeysDeep(payload.kv) as Record<string, unknown>;
+    const portable: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(payload.kv)) {
+      if (key.startsWith('canvas.state.')) portable[key] = scrubApiKeysDeep(value);
+      if (key === PREFS_KV_KEY) {
+        const prefs = validatePreferences(typeof value === 'string' ? JSON.parse(value) : value);
+        if (prefs?.translateProfile) delete prefs.translateProfile.apiKey;
+        if (prefs) portable[key] = prefs;
+      }
+    }
+    next.kv = portable;
   }
 
   return next;
@@ -550,15 +559,13 @@ export function parseAndValidateArchiveBackup(json: string): ArchiveBackupPayloa
 export async function buildArchiveBackup(
   opts?: BuildArchiveOptions,
 ): Promise<ArchiveBackupPayload> {
-  const includeApiKey = Boolean(opts?.includeApiKey);
+
   const includeTranslations = opts?.includeTranslations !== false;
 
-  const raw = await desktopAdapter.exportArchive(includeApiKey);
+  const raw = await desktopAdapter.exportArchive(false);
   const validated = parseAndValidateArchiveBackup(raw);
 
-  const payload: ArchiveBackupPayload = includeApiKey
-    ? validated
-    : stripSensitiveKeys(validated);
+  const payload = stripSensitiveKeys(validated);
 
   if (!includeTranslations) {
     const { translations: _omitted, ...withoutTranslations } = payload;
@@ -581,7 +588,7 @@ export async function restoreArchiveBackup(json: string): Promise<RestoreArchive
   // Snapshot existing local preferences before import so a key-stripped backup
   // never accidentally wipes an already-configured local API key.
   let previousPrefs: ArchiveBackupPayload['preferences'] | null = null;
-  if (normalized.preferences) {
+  if (!desktopAdapter.isDesktop() && normalized.preferences) {
     try {
       previousPrefs = await desktopAdapter.getKv<ArchiveBackupPayload['preferences']>(PREFS_KV_KEY);
     } catch {
@@ -589,9 +596,13 @@ export async function restoreArchiveBackup(json: string): Promise<RestoreArchive
     }
   }
 
-  const result = await desktopAdapter.importArchive(JSON.stringify(normalized));
+  // Keep normalized business records and pass legacy settings to Rust for Keyring migration.
+  const legacy = desktopAdapter.isDesktop() ? JSON.parse(json) : undefined;
+  const result = await desktopAdapter.importArchive(JSON.stringify(legacy ? {
+    ...normalized, preferences: legacy.preferences ?? normalized.preferences, kv: legacy.kv ?? normalized.kv,
+  } : normalized));
 
-  if (normalized.preferences) {
+  if (!desktopAdapter.isDesktop() && normalized.preferences) {
     try {
       const mergedProfile: Partial<TranslateProfile> | undefined =
         normalized.preferences.translateProfile || previousPrefs?.translateProfile

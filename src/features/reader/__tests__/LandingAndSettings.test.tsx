@@ -15,7 +15,8 @@ import { useOverlayStore } from '../../../state/overlayStore';
 import { usePreferencesStore } from '../../../state/preferencesStore';
 import { useTabsStore } from '../../../state/tabsStore';
 import { isProfileReadyForTranslation } from '../../../services/desktopTranslator';
-import { DEFAULT_TRANSLATE_PROFILE } from '../../../domain/desktop';
+import { LayoutModelSettings } from '../../translation/LayoutModelSettings';
+import { DEFAULT_LAYOUT_PARSER_CONFIG, type LayoutModelProgress, type LayoutModelStatus, DEFAULT_TRANSLATE_PROFILE } from '../../../domain/desktop';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -71,6 +72,50 @@ describe('LandingView & Unified Settings UI', () => {
         lastSyncedAt: null,
       },
     });
+  });
+
+  it('tracks a model download across progress, cancel and verified installation', async () => {
+    let status: LayoutModelStatus = {
+      model: { id:'doclayout', name:'DocLayout', sizeBytes:1024, expectedSha256:'abc' }, legacyFile:false,
+      status:'not_installed', localPath:'models/layout/model.onnx', localBytes:0, sha256:null,
+      runtimeReady:true, onnxRuntimeCompiled:true, progress:null,
+    };
+    let progress!: (event: LayoutModelProgress) => void;
+    let finish!: () => void;
+    const unsubscribe = vi.fn();
+    const spies = [
+      vi.spyOn(desktopAdapter, 'isDesktop').mockReturnValue(true),
+      vi.spyOn(desktopAdapter, 'getLayoutModelStatus').mockImplementation(async () => status),
+      vi.spyOn(desktopAdapter, 'onLayoutModelProgress').mockImplementation(async handler => { progress=handler; return unsubscribe; }),
+    ];
+    const download = vi.spyOn(desktopAdapter, 'downloadLayoutModel').mockImplementation(() =>
+      new Promise<void>(resolve => { finish = resolve; }));
+    const cancel = vi.spyOn(desktopAdapter, 'cancelLayoutModel').mockResolvedValue();
+    const remove = vi.spyOn(desktopAdapter, 'deleteLayoutModel').mockResolvedValue();
+    const onChange = vi.fn();
+    const { container, unmount } = render(<LayoutModelSettings draft={{...DEFAULT_LAYOUT_PARSER_CONFIG,engine:'local_onnx'}} onChange={onChange} />);
+    try {
+      await act(async () => {});
+      await act(async () => container.querySelector('button')!.click());
+      expect(download).toHaveBeenCalledOnce();
+      const event: LayoutModelProgress={modelId:'doclayout',phase:'downloading',downloadedBytes:512,totalBytes:1024,message:''};
+      act(() => progress(event));
+      expect(container.querySelector('progress')?.value).toBe(512);
+      await act(async () => container.querySelector('button')!.click());
+      expect(cancel).toHaveBeenCalledOnce();
+      await act(async () => { progress({...event,phase:'cancelled'}); finish(); });
+      expect(container.querySelector('progress')).toBeNull();
+      status={...status,status:'installed',sha256:'abc',localBytes:1024};
+      await act(async () => progress({...event,phase:'ready'}));
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({onnxModelReady:true,modelSha256:'abc'}));
+      await act(async () => container.querySelector('button')!.click());
+      expect(remove).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      await Promise.resolve();
+      for (const spy of [...spies,download,cancel,remove]) spy.mockRestore();
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
   it('renders frameless hollow Logo D with zero dashed upload box and supports click + drag-drop fly-in', () => {
@@ -136,7 +181,7 @@ describe('LandingView & Unified Settings UI', () => {
     vi.useRealTimers();
   });
 
-  it('switches Settings tabs between Translation, Layout Engine (3-card picker), and Cloud Sync (3-card picker) and persists choices', () => {
+  it('switches Settings tabs between Translation, Layout Engine (3-card picker), and Cloud Sync (4-card picker) and persists choices', () => {
     const onClose = vi.fn();
     const { container, unmount } = render(
       <TranslateSettingsDialog open={true} initialTab="layout" onClose={onClose} />,
@@ -166,11 +211,16 @@ describe('LandingView & Unified Settings UI', () => {
     });
     expect(tabs[3].getAttribute('aria-selected')).toBe('true');
     const syncRadios = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
-    expect(syncRadios.length).toBe(3);
+    expect(syncRadios.length).toBe(4);
     act(() => {
       syncRadios[2].click();
     });
 
+    const dav = container.querySelector<HTMLInputElement>('input[placeholder^="https://dav."]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(dav,'https://dav.example.com/papers');
+      dav.dispatchEvent(new Event('input',{bubbles:true}));
+    });
     // Save form
     const form = container.querySelector('form')!;
     act(() => {

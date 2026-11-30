@@ -24,7 +24,6 @@ import { buildExplanationContext } from '../../services/explanationContext';
 import { openRemotePaperInput } from '../../services/paperSession';
 import {
   buildFallbackBibtex,
-  getCachedScholarMetadata,
   lookupScholarMetadata,
   type ScholarMetadata,
 } from '../../services/scholarLookup';
@@ -41,6 +40,7 @@ import type {
   ReferenceEntry,
 } from '../../types/paper';
 
+import { CitationGraph } from './CitationGraph';
 export interface PeekTrigger {
   mention: ReaderMention;
   anchorEl: HTMLElement;
@@ -177,33 +177,22 @@ export function CitationPeekCard({
       return;
     }
 
-    const cached = getCachedScholarMetadata(activeRefItem);
-    if (cached) {
-      setScholarMeta(cached);
-      setScholarStatus('loaded');
-      return;
-    }
-
-    if (!scholarLookupEnabled) {
-      setScholarMeta(null);
-      setScholarStatus('idle');
-      return;
-    }
-
     const controller = new AbortController();
     setScholarMeta(null);
     setScholarStatus('loading');
 
-    void lookupScholarMetadata(activeRefItem, controller.signal).then((result) => {
-      if (controller.signal.aborted) return;
-      if (result) {
-        setScholarMeta(result);
-        setScholarStatus('loaded');
-      } else {
-        setScholarMeta(null);
-        setScholarStatus('unavailable');
-      }
-    });
+    void lookupScholarMetadata(activeRefItem, controller.signal, scholarLookupEnabled).then(
+      (result) => {
+        if (controller.signal.aborted) return;
+        if (result) {
+          setScholarMeta(result);
+          setScholarStatus('loaded');
+        } else {
+          setScholarMeta(null);
+          setScholarStatus(scholarLookupEnabled ? 'unavailable' : 'idle');
+        }
+      },
+    );
 
     return () => {
       controller.abort();
@@ -471,9 +460,12 @@ export function CitationPeekCard({
                             title={t('scholar.openInRefpin')}
                             onClick={() => {
                               const pdfUrl = scholarMeta.openAccessPdfUrl!;
-                              const paperName = scholarMeta.title || activeRefItem.title || undefined;
+                              const paperName =
+                                scholarMeta.title || activeRefItem.title || undefined;
                               closeNow();
-                              void openRemotePaperInput(pdfUrl, paperName).catch(() => {
+                              void openRemotePaperInput(pdfUrl, paperName, {
+                                doi: scholarMeta.doi,
+                              }).catch(() => {
                                 void desktopAdapter.openExternalUrl(pdfUrl).catch(() => {});
                               });
                             }}
@@ -577,6 +569,15 @@ export function CitationPeekCard({
                       </div>
                     )}
 
+                    {desktopAdapter.isDesktop() && (
+                      <CitationGraph
+                        key={activeRefItem.key}
+                        reference={activeRefItem}
+                        tabId={tabId}
+                        paperHash={paperHash}
+                        paperTitle={paperTitle}
+                      />
+                    )}
                     <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--paper-ink-2)]">
                       {activeRefItem.rawText}
                     </p>

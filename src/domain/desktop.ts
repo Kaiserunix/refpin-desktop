@@ -42,8 +42,14 @@ export type ReaderSourceMode = 'translated' | 'bilingual';
 export type SettingsSectionTab = 'translation' | 'layout' | 'search' | 'sync';
 export type LayoutEngineKind = 'builtin' | 'local_onnx' | 'external_api';
 export type ExternalParserPreset = 'mineru' | 'babeldoc' | 'docling' | 'custom';
-export type CloudSyncMode = 'off' | 'folder' | 'webdav';
+export type CloudSyncMode = 'off' | 'folder' | 'webdav' | 's3';
 export type CredentialSlot =
+  | 'openalex_api_key'
+  | 's3_access_key_id'
+  | 's3_secret_access_key'
+  | 'proxy_username'
+  | 'proxy_password'
+  | 'embedding_api_key'
   | 'llm_api_key'
   | 'external_parser_token'
   | 'webdav_password'
@@ -136,6 +142,7 @@ export interface PaperTermRecord {
 }
 
 export interface FullTextSearchHit {
+  assetId?: string | null;
   paperHash: string;
   fileName: string;
   sourceKind: string;
@@ -158,10 +165,37 @@ export interface PdfCacheStats {
   maxBytes: number;
 }
 
+export interface LayoutModelProgress {
+  modelId: string;
+  phase: 'downloading' | 'verifying' | 'ready' | 'cancelled' | 'error';
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+export interface LayoutModelStatus {
+  legacyFile: boolean;
+  model: { id: string; name: string; sizeBytes: number; expectedSha256: string };
+  status: 'not_installed' | 'installed' | 'downloading' | 'verifying' | 'error';
+  localPath: string;
+  localBytes: number;
+  sha256: string | null;
+  runtimeReady: boolean;
+  onnxRuntimeCompiled: boolean;
+  progress: LayoutModelProgress | null;
+}
+export interface LayoutCacheKey {
+  paperHash: string;
+  pageNumber: number;
+  parserKey: string;
+  renderFingerprint: string;
+}
+export type LayoutPriority = 'visible' | 'adjacent' | 'background';
+
 export interface LayoutParserStatus {
   onnxCompiled: boolean;
   onnxModelReady: boolean;
   modelPath: string;
+  modelSha256?: string | null;
 }
 
 export type VisualZoneKind =
@@ -187,7 +221,8 @@ export interface ParsedPageLayout {
   pageNumber: number;
   engine: LayoutEngineKind;
   zones: ParsedLayoutZone[];
-  elapsedMs: number;
+  engineVersion?: string;
+  elapsedMs?: number;
 }
 
 export interface ParsePageLayoutMeta {
@@ -205,6 +240,8 @@ export interface WindowDragDropEvent {
 }
 
 export interface LayoutParserConfig {
+  modelMirrorUrl?: string;
+  modelSha256?: string;
   engine: LayoutEngineKind;
   onnxModelReady: boolean;
   externalPreset: ExternalParserPreset;
@@ -222,7 +259,48 @@ export const DEFAULT_LAYOUT_PARSER_CONFIG: LayoutParserConfig = {
   autoSuggestComplexPages: true,
 };
 
+export interface S3Config {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  prefix: string;
+  pathStyle: boolean;
+}
+export interface ReferenceQuery {
+  title: string;
+  doi?: string;
+  arxivId?: string;
+}
+export interface LibraryConfig {
+  zoteroDirectory: string | null;
+  watchedFolders: string[];
+}
+export interface LibraryPdf {
+  source: 'zotero' | 'folder';
+  path: string;
+  filename: string;
+  title: string;
+  authors: string[];
+  year: string | null;
+  doi: string | null;
+  size: number;
+  modifiedAt: number;
+}
+export interface ProxyConfig {
+  mode: 'system' | 'none' | 'manual';
+  url: string;
+}
+export interface DownloadProgress {
+  requestId: string;
+  url: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  phase: 'downloading' | 'fallback' | 'completed' | 'cancelled' | 'error';
+  sourceLabel: string;
+}
 export interface CloudSyncConfig {
+  autoSync?: boolean;
+  s3?: S3Config;
   mode: CloudSyncMode;
   folderPath: string;
   webdavUrl: string;
@@ -237,6 +315,8 @@ export interface CloudSyncConfig {
 
 export const DEFAULT_CLOUD_SYNC_CONFIG: CloudSyncConfig = {
   mode: 'off',
+  autoSync: false,
+  s3: { endpoint: '', bucket: '', region: 'auto', prefix: '', pathStyle: true },
   folderPath: '',
   webdavUrl: '',
   webdavUsername: '',
@@ -347,6 +427,7 @@ export interface PersistedTabDescriptor {
 }
 
 export interface PaperTabSession {
+  jobController?: AbortController;
   id: string;
   fileName: string;
   filePath: string | null;
@@ -373,6 +454,7 @@ export interface PaperTabSession {
   backlinksMap: Record<string, CitationBacklink[]>;
   refRange?: RefRange | null;
   docIsTwoCol?: boolean;
+  builtinZonesByPage?: Record<number, PageLayoutZones>;
   zonesByPage?: Record<number, PageLayoutZones>;
 
   pinnedItems: PinnedItem[];

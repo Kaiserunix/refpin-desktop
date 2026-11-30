@@ -14,7 +14,8 @@ struct OpenAlexSearchResponse {
 }
 
 #[derive(Debug, Deserialize)]
-struct OpenAlexWork {
+pub(super) struct OpenAlexWork {
+    pub(super) id: Option<String>,
     title: Option<String>,
     display_name: Option<String>,
     publication_year: Option<u16>,
@@ -70,7 +71,7 @@ fn reconstruct_abstract(index: &HashMap<String, Vec<usize>>) -> Option<String> {
     }
     positioned.sort_unstable_by_key(|(pos, _)| *pos);
     let mut out = String::new();
-    for (_, word) in positioned.into_iter().take(120) {
+    for (_, word) in positioned {
         if !out.is_empty() {
             out.push(' ');
         }
@@ -79,7 +80,7 @@ fn reconstruct_abstract(index: &HashMap<String, Vec<usize>>) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-fn map_work(work: OpenAlexWork) -> Option<RawScholarHit> {
+pub(super) fn map_work(work: OpenAlexWork) -> Option<RawScholarHit> {
     let title = work.title.or(work.display_name)?.trim().to_string();
     if title.is_empty() {
         return None;

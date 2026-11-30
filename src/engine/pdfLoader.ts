@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type { NormalizedRect } from '../types/paper';
+import { gutterEvidence } from './columnGutters';
 import type { TextChar, TextLine } from './types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -38,7 +39,7 @@ function getPublicAssetUrl(subpath: string): string {
 type PdfSource = ArrayBuffer | Uint8Array | string;
 
 /** Hash the visible bytes of the input before pdf.js transfers them to its worker. */
-export async function computePdfFingerprint(source: PdfSource, _fileName?: string): Promise<string> {
+export async function computeLegacyFingerprint(source: PdfSource): Promise<string> {
   let bytes: Uint8Array;
   if (typeof source === 'string') {
     bytes = new TextEncoder().encode(`url:${source}`);
@@ -60,11 +61,19 @@ export async function computePdfFingerprint(source: PdfSource, _fileName?: strin
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function loadReaderPdf(source: PdfSource, fileName: string, signal?: AbortSignal, fingerprintSource = source) {
+export async function computePdfFingerprint(source: PdfSource, _fileName?: string): Promise<string> {
+  if (typeof source === 'string') return computeLegacyFingerprint(source);
+  const digest = await crypto.subtle.digest('SHA-256', source);
+  return 'v2-' + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function loadReaderPdf(source: PdfSource, fileName: string, signal?: AbortSignal, fingerprintSource = source, verifiedHash?: string) {
   signal?.throwIfAborted();
-  const paperHash = await computePdfFingerprint(fingerprintSource, fileName);
+  const paperHash = verifiedHash ?? await computePdfFingerprint(fingerprintSource, fileName);
+  const legacyHash = typeof fingerprintSource === 'string' ? paperHash :
+    fingerprintSource.byteLength <= 2 * 1024 * 1024 ? paperHash.slice(3) : await computeLegacyFingerprint(fingerprintSource);
   const doc = await loadPdfDocument(source, signal);
-  return { doc, paperHash };
+  return { doc, paperHash, legacyHash };
 }
 
 export async function loadPdfDocument(
@@ -635,7 +644,7 @@ function textLineFromBoxes(boxes: TextBox[], pageNumber: number): TextLine | nul
 }
 
 /** OCR 和原生文本层共用的行内分栏及字符坐标转换。 */
-export function textLinesFromRow(boxes: TextBox[], pageNumber: number, twoColumnPage = false): TextLine[] {
+export function textLinesFromRow(boxes: TextBox[], pageNumber: number, twoColumnPage = false, gutters: number[] = []): TextLine[] {
   if (!boxes.length) return [];
   let rowBoxes = boxes;
   if (boxes.length >= 3) {
@@ -693,7 +702,8 @@ export function textLinesFromRow(boxes: TextBox[], pageNumber: number, twoColumn
       (twoColumnPage && prev.x + prev.width < 0.5 && current.x > 0.49 && gap > MIDLINE_GAP) ||
       (bridgesMidlineCols && gap > Math.max(MIDLINE_GAP, 0.015)) ||
       (bridgesCenterGutter && gap > Math.max(COLUMN_GAP, 0.02));
-    if (axisTickSplit || gap > threshold || crossesMidline) flush(i);
+    const crossesGutter = gap > 0.004 && gutters.some(x => prev.x + prev.width <= x && current.x >= x);
+    if (crossesGutter || axisTickSplit || gap > threshold || crossesMidline) flush(i);
   }
   flush(rowBoxes.length);
   return lines;
@@ -704,6 +714,22 @@ export function textLinesFromRow(boxes: TextBox[], pageNumber: number, twoColumn
  * 关键：pdf.js 会把 “Fig.” “2” “[” “14” “]” 拆成多个 TextItem，
  * 这里按基线聚类 + 大间距断栏 + 字符级矩形，保证正则能整段匹配。
  */
+export function removeMarginNoise(boxes: TextBox[]): TextBox[] {
+  const numbers = boxes.filter(b => b.x < 0.14 && b.width < 0.044 && /^\d{1,4}$/.test(b.text.trim())).sort((a,b) => a.y-b.y);
+  const marked = new Set<TextBox>();
+  let sequence: TextBox[] = [];
+  for (const b of numbers) {
+    const last = sequence.at(-1);
+    if (last && (Math.abs(b.x-last.x) > 0.015 || +b.text !== +last.text+1)) sequence = [];
+    sequence.push(b);
+    if (sequence.length === 3) sequence.forEach(item => marked.add(item));
+    else if (sequence.length > 3) marked.add(b);
+  }
+  return boxes.filter(b => !marked.has(b) &&
+    !(b.x < 0.07 && /^arxiv\s*:\s*\d{4}\.\d{4,5}/i.test(b.text.trim())) &&
+    !/^[_─━]{3,}$/.test(b.text.trim()));
+}
+
 export async function extractPageLines(
   page: PDFPageProxy,
   pageNumber: number,
@@ -747,12 +773,13 @@ export async function extractPageLines(
     });
   }
 
-  if (boxes.length === 0) return [];
+  const filtered = removeMarginNoise(boxes);
+  if (filtered.length === 0) return [];
 
   // Re-attach hanging TeX radicals (`√`) to their radicands and coalesce inline stacked
   // fractions (`1/√d_k`) / big-op limits (`∑_{i=1}^{d_k}`) before row clustering.
-  snapRadicalsToRadicand(boxes);
-  const processedBoxes = coalesceInlineStackedMath(boxes);
+  snapRadicalsToRadicand(filtered);
+  const processedBoxes = coalesceInlineStackedMath(filtered);
 
   // Group on glyph tops as before: raised small type can share a body line
   // even when its true baseline is well above that line's baseline.
@@ -832,7 +859,24 @@ export async function extractPageLines(
   }
 
   // 2) 同一行内按水平大间距断成不同栏 / 文本块
-  const lines = groups.flatMap((group) => textLinesFromRow(group.boxes, pageNumber, twoColumnPage));
+  // Join word-sized runs before voting. Text-layer exporters often split each
+  // body line at every word even when the surrounding layout is regular.
+  const samples = groups.flatMap(({ boxes }) => {
+    const fragments: { text: string; rect: { x: number; y: number; width: number } }[] = [];
+    for (const b of boxes.sort((a,b) => a.x-b.x)) {
+      const last = fragments.at(-1);
+      if (last && b.x - (last.rect.x + last.rect.width) < 0.006) {
+        last.text += ' ' + b.text;
+        last.rect.width = Math.max(last.rect.width, b.x + b.width - last.rect.x);
+      } else fragments.push({ text: b.text, rect: { x:b.x, y:b.y, width:b.width } });
+    }
+    return fragments;
+  });
+  const evidence = gutterEvidence(samples);
+  const lines = groups.flatMap(group => {
+    const gutters = evidence.filter(g => group.top >= g.top - 0.008 && group.top <= g.bottom + 0.008).map(g => g.x);
+    return textLinesFromRow(group.boxes, pageNumber, twoColumnPage, gutters);
+  });
 
   return lines.sort((a, b) => a.baseline - b.baseline || a.rect.x - b.rect.x);
 }

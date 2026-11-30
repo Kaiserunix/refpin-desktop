@@ -11,6 +11,7 @@ import {
   CROSS_TALL_CARD_FALLBACK_HEIGHT,
   DEFAULT_CROSS_VIEWPORT,
   useCrossCanvasStore,
+  hydrateCrossCanvas,
 } from '../crossCanvasStore';
 import { useLayoutStore } from '../layoutStore';
 import {
@@ -955,5 +956,19 @@ describe('crossCanvasStore persistence, accents, and undo', () => {
     expect(tab1.canvasY).toBe(
       eq1.canvasY! + CROSS_DEFAULT_CARD_FALLBACK_HEIGHT + CROSS_CARD_VERTICAL_GAP,
     );
+  });
+});
+
+describe('desktop comparison canvas', () => {
+  it('hydrates SQLite entities and sends a deletion with the original entity baseline', async () => {
+    const edge = {id:'comparison', fromId:'left', fromPort:'r' as const, toId:'right', toPort:'l' as const};
+    vi.spyOn(desktopAdapter, 'isDesktop').mockReturnValue(true);
+    vi.spyOn(desktopAdapter, 'loadCanvasState').mockResolvedValue({ cards:[], edges:[edge], groups:[] });
+    const save = vi.spyOn(desktopAdapter, 'saveCanvasState').mockResolvedValue();
+    await hydrateCrossCanvas();
+    expect(useCrossCanvasStore.getState().edges).toEqual([edge]);
+    useCrossCanvasStore.getState().clearCrossCanvas();
+    expect(save).toHaveBeenCalledWith('', expect.objectContaining({edges: []}), expect.objectContaining({edges:[edge]}));
+    expect(memoryStorage.getItem(CROSS_CANVAS_STORAGE_KEY)).toBeNull();
   });
 });

@@ -276,7 +276,7 @@ describe('Wave 4 Hydrogen Workspace, Shell, Zoom, Find & Undo Fixes', () => {
       bubbles: true,
       cancelable: true,
     });
-    act(() => {
+    await act(async () => {
       window.dispatchEvent(landingEvt);
     });
     expect(landingEvt.defaultPrevented).toBe(true);
@@ -297,7 +297,7 @@ describe('Wave 4 Hydrogen Workspace, Shell, Zoom, Find & Undo Fixes', () => {
       bubbles: true,
       cancelable: true,
     });
-    act(() => {
+    await act(async () => {
       window.dispatchEvent(wsEvt);
     });
     expect(wsEvt.defaultPrevented).toBe(true);

@@ -18,7 +18,7 @@ import { cachePageLines } from './pageLinesCache';
 import {
   detectPageLayoutZones,
   resetLayoutZonesCache,
-  seedDocLayoutPrior,
+  seedDocLayoutPrior, suppressRunningMargins,
 } from './layoutZones';
 
 export interface ParsePaperResult extends GlossaryResult {
@@ -131,6 +131,7 @@ export async function parsePaperCitations(
   }
 
   signal?.throwIfAborted();
+  Object.assign(linesByPage, suppressRunningMargins(linesByPage));
   onLines?.(linesByPage);
   const { referencesMap, refRange } = parseReferences(linesByPage);
   onProgress(20);
@@ -146,12 +147,13 @@ export async function parsePaper(
   onProgress: ProgressHandler = () => {},
   signal?: AbortSignal,
   onScannedPages?: (paper: ScannedPaper) => void,
+  onLines?: (lines: LinesByPage) => void,
 ): Promise<ParsePaperResult> {
   signal?.throwIfAborted();
   resetAssetCache(doc);
   resetLayoutZonesCache(doc);
   const { linesByPage, referencesMap, refRange, citationsByPage, scannedPages } = await parsePaperCitations(doc, {
-    onProgress, signal, onLines: lines => cachePageLines(doc, lines),
+    onProgress, signal, onLines: lines => { cachePageLines(doc, lines); onLines?.(lines); },
   });
   const prior = seedDocLayoutPrior(doc, linesByPage, refRange ?? null);
   const effectiveRefRange = refRange ?? prior.unheadedRefRange ?? null;

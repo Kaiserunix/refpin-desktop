@@ -293,6 +293,14 @@ describe('Wave-4 Hydrogen Canvas/Modal/Settings/Selection/Translation fixes', ()
     expect(view1.container.textContent).toContain('Enter a valid HTTP(S) endpoint URL.');
     expect(view1.container.textContent).not.toContain('model name');
 
+    // An invalid parser destination must keep the settings draft open.
+    act(() => { form1.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(onClose1).not.toHaveBeenCalled();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(endpointInput,'http://127.0.0.1:8000');
+      endpointInput.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+
     // Switch to Cloud Sync tab -> selected radio card description uses text-[var(--paper-ink-2)]
     const tabs1 = Array.from(view1.container.querySelectorAll<HTMLButtonElement>('.refpin-tab-btn'));
     act(() => {
@@ -305,6 +313,11 @@ describe('Wave-4 Hydrogen Canvas/Modal/Settings/Selection/Translation fixes', ()
       syncRadios[2].click();
     });
 
+    const dav = view1.container.querySelector<HTMLInputElement>('input[placeholder^="https://dav."]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(dav,'https://dav.example.com/papers');
+      dav.dispatchEvent(new Event('input',{bubbles:true}));
+    });
     // Save from Sync tab succeeds cleanly without stalling on hidden empty Translation URL
     act(() => {
       form1.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));

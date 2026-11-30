@@ -12,6 +12,7 @@ import { parseCaptionLabel, parseStructureHeading } from './captionLabel';
 import { extractPageLines } from './pdfLoader';
 import { parseReferences } from './referenceParser';
 import type { LinesByPage, TextLine } from './types';
+import { columnGutters, captionGutterBand } from './columnGutters';
 import { clampRect, isInsideRefRange, isTwoColumnPage, readingOrder, unionRect } from './utils';
 
 export interface PageCaptionSpan {
@@ -45,7 +46,12 @@ export interface DetectPageLayoutZonesOptions {
 }
 
 const priorCache = new WeakMap<PDFDocumentProxy, Promise<DocLayoutPrior>>();
-const pageZoneCache = new WeakMap<PDFPageProxy, Map<string, PageLayoutZones>>();
+interface CachedPageZones {
+  lines: TextLine[];
+  options?: DetectPageLayoutZonesOptions;
+  result: PageLayoutZones;
+}
+const pageZoneCache = new WeakMap<PDFPageProxy, CachedPageZones>();
 
 export function resetLayoutZonesCache(doc?: PDFDocumentProxy): void {
   if (doc) priorCache.delete(doc);
@@ -210,6 +216,7 @@ export function collectPageCaptions(
   isTwoCol: boolean,
   refRange?: RefRange | null,
 ): PageCaptionSpan[] {
+  const gutters = columnGutters(lines);
   const ordered = [...lines].sort((a, b) => a.baseline - b.baseline || a.rect.x - b.rect.x);
   const used = new Set<TextLine>();
   const captions: PageCaptionSpan[] = [];
@@ -299,7 +306,7 @@ export function collectPageCaptions(
 
     let rect = group[0].rect;
     for (let k = 1; k < group.length; k += 1) rect = unionRect(rect, group[k].rect);
-    const columnBand = captionBandWithHalfGuard(group, ordered, isTwoCol);
+    const columnBand = gutters.length === 2 ? captionGutterBand(rect, gutters) : captionBandWithHalfGuard(group, ordered, isTwoCol);
     const key =
       parsed.kind === 'figure'
         ? `fig-${normalizeKeyNum(parsed.number)}`
@@ -383,6 +390,27 @@ function detectUnheadedRefRange(linesByPage: LinesByPage): RefRange | null {
 
   if (startPage < 0 || count < 8) return null;
   return { startPage, startY, endPage, endY };
+}
+
+export function suppressRunningMargins(pages: LinesByPage): LinesByPage {
+  const appearances = new Map<string, Set<number>>();
+  const signature = (line: TextLine) => {
+    const { y, x } = line.rect;
+    if (y > 0.09 && y < 0.91) return '';
+    const text = line.text.trim().replace(/\b\d+\b/g, '#').toLowerCase();
+    return text && `${Math.round(y * 60)}:${Math.round(x * 16)}:${text}`;
+  };
+  for (const [page, lines] of Object.entries(pages)) {
+    for (const line of lines) {
+      const key = signature(line);
+      if (!key) continue;
+      const seen = appearances.get(key) ?? new Set<number>();
+      seen.add(Number(page));
+      appearances.set(key, seen);
+    }
+  }
+  return Object.fromEntries(Object.entries(pages).map(([page, lines]) =>
+    [page, lines.filter(l => (appearances.get(signature(l))?.size ?? 0) < 2)]));
 }
 
 function buildDocLayoutPrior(
@@ -477,7 +505,7 @@ export async function ensureDocLayoutPrior(doc: PDFDocumentProxy): Promise<DocLa
       }),
     );
 
-    return buildDocLayoutPrior(linesByPage);
+    return buildDocLayoutPrior(suppressRunningMargins(linesByPage));
   })();
 
   priorCache.set(doc, task);
@@ -1398,6 +1426,22 @@ function lineLooksLikeMathExpression(line: TextLine): boolean {
   return false;
 }
 
+// Follow contiguous display-math rows beyond the equation number's baseline.
+export function equationExtent(anchor: NormalizedRect, lines: TextLine[], band: [number, number]): NormalizedRect {
+  let hull = { ...anchor };
+  const candidates = lines.filter(line => line.rect.x >= band[0] && line.rect.x + line.rect.width <= band[1] &&
+    (lineLooksLikeMathExpression(line) || /^[⎧⎨⎩⎫⎬⎭{}]+$/.test(line.text.trim())) &&
+    !lineHasTrailingProseClause(line.text));
+  // Walking outwards from the anchor also handles labels centred on a cases block.
+  for (const line of candidates.sort((a,b) => Math.abs(a.rect.y-anchor.y) - Math.abs(b.rect.y-anchor.y))) {
+    const gap = Math.max(line.rect.y - (hull.y + hull.height), hull.y - (line.rect.y + line.rect.height));
+    if (gap > Math.max(0.009, line.rect.height * 0.9)) continue;
+    if (gap > 0 && horizontalOverlap(hull, line.rect) <= 0) continue;
+    hull = unionRect(hull, line.rect);
+  }
+  return hull;
+}
+
 function detectEquationZones(
   lines: TextLine[],
   isTwoCol: boolean,
@@ -1415,14 +1459,16 @@ function detectEquationZones(
     return skipZones.some((z) => overlapArea(l.rect, z) / a > 0.35);
   };
 
+  const gutters = columnGutters(lines);
   const colBandForLine = (l: TextLine): [number, number] => {
+    if (gutters.length === 2) return captionGutterBand(l.rect, gutters);
     if (!isTwoCol) return [0.04, 0.96];
     const cx = l.rect.x + l.rect.width / 2;
     return cx < 0.5 ? [0.02, 0.495] : [0.505, 0.98];
   };
 
   const colLeftForLine = (l: TextLine): number =>
-    isTwoCol && l.rect.x >= 0.48 ? margins.right : margins.left;
+    gutters.length === 2 ? colBandForLine(l)[0] : isTwoCol && l.rect.x >= 0.48 ? margins.right : margins.left;
 
   // 1) 右对齐编号公式 "(1)" / "(7)" / "（3）"
   const eqNumRe = /^[(（](\d{1,3}[a-z]?)[)）]$/;
@@ -1476,8 +1522,8 @@ function detectEquationZones(
       );
     if (!hasMathBody) continue;
 
-    let hull = group[0].rect;
-    for (let k = 1; k < group.length; k += 1) hull = unionRect(hull, group[k].rect);
+    let hull = group.reduce((rect, member) => unionRect(rect, member.rect), line.rect);
+    hull = equationExtent(hull, lines.filter(l => !captionSet.has(l) && !proseSet.has(l) && !insideSkip(l)), [bandL, bandR]);
     for (const mb of mathBars) {
       if (rectsOverlap(mb, hull, 0.015, 0.018)) hull = unionRect(hull, mb);
     }
@@ -1616,10 +1662,11 @@ export async function detectPageLayoutZones(
     ...(opts?.assetsMap ? Object.values(opts.assetsMap) : []),
   ].filter((a) => a.pageNumber === pageNumber);
 
-  const cacheKey = `${opts?.docIsTwoCol ?? 'u'}|${lines.length}|${assetList.length}|${opts?.refRange?.startPage ?? ''}`;
-  if (page) {
-    const cached = pageZoneCache.get(page)?.get(cacheKey);
-    if (cached) return cached;
+  const cached = pageZoneCache.get(page);
+  if (cached?.lines === lines && cached.options?.assets === opts?.assets &&
+      cached.options?.assetsMap === opts?.assetsMap && cached.options?.captions === opts?.captions &&
+      cached.options?.docIsTwoCol === opts?.docIsTwoCol && cached.options?.refRange === opts?.refRange) {
+    return cached.result;
   }
 
   const isTwoCol = isTwoColumnBand(lines, opts?.docIsTwoCol);
@@ -2049,14 +2096,7 @@ export async function detectPageLayoutZones(
     figureRects: mergedFigureRects,
   };
 
-  if (page) {
-    let map = pageZoneCache.get(page);
-    if (!map) {
-      map = new Map();
-      pageZoneCache.set(page, map);
-    }
-    map.set(cacheKey, result);
-  }
+  if (page) pageZoneCache.set(page, { lines, options: opts, result });
 
   return result;
 }

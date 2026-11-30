@@ -10,11 +10,17 @@ import type {
   ArchiveBackupPayload,
   ArchiveBackupTranslation,
   CloudSyncConfig,
+  ReferenceQuery,
+  LibraryConfig,
+  LibraryPdf,
+  ProxyConfig,
+  DownloadProgress,
+  ScholarPaperHit,
   CredentialSlot,
   CredentialStatus,
   FullTextSearchHit,
   HttpRequestOptions,
-  LayoutParserStatus,
+  LayoutParserStatus, LayoutModelStatus, LayoutModelProgress, LayoutCacheKey, LayoutPriority,
   PaperTermRecord,
   ParsedPageLayout,
   ParsePageLayoutMeta,
@@ -32,6 +38,8 @@ import {
   resolveScholarOaWebFallback,
   searchScholarWebFallback,
 } from '../services/academicSearchUtils';
+
+import type { SchedulerConfig, SchedulerRequest, SchedulerStatus, UsageSummary, Citation, RagSource, LibraryAnswer, ModelProfile, IndexStats, UpdateReport } from '../domain/intelligence';
 
 export interface HttpJsonReply {
   status: number;
@@ -52,7 +60,21 @@ export interface LoadedPaperState {
   highlights: Highlight[];
 }
 
+export interface IndexedPage {
+  pageNumber: number;
+  text: string;
+}
+
+export interface PageSearchHit {
+  paperId: string;
+  paperTitle: string;
+  pageNumber: number;
+  snippet: string;
+  score: number;
+}
+
 export interface PersistedCanvasState {
+  cards?: import('../state/crossCanvasStore').CrossCanvasCard[];
   edges: CanvasEdge[];
   groups: CanvasGroup[];
   viewport?: CanvasViewportState;
@@ -76,13 +98,86 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 }
 
+const syncableCommands = new Set([
+  'db_upsert_paper',
+  'db_delete_paper',
+  'db_save_pins',
+  'db_save_highlights',
+  'save_canvas',
+  'delete_canvas_entities',
+  'db_put_translations',
+  'db_clear_translations',
+  'db_put_explanation',
+  'db_import_archive',
+  'upsert_paper_term',
+  'delete_paper_term',
+]);
+
 async function tauriInvoke<T>(
   cmd: string,
   args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
   options?: { headers: HeadersInit },
 ): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(cmd, args, options);
+  const result = await invoke<T>(cmd, args, options);
+  if (syncableCommands.has(cmd)) window.dispatchEvent?.(new Event('refpin-sync-write'));
+  return result;
+}
+
+interface WriteScope {
+  editRevision: number;
+  ackedRevision: number;
+  queue: Array<() => Promise<void>>;
+  running?: Promise<void>;
+  failed: boolean;
+}
+const writeScopes = new Map<string, WriteScope>();
+
+export function hasFailedWrites() {
+  return [...writeScopes.values()].some(scope => scope.failed);
+}
+function drainWrites(key: string, scope: WriteScope): Promise<void> {
+  if (scope.running) return scope.running;
+  scope.running = Promise.resolve().then(async () => {
+    try {
+      while (scope.queue.length) {
+        // Replay the predecessor before applying any delta computed from it.
+        await scope.queue[0]();
+        scope.queue.shift();
+        scope.ackedRevision++;
+      }
+    } catch (error) {
+      scope.failed = true;
+      window.dispatchEvent?.(new Event('refpin-save-status'));
+      throw error;
+    } finally {
+      scope.running = undefined;
+      if (scope.ackedRevision === scope.editRevision) {
+        writeScopes.delete(key);
+        if (scope.failed) window.dispatchEvent?.(new Event('refpin-save-status'));
+      }
+    }
+  });
+  return scope.running;
+}
+function flushScope(key: string) {
+  const scope = writeScopes.get(key);
+  return scope && drainWrites(key,scope);
+}
+export async function flushOrderedWrites(): Promise<void> {
+  while (writeScopes.size) {
+    await Promise.all([...writeScopes].map(([key, scope]) => drainWrites(key, scope)));
+  }
+}
+function orderedWrite(key: string, write: () => Promise<void>): Promise<void> {
+  const scope = writeScopes.get(key) ?? {editRevision: 0, ackedRevision: 0, queue: [], failed: false} as WriteScope;
+  scope.editRevision++;
+  scope.queue.push(write);
+  writeScopes.set(key, scope);
+  return drainWrites(key, scope);
+}
+function notePairs(items: {id: string}[]): [string, string][] {
+  return items.map(item => [item.id, JSON.stringify(item)]);
 }
 
 function createRequestId(): string {
@@ -350,6 +445,44 @@ function mimeTypeForExportExt(ext: string): string {
 
 export const desktopAdapter = {
   isDesktop: isTauriRuntime,
+  async schedulerExecute(request: SchedulerRequest, signal?: AbortSignal, onDelta?: (delta: string) => void, draftKey?: string) {
+    const { Channel } = await import('@tauri-apps/api/core');
+    let finished = false;
+    const channel = onDelta ? new Channel<string>(delta => { if (!finished && !signal?.aborted) onDelta(delta); }) : undefined;
+    signal?.throwIfAborted();
+    const requestId = createRequestId();
+    const cancel = () => { void desktopAdapter.cancelRequest(requestId).catch(() => {}); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const result = await tauriInvoke<string>('llm_scheduler_execute', { request, requestId, channel, draftKey });
+      signal?.throwIfAborted();
+      return result;
+    } finally { finished = true; signal?.removeEventListener('abort', cancel); }
+  },
+  schedulerStatus: () => tauriInvoke<SchedulerStatus>('llm_scheduler_status'),
+  schedulerPause: () => tauriInvoke<void>('llm_scheduler_pause'),
+  schedulerResume: () => tauriInvoke<void>('llm_scheduler_resume'),
+  schedulerConfig: () => tauriInvoke<SchedulerConfig>('llm_scheduler_get_config'),
+  validateSchedulerConfig: (config: SchedulerConfig) => tauriInvoke<void>('llm_scheduler_validate_config', {config}),
+  setSchedulerConfig: (config: SchedulerConfig) => tauriInvoke<void>('llm_scheduler_set_config', { config }),
+  async schedulerCancelPaper(paperHash: string) {
+    if (isTauriRuntime()) await tauriInvoke<void>('llm_scheduler_cancel_paper', { paperHash });
+  },
+  async watchScheduler(handler: (status: SchedulerStatus) => void) {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<SchedulerStatus>('llm-scheduler-status', event => handler(event.payload));
+  },
+  usageSummary: () => tauriInvoke<UsageSummary>('llm_usage_summary'),
+  clearUsage: () => tauriInvoke<void>('llm_usage_clear'),
+  ragIndexPaper: (paperHash?: string, sources?: RagSource[]) => tauriInvoke<IndexStats>('rag_index_paper', { paperHash, sources }),
+  ragStatus: () => tauriInvoke<IndexStats>('rag_status'),
+  ragClear: (paperHash?: string) => tauriInvoke<void>('rag_clear', { paperHash }),
+  ragSearch: (query: string, paperHashes?: string[], limit = 6) => tauriInvoke<Citation[]>('rag_search', { query, paperHashes, limit }),
+  ragAsk: (query: string, requestId: string, synthesis?: ModelProfile, paperHashes?: string[], limit = 6) =>
+    tauriInvoke<LibraryAnswer>('rag_ask', { query, requestId, synthesis, paperHashes, limit }),
+  updaterCheck: () => tauriInvoke<UpdateReport>('updater_check'),
+  updaterInstall: () => tauriInvoke<void>('updater_install'),
+  exportDiagnostics: (saveAs = false) => tauriInvoke<{ path: string; summary: Record<string, unknown> } | null>('diagnostics_export_bundle', { saveAs }),
 
   async getLaunchFiles(): Promise<string[]> {
     if (!isTauriRuntime()) return [];
@@ -421,11 +554,28 @@ export const desktopAdapter = {
     }
   },
 
-  async readPdfFile(path: string): Promise<ArrayBuffer> {
+  async readPdfFile(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
     if (!isTauriRuntime()) {
       throw new Error('Filesystem reads require Tauri desktop runtime.');
     }
-    return tauriInvoke<ArrayBuffer>('read_pdf_file', { path });
+    signal?.throwIfAborted();
+    const buffer = await tauriInvoke<ArrayBuffer>('read_pdf_file', { path });
+    signal?.throwIfAborted();
+    return buffer;
+  },
+
+  async readPdfForReader(path: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const requestId = createRequestId();
+    const cancel = () => { void this.cancelRequest(requestId).catch(() => {}); };
+    signal.addEventListener('abort', cancel, {once:true});
+    try {
+      const frame = await tauriInvoke<ArrayBuffer>('read_pdf_file', {path, withDigest:true, requestId});
+      signal.throwIfAborted();
+      if (frame.byteLength < 37) throw new Error('Incomplete PDF response');
+      const digest = Array.from(new Uint8Array(frame,0,32), byte => byte.toString(16).padStart(2,'0')).join('');
+      return {bytes: new Uint8Array(frame,32), paperHash: 'v2-' + digest};
+    } finally {signal.removeEventListener('abort',cancel);}
   },
 
   async fetchRemotePdf(url: string): Promise<ArrayBuffer> {
@@ -448,11 +598,7 @@ export const desktopAdapter = {
 
   async saveExportFile(defaultName: string, data: Uint8Array, ext: string): Promise<boolean> {
     if (isTauriRuntime()) {
-      const { save } = await import('@tauri-apps/plugin-dialog');
-      const path = await save({
-        defaultPath: defaultName,
-        filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
-      });
+      const path = await tauriInvoke<string | null>('select_export_path', { defaultName, ext });
       if (!path) return false;
       const payload =
         data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : data.slice();
@@ -715,7 +861,7 @@ export const desktopAdapter = {
 
   async upsertPaper(record: RecentPaperRecord): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_upsert_paper', { record });
+      await orderedWrite('paper.' + record.paperHash, () => tauriInvoke<void>('db_upsert_paper', { record }));
       return;
     }
     const rows = readLocal<RecentPaperRecord[]>('recent', []).filter(
@@ -727,6 +873,7 @@ export const desktopAdapter = {
 
   async deletePaper(paperHash: string): Promise<void> {
     if (isTauriRuntime()) {
+      await flushOrderedWrites();
       await tauriInvoke<void>('db_delete_paper', { paperHash });
       return;
     }
@@ -748,6 +895,7 @@ export const desktopAdapter = {
 
   async loadPaperState(paperHash: string): Promise<LoadedPaperState> {
     if (isTauriRuntime()) {
+      await Promise.all([flushScope("pins." + paperHash), flushScope("highlights." + paperHash)]);
       const payload = await tauriInvoke<{
         record: RecentPaperRecord | null;
         pinsJson: string[];
@@ -782,30 +930,41 @@ export const desktopAdapter = {
     return { record, pins, highlights };
   },
 
-  async savePins(paperHash: string, items: PinnedItem[]): Promise<void> {
+  async migratePaperIdentity(legacyHash: string, paperHash: string, filePath: string | null) {
+    await flushOrderedWrites();
+    await tauriInvoke('db_migrate_paper_identity', { legacyHash, paperHash, filePath });
+  },
+
+  async savePins(paperHash: string, items: PinnedItem[], previous?: PinnedItem[]): Promise<void> {
     const stripped = items.map(stripPinForStorage);
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_save_pins', {
-        paperHash,
-        items: stripped.map((item) => [item.id, JSON.stringify(item)] as [string, string]),
-      });
+      await orderedWrite('pins.' + paperHash, () => tauriInvoke<void>('db_save_pins', {
+        paperHash, items: notePairs(stripped), previous: previous && notePairs(previous.map(stripPinForStorage)),
+      }));
       return;
     }
     writeLocal(`pins.${paperHash}`, stripped);
   },
 
-  async saveHighlights(paperHash: string, items: Highlight[]): Promise<void> {
+  async saveHighlights(paperHash: string, items: Highlight[], previous?: Highlight[]): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_save_highlights', {
-        paperHash,
-        items: items.map((item) => [item.id, JSON.stringify(item)] as [string, string]),
-      });
+      await orderedWrite('highlights.' + paperHash, () => tauriInvoke<void>('db_save_highlights', {
+        paperHash, items: notePairs(items), previous: previous && notePairs(previous),
+      }));
       return;
     }
     writeLocal(`highlights.${paperHash}`, items);
   },
 
+  async importCrossCanvas(legacy: PersistedCanvasState): Promise<PersistedCanvasState> {
+    return tauriInvoke<PersistedCanvasState>("load_canvas", {paperHash: "", legacy});
+  },
+
   async loadCanvasState(paperHash: string): Promise<PersistedCanvasState | null> {
+    if (isTauriRuntime()) {
+      await flushScope('canvas.' + paperHash);
+      return tauriInvoke<PersistedCanvasState>('load_canvas', { paperHash });
+    }
     const raw = await this.getKv<Partial<PersistedCanvasState>>(`canvas.state.${paperHash}`);
     if (!raw || typeof raw !== 'object') return null;
     const edges = Array.isArray(raw.edges)
@@ -855,7 +1014,34 @@ export const desktopAdapter = {
     };
   },
 
-  async saveCanvasState(paperHash: string, state: PersistedCanvasState): Promise<void> {
+  async saveCanvasState(
+    paperHash: string,
+    state: PersistedCanvasState,
+    previous?: PersistedCanvasState,
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      // Avoid transmitting unchanged comparison cards (which may contain image data)
+      // when a user pans, renames a group, or edits an edge.
+      const next = { ...state };
+      const before = previous && { ...previous };
+      const collections = ['cards', 'edges', 'groups'] as const;
+      if (before) {
+        for (const key of collections) {
+          if (next[key] === before[key]) {
+            delete next[key];
+            delete before[key];
+          }
+        }
+      }
+      if (before && collections.every(key => !next[key]?.length) && collections.some(key => before[key]?.length)) {
+        const removed = Object.fromEntries(collections.filter(key => before[key]?.length)
+          .map(key => [key, before[key]!.map(item => item.id)]));
+        return orderedWrite('canvas.' + paperHash, () =>
+          tauriInvoke<void>('delete_canvas_entities', { paperHash, removed, viewport: state.viewport }));
+      }
+      return orderedWrite('canvas.' + paperHash, () =>
+        tauriInvoke<void>('save_canvas', { paperHash, state: next, previous: before }));
+    }
     await this.setKv(`canvas.state.${paperHash}`, state);
   },
 
@@ -866,6 +1052,7 @@ export const desktopAdapter = {
     targetLang: string,
   ): Promise<Record<string, string>> {
     if (isTauriRuntime()) {
+      await flushScope('translations');
       return tauriInvoke<Record<string, string>>('db_get_translations', {
         paperHash,
         providerKey,
@@ -888,13 +1075,13 @@ export const desktopAdapter = {
   ): Promise<void> {
     if (entries.length === 0) return;
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_put_translations', {
+      await orderedWrite('translations', () => tauriInvoke<void>('db_put_translations', {
         paperHash,
         providerKey,
         model,
         targetLang,
         entries,
-      });
+      }));
       return;
     }
     const key = `tr.${paperHash}.${providerKey}.${model}.${targetLang}`;
@@ -918,7 +1105,8 @@ export const desktopAdapter = {
 
   async setKv(key: string, value: unknown): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_set_kv', { key, valueJson: JSON.stringify(value) });
+      const valueJson = JSON.stringify(value);
+      await orderedWrite('kv.' + key, () => tauriInvoke<void>('db_set_kv', { key, valueJson }));
       return;
     }
     writeLocal(`kv.${key}`, value);
@@ -926,7 +1114,7 @@ export const desktopAdapter = {
 
   async clearTranslations(paperHash?: string): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_clear_translations', { paperHash: paperHash ?? null });
+      await orderedWrite('translations', () => tauriInvoke<void>('db_clear_translations', { paperHash: paperHash ?? null }));
       return;
     }
     if (typeof window === 'undefined') return;
@@ -955,6 +1143,7 @@ export const desktopAdapter = {
 
   async getExplanation(cacheKey: string): Promise<string | null> {
     if (isTauriRuntime()) {
+      await flushScope('explanation.' + cacheKey);
       return tauriInvoke<string | null>('db_get_explanation', { cacheKey });
     }
     return readLocal<string | null>(`exp.${cacheKey}`, null);
@@ -962,7 +1151,7 @@ export const desktopAdapter = {
 
   async putExplanation(cacheKey: string, paperHash: string, markdown: string): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_put_explanation', { cacheKey, paperHash, markdown });
+      await orderedWrite('explanation.' + cacheKey, () => tauriInvoke<void>('db_put_explanation', { cacheKey, paperHash, markdown }));
       return;
     }
     writeLocal(`exp.${cacheKey}`, markdown);
@@ -970,6 +1159,7 @@ export const desktopAdapter = {
 
   async exportArchive(includeApiKey = false): Promise<string> {
     if (isTauriRuntime()) {
+      await flushOrderedWrites();
       return tauriInvoke<string>('db_export_archive', { includeApiKey });
     }
     const recent = readLocal<RecentPaperRecord[]>('recent', []);
@@ -996,29 +1186,17 @@ export const desktopAdapter = {
     }
 
     const rawPrefs = readLocal<ArchiveBackupPayload['preferences'] | null>('kv.preferences.v1', null);
-    const preferences = rawPrefs
-      ? {
-          ...rawPrefs,
-          translateProfile: rawPrefs.translateProfile
-            ? {
-                ...rawPrefs.translateProfile,
-                apiKey: includeApiKey ? rawPrefs.translateProfile.apiKey : '',
-              }
-            : undefined,
-          layoutParserConfig: rawPrefs.layoutParserConfig
-            ? {
-                ...rawPrefs.layoutParserConfig,
-                externalApiKey: includeApiKey ? rawPrefs.layoutParserConfig.externalApiKey : '',
-              }
-            : undefined,
-          cloudSyncConfig: rawPrefs.cloudSyncConfig
-            ? {
-                ...rawPrefs.cloudSyncConfig,
-                webdavPassword: '',
-              }
-            : undefined,
-        }
-      : undefined;
+    const profile = rawPrefs?.translateProfile;
+    const preferences = rawPrefs ? {
+      theme: rawPrefs.theme, autoSyncEnabled: rawPrefs.autoSyncEnabled,
+      keepFigureColor: rawPrefs.keepFigureColor, readingRulerEnabled: rawPrefs.readingRulerEnabled,
+      scholarLookupEnabled: rawPrefs.scholarLookupEnabled,
+      translateProfile: profile && {
+        targetLang: profile.targetLang, model: profile.model, concurrency: profile.concurrency,
+        providerKind: profile.providerKind, useGlossaryPrompt: profile.useGlossaryPrompt,
+        stressFactor: profile.stressFactor, rubyTermMode: profile.rubyTermMode,
+      },
+    } : undefined;
     const payload: ArchiveBackupPayload = {
       version: 1,
       exportedAt: Date.now(),
@@ -1100,6 +1278,7 @@ export const desktopAdapter = {
 
   async listPaperTerms(paperHash: string): Promise<PaperTermRecord[]> {
     if (isTauriRuntime()) {
+      await flushScope('terms.' + paperHash);
       return tauriInvoke<PaperTermRecord[]>('list_paper_terms', { paperHash });
     }
     return readLocal<PaperTermRecord[]>(`terms.${paperHash}`, []);
@@ -1107,7 +1286,7 @@ export const desktopAdapter = {
 
   async upsertPaperTerm(record: PaperTermRecord): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('upsert_paper_term', { record });
+      await orderedWrite('terms.' + record.paperHash, () => tauriInvoke<void>('upsert_paper_term', { record }));
       return;
     }
     const prev = readLocal<PaperTermRecord[]>(`terms.${record.paperHash}`, []).filter(
@@ -1119,7 +1298,7 @@ export const desktopAdapter = {
 
   async deletePaperTerm(paperHash: string, term: string): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('delete_paper_term', { paperHash, term });
+      await orderedWrite('terms.' + paperHash, () => tauriInvoke<void>('delete_paper_term', { paperHash, term }));
       return;
     }
     const prev = readLocal<PaperTermRecord[]>(`terms.${paperHash}`, []).filter(
@@ -1131,6 +1310,14 @@ export const desktopAdapter = {
   async reindexPaper(paperHash: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await tauriInvoke<void>('backend_reindex_paper', { paperHash });
+  },
+
+  async indexPaperPages(paperId: string, pages: IndexedPage[]): Promise<number> {
+    return isTauriRuntime() ? tauriInvoke<number>('index_paper_pages', { paperId, pages }) : 0;
+  },
+
+  async searchPaperPages(query: string, limit = 50): Promise<PageSearchHit[]> {
+    return isTauriRuntime() ? tauriInvoke<PageSearchHit[]>('search_paper_pages', { query, limit }) : [];
   },
 
   async searchLibrary(query: string, limit = 50): Promise<FullTextSearchHit[]> {
@@ -1186,6 +1373,7 @@ export const desktopAdapter = {
     await tauriInvoke<void>('backend_probe_sync', {
       config: {
         mode: config.mode,
+        ...(config.s3 ? { s3: config.s3 } : {}),
         folderPath: config.folderPath,
         webdavUrl: config.webdavUrl,
         webdavUsername: config.webdavUsername,
@@ -1201,9 +1389,11 @@ export const desktopAdapter = {
     if (!isTauriRuntime()) {
       throw new Error('Cloud sync requires the Tauri desktop runtime.');
     }
+    await flushOrderedWrites();
     return tauriInvoke<SyncReport>('backend_sync_now', {
       config: {
         mode: config.mode,
+        ...(config.s3 ? { s3: config.s3 } : {}),
         folderPath: config.folderPath,
         webdavUrl: config.webdavUrl,
         webdavUsername: config.webdavUsername,
@@ -1236,6 +1426,20 @@ export const desktopAdapter = {
     });
   },
 
+  getLayoutModelStatus: () => tauriInvoke<LayoutModelStatus>('layout_model_status'),
+  downloadLayoutModel: (customUrl?: string) => tauriInvoke<void>('layout_model_download', { customUrl }),
+  cancelLayoutModel: () => tauriInvoke<void>('layout_model_cancel'),
+  deleteLayoutModel: () => tauriInvoke<void>('layout_model_delete'),
+  async onLayoutModelProgress(handler: (progress: LayoutModelProgress) => void) {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<LayoutModelProgress>('layout-model-download-progress', event => handler(event.payload));
+  },
+  layoutCacheGet: (key: LayoutCacheKey) => tauriInvoke<ParsedPageLayout | null>('layout_cache_get', { key }),
+  layoutCachePut: (key: LayoutCacheKey, page: ParsedPageLayout) => tauriInvoke<void>('layout_cache_put', { key, page }),
+  layoutCacheClear: (paperHash?: string) => tauriInvoke<void>('layout_cache_clear', { paperHash }),
+  async cancelLayoutParse(paperHash: string) {
+    if (isTauriRuntime()) await tauriInvoke<void>('layout_parse_cancel', { paperHash });
+  },
   async getLayoutParserStatus(): Promise<LayoutParserStatus> {
     if (!isTauriRuntime()) {
       return { onnxCompiled: false, onnxModelReady: false, modelPath: '' };
@@ -1246,6 +1450,7 @@ export const desktopAdapter = {
   async parsePageLayout(
     meta: ParsePageLayoutMeta,
     pagePngBytes: Uint8Array,
+    queue?: Pick<LayoutCacheKey, 'parserKey' | 'renderFingerprint'> & { priority: LayoutPriority },
   ): Promise<ParsedPageLayout> {
     if (!isTauriRuntime()) {
       throw new Error('Backend layout parser requires the Tauri desktop runtime.');
@@ -1266,12 +1471,86 @@ export const desktopAdapter = {
       pageNumber: meta.pageNumber,
       pageWidthPt: meta.pageWidthPt,
       pageHeightPt: meta.pageHeightPt,
+      ...queue,
     };
-    return tauriInvoke<ParsedPageLayout>('backend_parse_page_layout', payload, {
+    return tauriInvoke<ParsedPageLayout>(queue ? 'layout_parse_enqueue' : 'backend_parse_page_layout', payload, {
       headers: {
         'x-layout-request': encodeURIComponent(JSON.stringify(safeMeta)),
       },
     });
+  },
+
+  hydrateReferences(requestId: string, references: ReferenceQuery[]) {
+    return tauriInvoke<ScholarPaperHit[]>('backend_scholar_hydrate_references', {
+      requestId,
+      references,
+    });
+  },
+  cancelHydration(requestId: string) {
+    return tauriInvoke<void>('backend_scholar_cancel_hydration', { requestId });
+  },
+  cachedReference(reference: ReferenceQuery) {
+    return tauriInvoke<ScholarPaperHit | null>('backend_scholar_get_cached_reference', {
+      reference,
+    });
+  },
+  citationGraph(reference: ReferenceQuery, direction: 'references' | 'citations') {
+    return tauriInvoke<ScholarPaperHit[]>('backend_scholar_' + direction, { reference });
+  },
+  getLibraryConfig() {
+    return tauriInvoke<LibraryConfig>('library_bridge_get_config');
+  },
+  setLibraryConfig(config: LibraryConfig) {
+    return tauriInvoke<void>('library_bridge_set_config', { config });
+  },
+  detectZotero() {
+    return tauriInvoke<string | null>('library_bridge_detect_zotero');
+  },
+  scanLibrary(watchedOnly = false) {
+    return tauriInvoke<LibraryPdf[]>('library_bridge_scan', { watchedOnly });
+  },
+  listSnapshots() {
+    return tauriInvoke<string[]>('sync_list_local_snapshots');
+  },
+  async restoreSnapshot(name: string) {
+    await flushOrderedWrites();
+    return tauriInvoke<void>('sync_restore_local_snapshot', { name });
+  },
+  getProxy() {
+    return tauriInvoke<ProxyConfig>('http_get_proxy');
+  },
+  setProxy(config: ProxyConfig) {
+    return tauriInvoke<void>('http_set_proxy', { config });
+  },
+  testProxy(config: ProxyConfig) {
+    return tauriInvoke<{ reachable: boolean; latencyMs: number; error: string | null }>(
+      'http_test_proxy',
+      { config },
+    );
+  },
+  cancelDownload(requestId: string) {
+    return tauriInvoke<boolean>('http_cancel_download', { requestId });
+  },
+  async onDownloadProgress(fn: (event: DownloadProgress) => void) {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<DownloadProgress>('remote-pdf-download-progress', (event) => fn(event.payload));
+  },
+  async downloadPdf(
+    requestId: string,
+    url: string,
+    hints?: Pick<ReferenceQuery, 'arxivId' | 'doi'>,
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
+    if (!isTauriRuntime() && signal) {
+      const response = await fetch(url, {signal});
+      if (!response.ok) throw new Error('PDF download failed');
+      return {buffer: await response.arrayBuffer(), cachedPath: null};
+    }
+    if (!isTauriRuntime()) return this.fetchRemotePdfCached(url);
+    return unpackCachedRemotePdf(
+      await tauriInvoke('http_download_pdf_stream', { requestId, url, ...hints }),
+    );
   },
 
   async searchScholar(request: ScholarSearchRequest): Promise<ScholarSearchResponse> {

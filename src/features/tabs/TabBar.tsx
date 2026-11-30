@@ -3,7 +3,6 @@ import clsx from 'clsx';
 import { Loader2, Plus, X } from 'lucide-react';
 import type { CanvasScope, Theme, WorkspaceStage } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
-import { abortTabJob } from '../../services/paperSession';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -486,7 +485,6 @@ export function TabBar({
                   onAuxClick={(e) => {
                     if (e.button === 1) {
                       e.preventDefault();
-                      abortTabJob(tab.id);
                       closeTab(tab.id);
                     }
                   }}
@@ -518,7 +516,6 @@ export function TabBar({
                     title={t('common.close')}
                     onClick={(e) => {
                       e.stopPropagation();
-                      abortTabJob(tab.id);
                       closeTab(tab.id);
                     }}
                     className="shrink-0 rounded px-0.5 py-0.5 text-paper-muted opacity-0 transition-opacity hover:bg-[var(--hover-wash)] hover:text-paper-ink focus-visible:opacity-100 group-hover:opacity-80 group-hover:hover:opacity-100"

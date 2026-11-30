@@ -28,6 +28,18 @@ export default defineConfig({
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
     target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/pdfjs-dist/')) return 'pdf-reader';
+          if (id.includes('/node_modules/') && !id.includes('/@tauri-apps/')) return 'vendor';
+          if (id.endsWith('/src/features/pinboard/InfinitePinCanvas.tsx')) return 'pinboard';
+          if (id.includes('/src/engine/')) return 'paper-engine';
+          if (id.includes('/src/i18n/locales/')) return 'locales';
+          if (/\/(showcaseTranslations|termDefinitions)\.ts$/.test(id)) return 'reader-data';
+        },
+      },
+    },
     minify: !process.env.TAURI_ENV_DEBUG ? 'esbuild' : false,
     sourcemap: Boolean(process.env.TAURI_ENV_DEBUG),
   },

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import {
   BookOpen,
@@ -34,6 +34,10 @@ import type {
 import { ftsSourceLabelKey, renderFtsSnippet } from '../../ui/FtsSnippet';
 import { ModalDialog } from '../../ui/ModalDialog';
 
+const AskLibraryPanel = lazy(() =>
+  import('./AskLibraryPanel').then((m) => ({ default: m.AskLibraryPanel })),
+);
+
 export interface CommandPaletteAction {
   id: string;
   label: string;
@@ -42,6 +46,7 @@ export interface CommandPaletteAction {
 }
 
 export interface CommandPaletteDialogProps {
+  paperHash?: string;
   open: boolean;
   onClose: () => void;
   assets?: PaperAsset[];
@@ -323,6 +328,7 @@ const DEFAULT_GROUP_ORDER: GroupId[] = [
 export function CommandPaletteDialog({
   open,
   onClose,
+  paperHash,
   assets = [],
   outline = [],
   glossary = [],
@@ -344,10 +350,12 @@ export function CommandPaletteDialog({
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [askLibrary, setAskLibrary] = useState(false);
   const [libraryHits, setLibraryHits] = useState<FullTextSearchHit[]>([]);
 
   useEffect(() => {
     if (!open) {
+      setAskLibrary(false);
       setQuery('');
       setActiveIndex(0);
       setLibraryHits([]);
@@ -685,7 +693,7 @@ export function CommandPaletteDialog({
         buckets.library.push({
           id: `lib-${hit.paperHash}-${hit.sourceKind}-${hit.pageNumber ?? 'p'}-${idx}`,
           group: 'library',
-          title: hit.fileName,
+          title: hit.fileName || t('canvas.scopeCross'),
           subtitleNode: renderFtsSnippet(hit.snippet),
           badge: t(ftsSourceLabelKey(hit.sourceKind)),
           meta: hit.pageNumber ? t('reader.page', { page: hit.pageNumber }) : undefined,
@@ -838,6 +846,26 @@ export function CommandPaletteDialog({
           {t('palette.title')}
         </span>
 
+        {open && askLibrary ? (
+          <Suspense fallback={null}>
+            <AskLibraryPanel
+              paperHash={paperHash}
+              onClose={onClose}
+              onJump={(c) => {
+                onOpenLibraryHit?.({
+                  paperHash: c.paperHash,
+                  fileName: c.paperTitle,
+                  pageNumber: c.pageNumber,
+                  assetId: c.assetId,
+                  sourceKind: 'page_text',
+                  snippet: c.excerpt,
+                });
+                onClose();
+              }}
+            />
+          </Suspense>
+        ) : (
+          <>
         {/* Spotlight-style quiet optical search header */}
         <div className="flex items-center gap-2.5 border-b border-[color:var(--hairline)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-paper-gold" />
@@ -1038,9 +1066,12 @@ export function CommandPaletteDialog({
 
         {/* Footer keyboard legend */}
         <div className="flex items-center justify-between gap-2 border-t border-[color:var(--hairline)] px-4 py-2 text-[11px] text-paper-muted">
+          {desktopAdapter.isDesktop() && <button type="button" className="font-medium text-paper-goldtext" onClick={()=>setAskLibrary(true)}>{t('intelligence.ask')}</button>}
           <span>{t('palette.keys')}</span>
           <span className="font-mono text-[10px]">↑ / ↓</span>
         </div>
+          </>
+        )}
       </div>
     </ModalDialog>
   );

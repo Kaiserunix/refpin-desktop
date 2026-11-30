@@ -1,6 +1,8 @@
-# RefPin Desktop · 浮页（Windows v0.1.0）
+# RefPin Desktop · 浮页（Windows v0.2.0）
 
-面向 Windows 的**极简光学双语学术阅读与无限画布工作台**，基于开源项目 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证）以 **Tauri v2 + Rust + SQLite + WebView2** 深度重构为原生桌面端（NSIS 安装包仅 **7.84 MiB**，零 Electron 冗余）。
+版本约定：`0.x.0` 为稳定版，`0.x.y`（`y > 0`）为功能尝鲜版。
+
+面向 Windows 的**极简光学双语学术阅读与无限画布工作台**，基于开源项目 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证）以 **Tauri v2 + Rust + SQLite + WebView2** 深度重构为原生桌面端（Windows 安装包均小于 **10 MiB**，零 Electron 冗余）。
 
 > A local-first, minimalist Windows desktop academic PDF reader and infinite pin canvas built on **Tauri v2 + Rust + SQLite**, ported and expanded from [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin) (MIT).
 
@@ -44,7 +46,7 @@
 
 | 模块 | 核心特性 |
 | :--- | :--- |
-| **原生桌面宿主** | Tauri v2（Rust + Windows WebView2），安装包 7.84 MiB，单实例多标签页、`.pdf` 关联、零拷贝文件读取、无 CORS 代理 |
+| **原生桌面宿主** | Tauri v2（Rust + Windows WebView2），安装包 < 10 MiB，单实例多标签页、`.pdf` 关联、零拷贝文件读取、无 CORS 代理 |
 | **五源全网检索** | OpenAlex + Semantic Scholar + arXiv + Crossref + Unpaywall 并行聚合、DOI 精确解析、去重排序、15m/24h 缓存、EZproxy & Google Scholar 外跳 |
 | **无限画布与钉图** | PDF 图/表/公式本体悬停直拖、纯读拖动自动滑开分屏、自由连线与分组、随行卡 + 固定角落停靠、任意区域截屏框选（`S`）、跨篇对比桌 |
 | **沉浸翻译与术语** | 原文 / 翻译 / 精读 / 双语四态、按住 `Alt` 透视原文、SQLite 段落哈希缓存、Ruby 术语注音、术语面板与 AI 伴读解释 |
@@ -65,7 +67,7 @@ pnpm dev
 # 2) 启动完整 Tauri v2 桌面端（Rust 五源检索 + SQLite + OS Keyring）
 pnpm tauri:dev
 
-# 3) 运行全量类型检查、前端单测（436 用例）与 Rust 单测（75 用例）
+# 3) 运行全量类型检查、前端单测（462 用例）与 Rust 单测（118 用例）
 npx tsc --noEmit
 pnpm test
 cargo test --manifest-path backend/Cargo.toml --offline

@@ -18,9 +18,15 @@ import type {
   CredentialStatus,
   PdfCacheStats,
 } from '../../domain/desktop';
+import { hydrateCrossCanvas } from '../../state/crossCanvasStore';
+import { flushPendingCanvasStateSaves, refreshSyncedAnnotations } from '../../state/tabsStore';
+import { usePreferencesStore } from '../../state/preferencesStore';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 
+import { NetworkProxyAndSnapshotsSettings, S3Settings } from './LocalNetworkSettings';
+import { IntelligenceSettings } from './IntelligenceSettings';
+import { DEFAULT_CLOUD_SYNC_CONFIG } from '../../domain/desktop';
 interface CloudSyncSettingsPanelProps {
   draft: CloudSyncConfig;
   onChange: (next: CloudSyncConfig) => void;
@@ -87,6 +93,9 @@ export function CloudSyncSettingsPanel({
 
   const persistDraftSyncSecrets = async () => {
     if (!isDesktop) return;
+    const saved = usePreferencesStore.getState().cloudSyncConfig;
+    const destination = (c: CloudSyncConfig) => [c.mode,c.webdavUrl,c.webdavUsername,c.folderPath,c.s3,c.encryptE2e,c.syncNotes,c.syncTranslations,c.syncPdfCache];
+    if (JSON.stringify(destination(saved)) !== JSON.stringify(destination(draft))) throw new Error(t('sync.saveFirst'));
     let touched = false;
     if (draft.webdavPassword.trim()) {
       await desktopAdapter.setCredential('webdav_password', draft.webdavPassword.trim());
@@ -129,7 +138,9 @@ export function CloudSyncSettingsPanel({
     setSyncNotice(null);
     try {
       await persistDraftSyncSecrets();
+      await flushPendingCanvasStateSaves();
       const report = await desktopAdapter.syncNow(draft);
+      if (draft.syncNotes) await Promise.all([hydrateCrossCanvas(), refreshSyncedAnnotations()]);
       onChange({ ...draft, lastSyncedAt: report.syncedAt });
       setSyncNotice({
         ok: true,
@@ -205,6 +216,7 @@ export function CloudSyncSettingsPanel({
       desc: t('sync.webdavDesc'),
       icon: Cloud,
     },
+    { mode: 's3', title: t('sync.s3'), desc: t('sync.s3Desc'), icon: Cloud },
   ];
 
   return (
@@ -286,6 +298,12 @@ export function CloudSyncSettingsPanel({
                 </div>
               )}
 
+              {selected && mode === 's3' && (
+                <S3Settings
+                  config={draft.s3 ?? DEFAULT_CLOUD_SYNC_CONFIG.s3!}
+                  change={(s3) => onChange({ ...draft, s3 })}
+                />
+              )}
               {selected && mode === 'webdav' && (
                 <div className="space-y-2 border-t border-[color:var(--hairline)] px-3 pb-3 pt-2.5">
                   <label className="block">
@@ -349,6 +367,15 @@ export function CloudSyncSettingsPanel({
 
       {draft.mode !== 'off' && (
         <div className="space-y-2.5 border-t border-[color:var(--hairline)] pt-3.5">
+          <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-paper-ink">
+            <input
+              type="checkbox"
+              checked={Boolean(draft.autoSync)}
+              onChange={(e) => onChange({ ...draft, autoSync: e.target.checked })}
+              className="h-3.5 w-3.5 accent-paper-gold"
+            />
+            <span>{t('sync.auto')}</span>
+          </label>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-paper-muted">
               {t('sync.scopeHeading')}
@@ -443,7 +470,8 @@ export function CloudSyncSettingsPanel({
           <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-paper-ink">
             <input
               type="checkbox"
-              checked={draft.syncPdfCache}
+              checked={draft.mode === 'folder' && draft.syncPdfCache}
+              disabled={draft.mode !== 'folder'}
               onChange={(e) => onChange({ ...draft, syncPdfCache: e.target.checked })}
               className="h-3.5 w-3.5 accent-paper-gold"
             />
@@ -517,6 +545,9 @@ export function CloudSyncSettingsPanel({
               {t('diagnostics.openDataDir')}
             </button>
           </div>
+
+          <NetworkProxyAndSnapshotsSettings syncing={syncing} />
+          <IntelligenceSettings sections="maintenance" config={null} change={() => {}} />
         </div>
       )}
     </div>

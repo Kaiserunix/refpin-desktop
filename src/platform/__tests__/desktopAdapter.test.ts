@@ -8,6 +8,7 @@ const mockOpen = vi.fn();
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
+  Channel: class { constructor(readonly onmessage: (delta: string) => void) {} },
 }));
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -21,6 +22,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 
 import {
   SSE_CHUNK_EVENT,
+  flushOrderedWrites, hasFailedWrites,
   desktopAdapter,
   isTauriRuntime,
   stripPinForStorage,
@@ -95,6 +97,45 @@ beforeEach(() => {
 afterEach(() => {
   (globalThis as { window?: unknown }).window = originalWindow;
   globalThis.fetch = originalFetch;
+});
+
+it('retains a rejected canvas delta until acknowledged and waits for the next delta before closing', async () => {
+  window.__TAURI_INTERNALS__ = {};
+  const first = {edges: [{id:'a'}]} as Parameters<typeof desktopAdapter.saveCanvasState>[1];
+  const second = {edges: [...first.edges!, {id:'b'}]} as typeof first;
+  mockInvoke.mockRejectedValueOnce(new Error('SQLite busy'));
+  await expect(desktopAdapter.saveCanvasState('p',first,{edges:[],groups:[]})).rejects.toThrow('SQLite busy');
+  expect(hasFailedWrites()).toBe(true);
+  let release!: () => void;
+  mockInvoke.mockResolvedValueOnce(undefined).mockImplementationOnce(() => new Promise<void>(resolve => {release=resolve;}));
+  const edit = desktopAdapter.saveCanvasState('p', second, first);
+  let flushed=false;
+  const close=flushOrderedWrites().then(() => {flushed=true;});
+  await vi.waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(3));
+  expect(mockInvoke.mock.calls[1]).toEqual(mockInvoke.mock.calls[0]);
+  expect(mockInvoke.mock.calls[2][1].previous).toEqual(first);
+  expect(flushed).toBe(false);
+  release();
+  await Promise.all([edit,close]);
+  expect(hasFailedWrites()).toBe(false);
+});
+
+describe('desktop intelligence commands', () => {
+  it('routes scheduled chat, scoped retrieval, ledger, updates and exports through IPC', async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const request = {taskKind:'deep_explain' as const, paperHash:'paper', endpoint:'http://localhost/v1/chat/completions', model:'test',provider:'ollama',messages:[{role:'user',content:'question'}]};
+    mockInvoke.mockResolvedValueOnce('answer');
+    expect(await desktopAdapter.schedulerExecute(request)).toBe('answer');
+    expect(mockInvoke.mock.calls[0]).toEqual(['llm_scheduler_execute',expect.objectContaining({request,requestId:expect.any(String)}),undefined]);
+    await desktopAdapter.ragAsk('question','request',undefined,['paper'],3);
+    expect(mockInvoke).toHaveBeenCalledWith('rag_ask',{query:'question',requestId:'request',synthesis:undefined,paperHashes:['paper'],limit:3},undefined);
+    await desktopAdapter.schedulerCancelPaper('paper');
+    await desktopAdapter.usageSummary();
+    await desktopAdapter.updaterCheck();
+    await desktopAdapter.exportDiagnostics(true);
+    expect(mockInvoke.mock.calls.slice(2).map(c=>c[0])).toEqual(['llm_scheduler_cancel_paper','llm_usage_summary','updater_check','diagnostics_export_bundle']);
+    expect(mockInvoke.mock.calls.at(-1)?.[1]).toEqual({saveAs:true});
+  });
 });
 
 describe('unpackCachedRemotePdf', () => {
@@ -217,7 +258,7 @@ describe('desktopAdapter (Web fallback mode)', () => {
     const safeArchive = await desktopAdapter.exportArchive(false);
     expect(safeArchive).not.toContain('sk-top-secret');
     const fullArchive = await desktopAdapter.exportArchive(true);
-    expect(fullArchive).toContain('sk-top-secret');
+    expect(fullArchive).not.toContain('sk-top-secret');
 
     await desktopAdapter.clearTranslations(sampleRecord.paperHash);
     expect(
@@ -481,8 +522,7 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
 
   it('sends raw Uint8Array binary IPC with URI-encoded x-export-path on saveExportFile', async () => {
     const savePath = 'C:\\Users\\Zero\\论文笔记.zip';
-    mockSave.mockResolvedValue(savePath);
-    mockInvoke.mockResolvedValue(undefined);
+    mockInvoke.mockResolvedValueOnce(savePath).mockResolvedValue(undefined);
 
     const raw = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
     const saved = await desktopAdapter.saveExportFile('notes.zip', raw, 'zip');
@@ -494,6 +534,55 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
         'x-export-path-encoding': 'uri',
       },
     });
+  });
+
+  it('routes scholar, library, recovery, proxy and cancellable download requests through IPC', async () => {
+    const q = { title: 'Title', doi: '10.1234/paper' };
+    const proxy = { mode: 'manual' as const, url: 'socks5h://127.0.0.1:1080' };
+    const cfg = { watchedFolders: ['C:/Papers'], zoteroDirectory: null };
+    mockInvoke.mockResolvedValue(null);
+    await desktopAdapter.hydrateReferences('job', [q]);
+    await desktopAdapter.cachedReference(q);
+    await desktopAdapter.cancelHydration('job');
+    await desktopAdapter.citationGraph(q, 'citations');
+    await desktopAdapter.citationGraph(q, 'references');
+    await desktopAdapter.setLibraryConfig(cfg);
+    await desktopAdapter.getLibraryConfig();
+    await desktopAdapter.detectZotero();
+    await desktopAdapter.scanLibrary(true);
+    await desktopAdapter.setProxy(proxy);
+    await desktopAdapter.testProxy(proxy);
+    await desktopAdapter.getProxy();
+    await desktopAdapter.listSnapshots();
+    await desktopAdapter.restoreSnapshot('sync-1.db');
+    await desktopAdapter.cancelDownload('dl');
+    const pdf = new TextEncoder().encode('%PDF-1.7');
+    mockInvoke.mockResolvedValue(packFramedCachedPdf('original.pdf', pdf));
+    const result = await desktopAdapter.downloadPdf('dl', 'https://example.org/a.pdf', {
+      doi: q.doi,
+    });
+    expect(result.cachedPath).toBe('original.pdf');
+    expect(mockInvoke.mock.calls.map(([cmd, args]) => [cmd, args])).toEqual([
+      ['backend_scholar_hydrate_references', { requestId: 'job', references: [q] }],
+      ['backend_scholar_get_cached_reference', { reference: q }],
+      ['backend_scholar_cancel_hydration', { requestId: 'job' }],
+      ['backend_scholar_citations', { reference: q }],
+      ['backend_scholar_references', { reference: q }],
+      ['library_bridge_set_config', { config: cfg }],
+      ['library_bridge_get_config', undefined],
+      ['library_bridge_detect_zotero', undefined],
+      ['library_bridge_scan', { watchedOnly: true }],
+      ['http_set_proxy', { config: proxy }],
+      ['http_test_proxy', { config: proxy }],
+      ['http_get_proxy', undefined],
+      ['sync_list_local_snapshots', undefined],
+      ['sync_restore_local_snapshot', { name: 'sync-1.db' }],
+      ['http_cancel_download', { requestId: 'dl' }],
+      [
+        'http_download_pdf_stream',
+        { requestId: 'dl', url: 'https://example.org/a.pdf', doi: q.doi },
+      ],
+    ]);
   });
 
   it('wires fetchRemotePdfCached and SQLite v2 commands to Tauri backend', async () => {
@@ -663,17 +752,21 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
     );
   });
 
-  it('persists and loads per-paper canvas state through Tauri SQLite KV commands', async () => {
-    const kvStore = new Map<string, string>();
-    mockInvoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
-      if (cmd === 'db_set_kv') {
-        kvStore.set(String(args.key), String(args.valueJson));
-        return undefined;
-      }
-      if (cmd === 'db_get_kv') {
-        return kvStore.get(String(args.key)) ?? null;
-      }
-      return null;
+  it('passes page batches and ranked page hits across IPC without changing page numbering', async () => {
+    const batch = [{pageNumber: 12, text: 'scaled dot-product attention 注意力机制'}];
+    const hit = {paperId: 'p', paperTitle: 'p.pdf', pageNumber: 12, snippet: '<b>注意力机制</b>', score: -0.73};
+    mockInvoke.mockResolvedValueOnce(1).mockResolvedValueOnce([hit]);
+    expect(await desktopAdapter.indexPaperPages('p', batch)).toBe(1);
+    expect(mockInvoke).toHaveBeenCalledWith('index_paper_pages', {paperId:'p', pages:batch}, undefined);
+    expect(await desktopAdapter.searchPaperPages('注意力机制', 4)).toEqual([hit]);
+    expect(mockInvoke).toHaveBeenCalledWith('search_paper_pages', {query:'注意力机制', limit:4}, undefined);
+  });
+
+  it('persists and loads first-class per-paper canvas entities through Tauri', async () => {
+    const canvases = new Map<string, unknown>();
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "save_canvas") canvases.set(args.paperHash, args.state);
+      if (cmd === "load_canvas") return canvases.get(args.paperHash);
     });
 
     const state = {
@@ -683,12 +776,17 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
     };
     await desktopAdapter.saveCanvasState('paper-tauri-1', state);
     expect(mockInvoke).toHaveBeenCalledWith(
-      'db_set_kv',
-      { key: 'canvas.state.paper-tauri-1', valueJson: JSON.stringify(state) },
+      'save_canvas',
+      { paperHash: 'paper-tauri-1', state, previous: undefined },
       undefined,
     );
 
     const restored = await desktopAdapter.loadCanvasState('paper-tauri-1');
     expect(restored).toEqual(state);
+
+    await desktopAdapter.saveCanvasState('paper-tauri-1', { ...state, edges: [] }, state);
+    expect(mockInvoke).toHaveBeenCalledWith('delete_canvas_entities', {
+      paperHash: 'paper-tauri-1', removed: { edges: ['e1'] }, viewport: state.viewport,
+    }, undefined);
   });
 });

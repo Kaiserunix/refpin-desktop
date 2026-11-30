@@ -1,3 +1,4 @@
+import { columnGutters, columnRuns } from './columnGutters';
 import type { NormalizedRect } from '../types/paper';
 import type { RefRange, TextLine } from './types';
 
@@ -132,6 +133,8 @@ export function isTwoColumnPage(lines: TextLine[]): boolean {
  * - 双栏页先左栏再右栏，通栏标题/摘要按 Y 位置自然穿插。
  */
 export function readingOrder(lines: TextLine[]): TextLine[] {
+  const gutters = columnGutters(lines);
+  if (gutters.length === 2 || (gutters.length && !isTwoColumnPage(lines))) return columnRuns(lines, gutters).flatMap(run => run.lines);
   const byPosition = (a: TextLine, b: TextLine) =>
     a.baseline - b.baseline || a.rect.x - b.rect.x;
 

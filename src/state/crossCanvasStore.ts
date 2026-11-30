@@ -1,3 +1,4 @@
+import { desktopAdapter } from '../platform/desktopAdapter';
 import { create } from 'zustand';
 import { t } from '../i18n/core';
 import type {
@@ -299,6 +300,12 @@ function persistCrossCanvas(state: Pick<CrossCanvasState, 'cards' | 'edges' | 'g
     groups: state.groups,
     viewport: state.viewport,
   };
+  if (desktopAdapter.isDesktop()) {
+    const {cards, edges, groups} = useCrossCanvasStore.getState();
+    void desktopAdapter.saveCanvasState('', payload, { cards, edges, groups }).catch(() =>
+      desktopAdapter.logDiagnosticEvent('warn', 'canvas', 'Could not save comparison canvas'));
+    return;
+  }
   try {
     window.localStorage.setItem(CROSS_CANVAS_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -349,7 +356,7 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
     canvasY,
     canvasHeight,
   }) => {
-    const id = `cross-${Date.now()}-${++crossEntityCounter}`;
+    const id = `cross-${crypto.randomUUID?.() ?? `${Date.now()}-${++crossEntityCounter}`}`;
     set((state) => {
       const hasCoords = typeof canvasX === 'number' && typeof canvasY === 'number';
       const slot = hasCoords
@@ -467,7 +474,7 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
   },
 
   addCrossNote: (note) => {
-    const id = `xnote-${Date.now()}-${++crossEntityCounter}`;
+    const id = `xnote-${crypto.randomUUID?.() ?? `${Date.now()}-${++crossEntityCounter}`}`;
     set((state) => {
       const pageNumber = note.pageNumber ?? 1;
       const newCard: CrossCanvasCard = {
@@ -500,7 +507,7 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
 
   addCrossEdge: (edge) => {
     if (!edge.fromId || !edge.toId || edge.fromId === edge.toId) return '';
-    const id = `xedge-${Date.now()}-${++crossEntityCounter}`;
+    const id = `xedge-${crypto.randomUUID?.() ?? `${Date.now()}-${++crossEntityCounter}`}`;
     set((state) => {
       const fromCard = state.cards.find((c) => c.id === edge.fromId);
       const toCard = state.cards.find((c) => c.id === edge.toId);
@@ -547,7 +554,7 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
   },
 
   addCrossGroup: (group) => {
-    const id = `xgroup-${Date.now()}-${++crossEntityCounter}`;
+    const id = `xgroup-${crypto.randomUUID?.() ?? `${Date.now()}-${++crossEntityCounter}`}`;
     set((state) => {
       const nextGroups = [...state.groups, { ...group, id }];
       const undoStack = appendUndoSnapshot(state, group.title || t('canvas.groupDefaultTitle'));
@@ -681,3 +688,21 @@ export const useCrossCanvasStore = create<CrossCanvasState>((set, get) => ({
     });
   },
 }));
+
+export async function hydrateCrossCanvas(): Promise<void> {
+  if (!desktopAdapter.isDesktop()) return;
+  const before = useCrossCanvasStore.getState();
+  const legacy = window.localStorage.getItem(CROSS_CANVAS_STORAGE_KEY);
+  const stored = legacy
+    ? await desktopAdapter.importCrossCanvas(loadCrossCanvas())
+    : await desktopAdapter.loadCanvasState('');
+  const current = useCrossCanvasStore.getState();
+  if (!stored || current.cards !== before.cards || current.edges !== before.edges || current.groups !== before.groups) return;
+  useCrossCanvasStore.setState({
+    cards: stored.cards ?? [],
+    edges: stored.edges,
+    groups: stored.groups,
+    viewport: current.viewport !== before.viewport ? current.viewport : stored.viewport ?? { ...DEFAULT_CROSS_VIEWPORT },
+  });
+  if (legacy) window.localStorage.removeItem(CROSS_CANVAS_STORAGE_KEY);
+}

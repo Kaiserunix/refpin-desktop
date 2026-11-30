@@ -1,9 +1,39 @@
+mod timestamps;
+pub(crate) mod transfer;
+pub(crate) use timestamps::legacy_timestamps;
+mod canvas;
+mod layout_cache;
+pub(crate) mod migrations;
+pub use layout_cache::LayoutCacheKey;
+#[cfg(test)]
+mod canvas_pages_tests;
+mod pages;
+mod papers;
+pub(crate) mod retrieval;
 use crate::schema::{FullTextSearchHitDto, PaperTermRecordDto};
 use crate::{BackendError, BackendResult};
-use rusqlite::{params, Connection, OptionalExtension};
+pub(crate) use canvas::merge_legacy_canvases;
+pub use canvas::CanvasState;
+pub use migrations::SCHEMA_VERSION;
+pub use pages::{PageHit, PageInput};
+pub use papers::{ImportArchiveResult, PaperRecord, PaperStatePayload, TranslationEntryInput};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+pub(crate) fn configure_connection(connection: &Connection) -> BackendResult<()> {
+    connection
+        .execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")
+        .map_err(sqlite_io("configure SQLite connection"))
+}
 
 pub trait PaperTermsStore: Send + Sync {
     fn list_paper_terms(&self, paper_hash: &str) -> BackendResult<Vec<PaperTermRecordDto>>;
@@ -19,6 +49,7 @@ pub trait FullTextSearchStore: Send + Sync {
 
 pub struct SqliteStorage {
     connection: Mutex<Connection>,
+    db_path: Option<PathBuf>,
 }
 
 impl SqliteStorage {
@@ -33,7 +64,11 @@ impl SqliteStorage {
         }
         let connection = Connection::open(path)
             .map_err(|error| BackendError::Io(format!("open sqlite database: {error}")))?;
-        Self::from_connection(connection)
+        let db_path = connection
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from);
+        Self::initialize(connection, db_path)
     }
 
     pub fn open_in_memory() -> BackendResult<Self> {
@@ -42,11 +77,36 @@ impl SqliteStorage {
         Self::from_connection(connection)
     }
 
-    pub fn from_connection(mut connection: Connection) -> BackendResult<Self> {
-        initialize_schema(&mut connection)?;
+    pub fn from_connection(connection: Connection) -> BackendResult<Self> {
+        Self::initialize(connection, None)
+    }
+
+    fn initialize(mut connection: Connection, db_path: Option<PathBuf>) -> BackendResult<Self> {
+        migrations::initialize(&mut connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
+            db_path,
         })
+    }
+
+    pub(crate) fn with_reader<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> BackendResult<T>,
+    ) -> BackendResult<T> {
+        if let Some(path) = &self.db_path {
+            let reader = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(sqlite_io("open SQLite reader"))?;
+            reader
+                .execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON;")
+                .map_err(sqlite_io("configure SQLite reader"))?;
+            read(&reader)
+        } else {
+            let connection = self.lock_connection()?;
+            read(&connection)
+        }
     }
 
     pub(crate) fn lock_connection(&self) -> BackendResult<MutexGuard<'_, Connection>> {
@@ -88,10 +148,16 @@ impl PaperTermsStore for SqliteStorage {
         let transaction = connection
             .transaction()
             .map_err(sqlite_io("start paper term transaction"))?;
+        if !record.locked {
+            transaction.execute("INSERT INTO term_deletions(paper_hash,term,updated_at)
+                SELECT paper_hash,term,max(updated_at,?3) FROM paper_terms WHERE paper_hash=?1 AND term=?2 AND locked=1
+                ON CONFLICT(paper_hash,term) DO UPDATE SET updated_at=max(updated_at,excluded.updated_at)",
+                params![record.paper_hash, record.term,record.updated_at]).map_err(sqlite_io("record unlocked term"))?;
+        }
         transaction
             .execute(
                 "INSERT INTO paper_terms (paper_hash, term, translation, locked, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 VALUES (?1, ?2, ?3, ?4, max(?5,coalesce((SELECT updated_at+1 FROM term_deletions WHERE paper_hash=?1 AND term=?2),0)))
                  ON CONFLICT(paper_hash, term) DO UPDATE SET
                     translation = excluded.translation,
                     locked = excluded.locked,
@@ -118,6 +184,7 @@ impl PaperTermsStore for SqliteStorage {
         let transaction = connection
             .transaction()
             .map_err(sqlite_io("start paper term transaction"))?;
+        transaction.execute("INSERT INTO term_deletions SELECT paper_hash,term,max(?3,updated_at) FROM paper_terms WHERE paper_hash=?1 AND term=?2 AND locked=1 ON CONFLICT(paper_hash,term) DO UPDATE SET updated_at=max(updated_at,excluded.updated_at)",params![paper_hash,term,now_ms()]).map_err(sqlite_io("record deleted term"))?;
         transaction
             .execute(
                 "DELETE FROM paper_terms WHERE paper_hash = ?1 AND term = ?2",
@@ -153,184 +220,39 @@ impl FullTextSearchStore for SqliteStorage {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let connection = self.lock_connection()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT paper_hash, file_name, source_kind,
+        self.with_reader(|connection| {
+            let mut statement = connection
+                .prepare_cached(&format!(
+                    "SELECT * FROM (SELECT paper_hash, file_name, source_kind,
                         CASE WHEN page_number = '' THEN NULL ELSE CAST(page_number AS INTEGER) END,
-                        snippet(library_fts, 4, '<b>', '</b>', '…', 24)
+                        snippet(library_fts, 4, '<b>', '</b>', '…', 24), rank AS score
                  FROM library_fts
                  WHERE library_fts MATCH ?1
-                 ORDER BY bm25(library_fts)
-                 LIMIT ?2",
-            )
-            .map_err(sqlite_io("prepare full-text search"))?;
-        let rows = statement
-            .query_map(
-                params![match_query, limit.min(i64::MAX as usize) as i64],
-                |row| {
-                    let page: Option<i64> = row.get(3)?;
-                    Ok(FullTextSearchHitDto {
-                        paper_hash: row.get(0)?,
-                        file_name: row.get(1)?,
-                        source_kind: row.get(2)?,
-                        page_number: page.and_then(|value| u32::try_from(value).ok()),
-                        snippet: collapse_cjk_spacing(&row.get::<_, String>(4)?),
-                    })
-                },
-            )
-            .map_err(|error| {
-                BackendError::InvalidInput(format!("invalid search query: {error}"))
-            })?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(sqlite_io("read full-text search results"))
+                 ORDER BY rank LIMIT ?2) UNION ALL SELECT * FROM ({}) ORDER BY score LIMIT ?2",
+                    pages::SEARCH
+                ))
+                .map_err(sqlite_io("prepare full-text search"))?;
+            let rows = statement
+                .query_map(
+                    params![match_query, limit.min(i64::MAX as usize) as i64],
+                    |row| {
+                        let page: Option<i64> = row.get(3)?;
+                        Ok(FullTextSearchHitDto {
+                            paper_hash: row.get(0)?,
+                            file_name: row.get(1)?,
+                            source_kind: row.get(2)?,
+                            page_number: page.and_then(|value| u32::try_from(value).ok()),
+                            snippet: collapse_cjk_spacing(&row.get::<_, String>(4)?),
+                        })
+                    },
+                )
+                .map_err(|error| {
+                    BackendError::InvalidInput(format!("invalid search query: {error}"))
+                })?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(sqlite_io("read full-text search results"))
+        })
     }
-}
-
-fn initialize_schema(connection: &mut Connection) -> BackendResult<()> {
-    connection
-        .execute_batch(
-            "PRAGMA busy_timeout = 5000;
-             PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS papers (
-                paper_hash TEXT PRIMARY KEY,
-                file_path TEXT,
-                file_name TEXT NOT NULL,
-                sample_id TEXT,
-                num_pages INTEGER NOT NULL DEFAULT 0,
-                last_page INTEGER NOT NULL DEFAULT 1,
-                last_scroll_top REAL NOT NULL DEFAULT 0,
-                scale REAL NOT NULL DEFAULT 1.25,
-                last_opened_at INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE TABLE IF NOT EXISTS pins (
-                paper_hash TEXT NOT NULL,
-                id TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (paper_hash, id),
-                FOREIGN KEY (paper_hash) REFERENCES papers(paper_hash) ON DELETE CASCADE
-             );
-             CREATE TABLE IF NOT EXISTS highlights (
-                paper_hash TEXT NOT NULL,
-                id TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                PRIMARY KEY (paper_hash, id),
-                FOREIGN KEY (paper_hash) REFERENCES papers(paper_hash) ON DELETE CASCADE
-             );
-             CREATE TABLE IF NOT EXISTS translations (
-                paper_hash TEXT NOT NULL,
-                block_hash TEXT NOT NULL,
-                provider_key TEXT NOT NULL,
-                model TEXT NOT NULL,
-                target_lang TEXT NOT NULL,
-                translated_text TEXT NOT NULL,
-                updated_at INTEGER NOT NULL,
-                PRIMARY KEY (paper_hash, block_hash, provider_key, model, target_lang)
-             );
-             CREATE TABLE IF NOT EXISTS explanations (
-                cache_key TEXT PRIMARY KEY,
-                paper_hash TEXT NOT NULL,
-                markdown TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS paper_terms (
-                paper_hash TEXT NOT NULL,
-                term TEXT NOT NULL,
-                translation TEXT NOT NULL,
-                locked INTEGER NOT NULL DEFAULT 0,
-                updated_at INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (paper_hash, term)
-             );
-             CREATE TABLE IF NOT EXISTS kv (
-                key TEXT PRIMARY KEY,
-                value_json TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_papers_last_opened ON papers(last_opened_at DESC);
-             CREATE INDEX IF NOT EXISTS idx_translations_lookup
-                ON translations(paper_hash, provider_key, model, target_lang);
-             CREATE INDEX IF NOT EXISTS idx_explanations_paper ON explanations(paper_hash);",
-        )
-        .map_err(sqlite_io("initialize sqlite schema"))?;
-
-    let current_version = connection
-        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-        .map_err(sqlite_io("read sqlite user version"))?;
-    if current_version < 3 {
-        let transaction = connection
-            .transaction()
-            .map_err(sqlite_io("start sqlite v3 migration"))?;
-        add_column_if_missing(
-            &transaction,
-            "paper_terms",
-            "locked",
-            "ALTER TABLE paper_terms ADD COLUMN locked INTEGER NOT NULL DEFAULT 0",
-        )?;
-        add_column_if_missing(
-            &transaction,
-            "paper_terms",
-            "updated_at",
-            "ALTER TABLE paper_terms ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
-        )?;
-        transaction
-            .execute_batch(
-                "DROP TABLE IF EXISTS library_fts;
-                 CREATE VIRTUAL TABLE library_fts USING fts5(
-                    paper_hash UNINDEXED,
-                    file_name UNINDEXED,
-                    source_kind UNINDEXED,
-                    page_number UNINDEXED,
-                    snippet,
-                    tokenize = 'unicode61 remove_diacritics 2'
-                 );",
-            )
-            .map_err(sqlite_io("create full-text index"))?;
-        let paper_hashes = {
-            let mut statement = transaction
-                .prepare("SELECT paper_hash FROM papers ORDER BY paper_hash")
-                .map_err(sqlite_io("prepare full-text backfill"))?;
-            let hashes = statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(sqlite_io("query papers for full-text backfill"))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sqlite_io("read papers for full-text backfill"))?;
-            hashes
-        };
-        for paper_hash in paper_hashes {
-            reindex_paper_connection(&transaction, &paper_hash)?;
-        }
-        transaction
-            .execute_batch("PRAGMA user_version = 3;")
-            .map_err(sqlite_io("set sqlite user version"))?;
-        transaction
-            .commit()
-            .map_err(sqlite_io("commit sqlite v3 migration"))?;
-    }
-    Ok(())
-}
-
-fn add_column_if_missing(
-    connection: &Connection,
-    table: &str,
-    column: &str,
-    alter_sql: &str,
-) -> BackendResult<()> {
-    let mut statement = connection
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .map_err(sqlite_io("inspect sqlite table"))?;
-    let names = statement
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(sqlite_io("query sqlite columns"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(sqlite_io("read sqlite columns"))?;
-    if !names.iter().any(|name| name == column) {
-        connection
-            .execute_batch(alter_sql)
-            .map_err(sqlite_io("migrate sqlite table"))?;
-    }
-    Ok(())
 }
 
 pub(crate) fn reindex_paper_connection(
@@ -343,6 +265,16 @@ pub(crate) fn reindex_paper_connection(
             params![paper_hash],
         )
         .map_err(sqlite_io("clear full-text index"))?;
+    if connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM papers WHERE paper_hash=? AND deleted_at IS NOT NULL)",
+            [paper_hash],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sqlite_io("check paper tombstone"))?
+    {
+        return Ok(());
+    }
     let file_name = connection
         .query_row(
             "SELECT file_name FROM papers WHERE paper_hash = ?1",
@@ -384,7 +316,7 @@ pub(crate) fn reindex_paper_connection(
         paper_hash,
         &file_name,
         "highlight",
-        "SELECT payload_json FROM highlights WHERE paper_hash = ?1",
+        "SELECT payload_json FROM highlights WHERE paper_hash = ?1 AND deleted_at IS NULL",
         &["text", "note"],
     )?;
     index_json_rows(
@@ -392,10 +324,11 @@ pub(crate) fn reindex_paper_connection(
         paper_hash,
         &file_name,
         "pin",
-        "SELECT payload_json FROM pins WHERE paper_hash = ?1",
-        &["title", "subtitle", "textPreview"],
+        "SELECT payload_json FROM pins WHERE paper_hash = ?1 AND deleted_at IS NULL",
+        &["title", "subtitle", "textPreview", "noteText"],
     )?;
 
+    canvas::index_canvas(connection, paper_hash, &file_name)?;
     let mut terms = connection
         .prepare("SELECT term, translation FROM paper_terms WHERE paper_hash = ?1")
         .map_err(sqlite_io("prepare term indexing"))?;
@@ -585,16 +518,16 @@ fn count_fts_tokens(text: &str) -> usize {
     count
 }
 
-fn tokenize_for_fts(text: &str) -> String {
+// FTS5 retains token positions. A quoted sequence of individual CJK characters
+// therefore matches an infix in order, including single-character searches.
+// Latin words and punctuation keep unicode61's native token boundaries.
+pub(crate) fn tokenize_for_fts(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut previous_was_cjk = false;
+    let mut previous_was_word = false;
     for character in text.chars() {
         if is_cjk(character) {
-            if output
-                .chars()
-                .next_back()
-                .is_some_and(|previous| is_cjk(previous) || previous.is_alphanumeric())
-            {
+            if previous_was_word {
                 output.push(' ');
             }
             output.push(character);
@@ -606,6 +539,7 @@ fn tokenize_for_fts(text: &str) -> String {
             output.push(character);
             previous_was_cjk = false;
         }
+        previous_was_word = previous_was_cjk || character.is_alphanumeric();
     }
     output
 }
@@ -754,7 +688,7 @@ mod tests {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, SCHEMA_VERSION);
         let translation_rows: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM library_fts WHERE source_kind = 'translation'",
@@ -773,21 +707,24 @@ mod tests {
     }
 
     #[test]
-    fn preserves_newer_database_user_version() {
+    fn refuses_newer_database_user_version() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("newer.db");
         let connection = Connection::open(&path).unwrap();
         connection
-            .execute_batch("PRAGMA user_version = 4;")
+            .execute_batch("PRAGMA user_version = 99;")
             .unwrap();
         drop(connection);
 
-        let storage = SqliteStorage::open(&path).unwrap();
-        let connection = storage.lock_connection().unwrap();
+        assert!(matches!(
+            SqliteStorage::open(&path),
+            Err(BackendError::SchemaTooNew(99))
+        ));
+        let connection = Connection::open(&path).unwrap();
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 99);
     }
 
     #[test]
