@@ -76,16 +76,16 @@ const CANVAS_SCOPED_CSS = `
 .refpin-canvas-viewport {
   position: absolute;
   inset: 0;
-  cursor: grab;
+  cursor: var(--cursor-grab);
   touch-action: none;
   user-select: none;
 }
-.refpin-canvas-viewport[data-panning='true'] { cursor: grabbing; }
-.refpin-canvas-viewport[data-linking='true'] { cursor: crosshair; }
-.refpin-canvas-viewport[data-marquee='true'] { cursor: crosshair; }
-.refpin-canvas-viewport[data-space-pan='true'] { cursor: grab; }
+.refpin-canvas-viewport[data-panning='true'] { cursor: var(--cursor-grabbing); }
+.refpin-canvas-viewport[data-linking='true'] { cursor: var(--cursor-crosshair); }
+.refpin-canvas-viewport[data-marquee='true'] { cursor: var(--cursor-crosshair); }
+.refpin-canvas-viewport[data-space-pan='true'] { cursor: var(--cursor-grab); }
 .refpin-canvas-viewport[data-space-pan='true'] .refpin-pin-card,
-.refpin-canvas-viewport[data-space-pan='true'] .refpin-note-area { cursor: grab; }
+.refpin-canvas-viewport[data-space-pan='true'] .refpin-note-area { cursor: var(--cursor-grab); }
 .refpin-canvas-grid {
   position: absolute;
   inset: 0;
@@ -117,7 +117,7 @@ const CANVAS_SCOPED_CSS = `
   box-shadow: var(--card-shadow);
   color: var(--paper-ink-2);
   transition: opacity 200ms ease, transform 200ms ease;
-  cursor: grab;
+  cursor: var(--cursor-grab);
 }
 .refpin-canvas-pane[data-dragging-card='true'] .refpin-ghost-follow {
   opacity: 0.22;
@@ -243,7 +243,7 @@ const CANVAS_SCOPED_CSS = `
 }
 .refpin-pin-card {
   padding: 12px 13px 11px;
-  cursor: move;
+  cursor: var(--cursor-move);
 }
 .refpin-note-card {
   background: rgb(var(--paper-card-rgb));
@@ -334,7 +334,7 @@ const CANVAS_SCOPED_CSS = `
   opacity: 0;
   transform: scale(calc(0.8 * var(--inv-scale, 1)));
   transition: opacity 140ms ease, transform 140ms ease;
-  cursor: crosshair;
+  cursor: var(--cursor-crosshair);
   z-index: 12;
 }
 .refpin-port::after {
@@ -2765,7 +2765,7 @@ export function InfinitePinCanvas({
                   <div
                     data-group-head={group.id}
                     onPointerDown={(e) => handleGroupPointerDown(e, group)}
-                    className="absolute inset-x-3.5 top-2.5 flex cursor-move items-center justify-between gap-2 text-[11px] font-medium text-paper-muted"
+                    className="refpin-cursor-move absolute inset-x-3.5 top-2.5 flex items-center justify-between gap-2 text-[11px] font-medium text-paper-muted"
                   >
                     {isRenamingGroup ? (
                       <input
@@ -2803,7 +2803,7 @@ export function InfinitePinCanvas({
                           setDraftGroupTitle(group.title);
                           setEditingGroupId(group.id);
                         }}
-                        className="cursor-move truncate rounded px-1 py-0.5 transition hover:text-paper-ink"
+                        className="refpin-cursor-move truncate rounded px-1 py-0.5 transition hover:text-paper-ink"
                       >
                         {group.title}
                       </span>

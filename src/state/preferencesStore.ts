@@ -222,9 +222,24 @@ function loadSyncTheme(): Theme {
   return 'light';
 }
 
+function loadSyncWindowChromeStyle(): WindowChromeStyle {
+  if (typeof window === 'undefined') return 'windows';
+  try {
+    const saved = window.localStorage.getItem('refpin.chrome.v1');
+    if (saved === 'mac') return 'mac';
+  } catch {
+    // Ignore storage error
+  }
+  return 'windows';
+}
+
 const initialTheme = loadSyncTheme();
+const initialWindowChromeStyle = loadSyncWindowChromeStyle();
 applyThemeToDom(initialTheme);
 applyKeepFigureColorToDom(true);
+if (desktopAdapter.isDesktop()) {
+  void desktopAdapter.setWindowChromeTheme(initialTheme).catch(() => {});
+}
 
 function persistPreferences(state: PreferencesState) {
   const payload = {
@@ -241,6 +256,7 @@ function persistPreferences(state: PreferencesState) {
   };
   try {
     window.localStorage?.setItem('refpin.theme.v1', state.theme);
+    window.localStorage?.setItem('refpin.chrome.v1', state.windowChromeStyle);
   } catch {
     // Ignore
   }
@@ -250,7 +266,7 @@ function persistPreferences(state: PreferencesState) {
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   schedulerConfig: null,
   theme: initialTheme,
-  windowChromeStyle: 'windows',
+  windowChromeStyle: initialWindowChromeStyle,
   keepFigureColor: true,
   autoSyncEnabled: true,
   readingRulerEnabled: false,
@@ -301,6 +317,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     ]);
     set({ schedulerConfig });
     if (!saved) {
+      void desktopAdapter.setWindowChromeTheme(get().theme).catch(() => {});
       set((state) => ({
         credentialStatus: credStatus,
         layoutParserConfig: parserStatus

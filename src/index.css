@@ -58,6 +58,11 @@
   --logo-slot-stroke: rgb(196 128 26 / 34%);
   --logo-line: #ffffff;
   --logo-halo: radial-gradient(circle at 50% 42%, rgb(217 148 48 / 10%) 0%, transparent 62%);
+  /* Custom optical architectural SVG cursors (Light / Sepia) */
+  --cursor-grab: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M7.2 13.8L5.4 11.4C4.9 10.7 5.2 9.8 5.9 9.5C6.6 9.3 7.3 9.7 7.8 10.4L8.6 11.6V6.2C8.6 5.4 9.2 4.8 9.9 4.8C10.6 4.8 11.2 5.4 11.2 6.2V10.2V4.9C11.2 4.1 11.8 3.5 12.5 3.5C13.2 3.5 13.8 4.1 13.8 4.9V10.2V5.7C13.8 4.9 14.4 4.3 15.1 4.3C15.8 4.3 16.4 4.9 16.4 5.7V10.8V7.7C16.4 7 17 6.4 17.6 6.4C18.3 6.4 18.8 7 18.8 7.7V13.6C18.8 17.4 16.6 19.6 13.2 19.6C10.6 19.6 8.8 18.4 7.7 16.3Z' fill='none' stroke='%23f7f6f3' stroke-opacity='0.9' stroke-width='3.2' stroke-linejoin='round'/%3E%3Cpath d='M7.2 13.8L5.4 11.4C4.9 10.7 5.2 9.8 5.9 9.5C6.6 9.3 7.3 9.7 7.8 10.4L8.6 11.6V6.2C8.6 5.4 9.2 4.8 9.9 4.8C10.6 4.8 11.2 5.4 11.2 6.2V10.2V4.9C11.2 4.1 11.8 3.5 12.5 3.5C13.2 3.5 13.8 4.1 13.8 4.9V10.2V5.7C13.8 4.9 14.4 4.3 15.1 4.3C15.8 4.3 16.4 4.9 16.4 5.7V10.8V7.7C16.4 7 17 6.4 17.6 6.4C18.3 6.4 18.8 7 18.8 7.7V13.6C18.8 17.4 16.6 19.6 13.2 19.6C10.6 19.6 8.8 18.4 7.7 16.3Z' fill='%23fcfbf8' stroke='%231c1917' stroke-width='1.35' stroke-linejoin='round'/%3E%3Cpath d='M11.2 10.1V11.4M13.8 10.1V11.4M16.4 10.7V11.9' fill='none' stroke='%231c1917' stroke-width='1.15' stroke-linecap='round'/%3E%3C/svg%3E") 12 11, grab;
+  --cursor-grabbing: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M7 13.8L6.1 12.2C5.7 11.4 6.1 10.5 6.9 10.3C7.6 10.1 8.2 10.4 8.5 11V9.5C8.5 8.7 9.1 8.1 9.8 8.1C10.5 8.1 11 8.6 11.1 9.3V8.9C11.1 8.1 11.7 7.5 12.4 7.5C13.1 7.5 13.7 8.1 13.7 8.9V9.3C13.8 8.6 14.3 8.1 15 8.1C15.7 8.1 16.3 8.7 16.3 9.5V10.1C16.5 9.6 17 9.3 17.5 9.3C18.2 9.3 18.7 9.9 18.7 10.6V13.8C18.7 17.1 16.6 19.2 13.2 19.2C10.4 19.2 8.4 17.9 7.5 15.8Z' fill='none' stroke='%23f7f6f3' stroke-opacity='0.9' stroke-width='3.2' stroke-linejoin='round'/%3E%3Cpath d='M7 13.8L6.1 12.2C5.7 11.4 6.1 10.5 6.9 10.3C7.6 10.1 8.2 10.4 8.5 11V9.5C8.5 8.7 9.1 8.1 9.8 8.1C10.5 8.1 11 8.6 11.1 9.3V8.9C11.1 8.1 11.7 7.5 12.4 7.5C13.1 7.5 13.7 8.1 13.7 8.9V9.3C13.8 8.6 14.3 8.1 15 8.1C15.7 8.1 16.3 8.7 16.3 9.5V10.1C16.5 9.6 17 9.3 17.5 9.3C18.2 9.3 18.7 9.9 18.7 10.6V13.8C18.7 17.1 16.6 19.2 13.2 19.2C10.4 19.2 8.4 17.9 7.5 15.8Z' fill='%23fcfbf8' stroke='%231c1917' stroke-width='1.35' stroke-linejoin='round'/%3E%3Cpath d='M11.1 9.3V12.2M13.7 9.3V12.2M16.3 10.1V12.4' fill='none' stroke='%231c1917' stroke-width='1.15' stroke-linecap='round'/%3E%3Cpath d='M10.8 16.2H15.4' fill='none' stroke='%23c26d0a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") 12 12, grabbing;
+  --cursor-move: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 3.8L9.7 6.1M12 3.8L14.3 6.1M12 4.2V8.2M12 20.2L9.7 17.9M12 20.2L14.3 17.9M12 19.8V15.8M3.8 12L6.1 9.7M3.8 12L6.1 14.3M4.2 12H8.2M20.2 12L17.9 9.7M20.2 12L17.9 14.3M19.8 12H15.8' fill='none' stroke='%23f7f6f3' stroke-opacity='0.92' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M12 3.8L9.7 6.1M12 3.8L14.3 6.1M12 4.2V8.2M12 20.2L9.7 17.9M12 20.2L14.3 17.9M12 19.8V15.8M3.8 12L6.1 9.7M3.8 12L6.1 14.3M4.2 12H8.2M20.2 12L17.9 9.7M20.2 12L17.9 14.3M19.8 12H15.8' fill='none' stroke='%231c1917' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='12' cy='12' r='2.5' fill='%23f7f6f3' fill-opacity='0.92'/%3E%3Ccircle cx='12' cy='12' r='1.7' fill='%23c26d0a'/%3E%3C/svg%3E") 12 12, move;
+  --cursor-crosshair: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23f7f6f3' stroke-opacity='0.9' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M12 2.5V7.2M12 16.8V21.5M2.5 12H7.2M16.8 12H21.5'/%3E%3Ccircle cx='12' cy='12' r='4.6'/%3E%3C/g%3E%3Cg fill='none' stroke='%231c1917' stroke-width='1.25' stroke-linecap='round'%3E%3Cpath d='M12 2.5V7.2M12 16.8V21.5M2.5 12H7.2M16.8 12H21.5'/%3E%3Ccircle cx='12' cy='12' r='4.6'/%3E%3C/g%3E%3Ccircle cx='12' cy='12' r='1.2' fill='%23c26d0a'/%3E%3C/svg%3E") 12 12, crosshair;
 }
 
 :root[data-theme='sepia'] {
@@ -164,6 +169,27 @@
   --logo-slot-stroke: rgb(245 195 108 / 34%);
   --logo-line: #fff6dc;
   --logo-halo: radial-gradient(circle at 50% 42%, rgb(228 164 72 / 12%) 0%, transparent 62%);
+  /* Custom optical architectural SVG cursors (Dark) */
+  --cursor-grab: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M7.2 13.8L5.4 11.4C4.9 10.7 5.2 9.8 5.9 9.5C6.6 9.3 7.3 9.7 7.8 10.4L8.6 11.6V6.2C8.6 5.4 9.2 4.8 9.9 4.8C10.6 4.8 11.2 5.4 11.2 6.2V10.2V4.9C11.2 4.1 11.8 3.5 12.5 3.5C13.2 3.5 13.8 4.1 13.8 4.9V10.2V5.7C13.8 4.9 14.4 4.3 15.1 4.3C15.8 4.3 16.4 4.9 16.4 5.7V10.8V7.7C16.4 7 17 6.4 17.6 6.4C18.3 6.4 18.8 7 18.8 7.7V13.6C18.8 17.4 16.6 19.6 13.2 19.6C10.6 19.6 8.8 18.4 7.7 16.3Z' fill='none' stroke='%23141312' stroke-opacity='0.88' stroke-width='3.2' stroke-linejoin='round'/%3E%3Cpath d='M7.2 13.8L5.4 11.4C4.9 10.7 5.2 9.8 5.9 9.5C6.6 9.3 7.3 9.7 7.8 10.4L8.6 11.6V6.2C8.6 5.4 9.2 4.8 9.9 4.8C10.6 4.8 11.2 5.4 11.2 6.2V10.2V4.9C11.2 4.1 11.8 3.5 12.5 3.5C13.2 3.5 13.8 4.1 13.8 4.9V10.2V5.7C13.8 4.9 14.4 4.3 15.1 4.3C15.8 4.3 16.4 4.9 16.4 5.7V10.8V7.7C16.4 7 17 6.4 17.6 6.4C18.3 6.4 18.8 7 18.8 7.7V13.6C18.8 17.4 16.6 19.6 13.2 19.6C10.6 19.6 8.8 18.4 7.7 16.3Z' fill='%2323211e' stroke='%23ece8e0' stroke-width='1.35' stroke-linejoin='round'/%3E%3Cpath d='M11.2 10.1V11.4M13.8 10.1V11.4M16.4 10.7V11.9' fill='none' stroke='%23ece8e0' stroke-width='1.15' stroke-linecap='round'/%3E%3C/svg%3E") 12 11, grab;
+  --cursor-grabbing: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M7 13.8L6.1 12.2C5.7 11.4 6.1 10.5 6.9 10.3C7.6 10.1 8.2 10.4 8.5 11V9.5C8.5 8.7 9.1 8.1 9.8 8.1C10.5 8.1 11 8.6 11.1 9.3V8.9C11.1 8.1 11.7 7.5 12.4 7.5C13.1 7.5 13.7 8.1 13.7 8.9V9.3C13.8 8.6 14.3 8.1 15 8.1C15.7 8.1 16.3 8.7 16.3 9.5V10.1C16.5 9.6 17 9.3 17.5 9.3C18.2 9.3 18.7 9.9 18.7 10.6V13.8C18.7 17.1 16.6 19.2 13.2 19.2C10.4 19.2 8.4 17.9 7.5 15.8Z' fill='none' stroke='%23141312' stroke-opacity='0.88' stroke-width='3.2' stroke-linejoin='round'/%3E%3Cpath d='M7 13.8L6.1 12.2C5.7 11.4 6.1 10.5 6.9 10.3C7.6 10.1 8.2 10.4 8.5 11V9.5C8.5 8.7 9.1 8.1 9.8 8.1C10.5 8.1 11 8.6 11.1 9.3V8.9C11.1 8.1 11.7 7.5 12.4 7.5C13.1 7.5 13.7 8.1 13.7 8.9V9.3C13.8 8.6 14.3 8.1 15 8.1C15.7 8.1 16.3 8.7 16.3 9.5V10.1C16.5 9.6 17 9.3 17.5 9.3C18.2 9.3 18.7 9.9 18.7 10.6V13.8C18.7 17.1 16.6 19.2 13.2 19.2C10.4 19.2 8.4 17.9 7.5 15.8Z' fill='%2323211e' stroke='%23ece8e0' stroke-width='1.35' stroke-linejoin='round'/%3E%3Cpath d='M11.1 9.3V12.2M13.7 9.3V12.2M16.3 10.1V12.4' fill='none' stroke='%23ece8e0' stroke-width='1.15' stroke-linecap='round'/%3E%3Cpath d='M10.8 16.2H15.4' fill='none' stroke='%23e6a245' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") 12 12, grabbing;
+  --cursor-move: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 3.8L9.7 6.1M12 3.8L14.3 6.1M12 4.2V8.2M12 20.2L9.7 17.9M12 20.2L14.3 17.9M12 19.8V15.8M3.8 12L6.1 9.7M3.8 12L6.1 14.3M4.2 12H8.2M20.2 12L17.9 9.7M20.2 12L17.9 14.3M19.8 12H15.8' fill='none' stroke='%23141312' stroke-opacity='0.9' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M12 3.8L9.7 6.1M12 3.8L14.3 6.1M12 4.2V8.2M12 20.2L9.7 17.9M12 20.2L14.3 17.9M12 19.8V15.8M3.8 12L6.1 9.7M3.8 12L6.1 14.3M4.2 12H8.2M20.2 12L17.9 9.7M20.2 12L17.9 14.3M19.8 12H15.8' fill='none' stroke='%23ece8e0' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='12' cy='12' r='2.5' fill='%23141312' fill-opacity='0.9'/%3E%3Ccircle cx='12' cy='12' r='1.7' fill='%23e6a245'/%3E%3C/svg%3E") 12 12, move;
+  --cursor-crosshair: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23141312' stroke-opacity='0.88' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M12 2.5V7.2M12 16.8V21.5M2.5 12H7.2M16.8 12H21.5'/%3E%3Ccircle cx='12' cy='12' r='4.6'/%3E%3C/g%3E%3Cg fill='none' stroke='%23ece8e0' stroke-width='1.25' stroke-linecap='round'%3E%3Cpath d='M12 2.5V7.2M12 16.8V21.5M2.5 12H7.2M16.8 12H21.5'/%3E%3Ccircle cx='12' cy='12' r='4.6'/%3E%3C/g%3E%3Ccircle cx='12' cy='12' r='1.2' fill='%23e6a245'/%3E%3C/svg%3E") 12 12, crosshair;
+}
+
+.refpin-cursor-grab {
+  cursor: var(--cursor-grab);
+}
+
+.refpin-cursor-grabbing {
+  cursor: var(--cursor-grabbing);
+}
+
+.refpin-cursor-move {
+  cursor: var(--cursor-move);
+}
+
+.refpin-cursor-crosshair {
+  cursor: var(--cursor-crosshair);
 }
 
 .pdf-image {
@@ -1017,7 +1043,7 @@ select:focus-visible,
    PDF Figure Hover Handle, Cross-Pane Drag Preview & Canvas Drop Target
    ===================================================================== */
 .refpin-figure-drag-handle {
-  cursor: grab;
+  cursor: var(--cursor-grab);
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
@@ -1056,7 +1082,7 @@ select:focus-visible,
 
 .refpin-figure-drag-handle:active,
 .refpin-figure-drag-handle[data-dragging='true'] {
-  cursor: grabbing;
+  cursor: var(--cursor-grabbing);
 }
 
 .refpin-figure-drag-outline {

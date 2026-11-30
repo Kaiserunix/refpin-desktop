@@ -369,7 +369,7 @@ export function FigureLightboxDialog({ item: propItem, onClose }: FigureLightbox
             onDoubleClick={resetView}
             className={clsx(
               'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--canvas-bg)] p-4 select-none touch-none',
-              dragging ? 'cursor-grabbing' : 'cursor-grab',
+              dragging ? 'refpin-cursor-grabbing' : 'refpin-cursor-grab',
             )}
           >
             <div

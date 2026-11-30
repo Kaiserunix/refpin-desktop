@@ -1,13 +1,23 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import clsx from 'clsx';
 import { Loader2, Plus, X } from 'lucide-react';
-import type { CanvasScope, Theme, WorkspaceStage } from '../../domain/desktop';
+import type { CanvasScope, Theme, WindowChromeStyle, WorkspaceStage } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
+import { desktopAdapter } from '../../platform/desktopAdapter';
 import { useLayoutStore } from '../../state/layoutStore';
 import { useOverlayStore } from '../../state/overlayStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useTabsStore } from '../../state/tabsStore';
 import { RefPinLogoMark } from '../reader/RefPinLogoMark';
+import { WindowChromeControls } from './WindowChromeControls';
 
 export type WorkspaceActionName =
   | 'export-zip'
@@ -29,10 +39,13 @@ export interface TabBarProps {
 }
 
 const THEME_OPTIONS: Theme[] = ['light', 'sepia', 'dark'];
+const CHROME_STYLE_OPTIONS: WindowChromeStyle[] = ['windows', 'mac'];
 const STAGE_OPTIONS: WorkspaceStage[] = ['pure', 'split', 'full'];
 const CANVAS_SCOPES: CanvasScope[] = ['paper', 'cross'];
 const MORE_MENU_ITEM_SELECTOR =
   '[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled]), [role="menuitemradio"]:not([disabled])';
+const NON_DRAG_TITLEBAR_SELECTOR =
+  'button, a, input, select, textarea, [role="tab"], [role="button"], [role="menu"], [role="menuitem"], [data-window-controls], [data-window-control]';
 
 function supportsNativePopoverApi(): boolean {
   return (
@@ -79,10 +92,15 @@ export function TabBar({
 
   const theme = usePreferencesStore((s) => s.theme);
   const setTheme = usePreferencesStore((s) => s.setTheme);
+  const windowChromeStyle = usePreferencesStore((s) => s.windowChromeStyle);
+  const setWindowChromeStyle = usePreferencesStore((s) => s.setWindowChromeStyle);
   const keepFigureColor = usePreferencesStore((s) => s.keepFigureColor);
   const setKeepFigureColor = usePreferencesStore((s) => s.setKeepFigureColor);
   const readingRulerEnabled = usePreferencesStore((s) => s.readingRulerEnabled);
   const setReadingRulerEnabled = usePreferencesStore((s) => s.setReadingRulerEnabled);
+
+  const isDesktop = desktopAdapter.isDesktop();
+  const [isMaximized, setIsMaximized] = useState(false);
 
   const tabListRef = useRef<HTMLElement>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
@@ -314,6 +332,72 @@ export function TabBar({
     }
   }, [activeTabId, closeMoreMenu]);
 
+  // Keep native desktop window maximize/restore glyph synced with OS snap & resize events
+  useEffect(() => {
+    if (!isDesktop) return;
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    const syncMaximized = () => {
+      void desktopAdapter
+        .isWindowMaximized()
+        .then((max) => {
+          if (!cancelled) setIsMaximized(max);
+        })
+        .catch(() => {});
+    };
+    syncMaximized();
+    void desktopAdapter
+      .onWindowResized(syncMaximized)
+      .then((dispose) => {
+        if (cancelled) {
+          dispose();
+        } else {
+          unlisten = dispose;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [isDesktop]);
+
+  const handleTitlebarMouseDown = useCallback(
+    (event: ReactMouseEvent<HTMLElement>) => {
+      if (!isDesktop || event.button !== 0 || event.detail !== 1) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(NON_DRAG_TITLEBAR_SELECTOR)) return;
+      void desktopAdapter.startWindowDragging().catch(() => {});
+    },
+    [isDesktop],
+  );
+
+  const handleMinimizeWindow = useCallback(() => {
+    void desktopAdapter.minimizeWindow().catch(() => {});
+  }, []);
+
+  const handleToggleMaximizeWindow = useCallback(() => {
+    void desktopAdapter
+      .toggleMaximizeWindow()
+      .then(() => desktopAdapter.isWindowMaximized())
+      .then((max) => setIsMaximized(max))
+      .catch(() => {});
+  }, []);
+
+  const handleCloseWindow = useCallback(() => {
+    void desktopAdapter.closeWindow().catch(() => {});
+  }, []);
+
+  const handleTitlebarDoubleClick = useCallback(
+    (event: ReactMouseEvent<HTMLElement>) => {
+      if (!isDesktop) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(NON_DRAG_TITLEBAR_SELECTOR)) return;
+      handleToggleMaximizeWindow();
+    },
+    [isDesktop, handleToggleMaximizeWindow],
+  );
+
   const handleStageSelect = (stage: WorkspaceStage) => {
     if (onChangeStage) {
       onChangeStage(stage);
@@ -427,6 +511,11 @@ export function TabBar({
     dark: t('theme.dark'),
   };
 
+  const chromeStyleLabels: Record<WindowChromeStyle, string> = {
+    windows: t('menu.chromeWindows'),
+    mac: t('menu.chromeMac'),
+  };
+
   const scopeLabels: Record<CanvasScope, string> = {
     paper: t('canvas.scopePaper'),
     cross: t('canvas.scopeCross'),
@@ -437,18 +526,34 @@ export function TabBar({
     ? ({ popovertarget: moreMenuId } as Record<string, string>)
     : {};
 
+  const showWindowsControls = isDesktop && windowChromeStyle === 'windows';
+  const showMacControls = isDesktop && windowChromeStyle === 'mac';
+
   return (
     <header
       data-shell-bar="true"
+      data-window-chrome-style={isDesktop ? windowChromeStyle : undefined}
+      onMouseDown={handleTitlebarMouseDown}
+      onDoubleClick={handleTitlebarDoubleClick}
       className={clsx(
-        'relative z-30 grid h-10 shrink-0 select-none items-center gap-2.5 border-b border-[var(--hairline)] bg-paper-bg px-3.5',
+        'relative z-30 grid h-10 shrink-0 select-none items-center gap-2.5 border-b border-[var(--hairline)] bg-paper-bg pl-3.5',
+        showWindowsControls ? 'pr-0' : 'pr-3.5',
         !showCanvasScope
           ? 'grid-cols-[minmax(0,1fr)_auto_auto]'
           : 'grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]',
       )}
     >
-      {/* Left: Brand Home + Quiet Horizontally Scrollable Tab Strip + Open Picker */}
+      {/* Left: Optional Mac Traffic Lights + Brand Home + Quiet Horizontally Scrollable Tab Strip + Open Picker */}
       <div className="flex min-w-0 items-center gap-3 overflow-hidden">
+        {showMacControls && (
+          <WindowChromeControls
+            chromeStyle="mac"
+            isMaximized={isMaximized}
+            onMinimize={handleMinimizeWindow}
+            onToggleMaximize={handleToggleMaximizeWindow}
+            onClose={handleCloseWindow}
+          />
+        )}
         <button
           type="button"
           onClick={() => activateTab(null)}
@@ -827,6 +932,39 @@ export function TabBar({
                 </div>
               </div>
 
+              {/* Desktop Window Chrome Style Switch (Default Sharp Windows vs Optional Mac) */}
+              {isDesktop && (
+                <div className="flex items-center justify-between gap-3 px-2.5 py-1.5 text-[12px] text-[var(--paper-ink-2)]">
+                  <span>{t('menu.windowChrome')}</span>
+                  <div
+                    role="group"
+                    aria-label={t('menu.windowChrome')}
+                    className="inline-flex items-center gap-1"
+                  >
+                    {CHROME_STYLE_OPTIONS.map((styleOption) => {
+                      const active = windowChromeStyle === styleOption;
+                      return (
+                        <button
+                          key={styleOption}
+                          type="button"
+                          data-window-chrome-set={styleOption}
+                          aria-pressed={active}
+                          onClick={() => setWindowChromeStyle(styleOption)}
+                          className={clsx(
+                            'rounded-[5px] px-1.5 py-0.5 text-[11px] transition-colors',
+                            active
+                              ? 'bg-[var(--hover-wash)] font-medium text-paper-ink'
+                              : 'text-paper-muted hover:text-paper-ink',
+                          )}
+                        >
+                          {chromeStyleLabels[styleOption]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Language Toggle */}
               <button
                 type="button"
@@ -945,6 +1083,15 @@ export function TabBar({
               </button>
             </div>
           </div>
+        )}
+        {showWindowsControls && (
+          <WindowChromeControls
+            chromeStyle="windows"
+            isMaximized={isMaximized}
+            onMinimize={handleMinimizeWindow}
+            onToggleMaximize={handleToggleMaximizeWindow}
+            onClose={handleCloseWindow}
+          />
         )}
       </div>
     </header>

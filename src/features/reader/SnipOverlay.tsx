@@ -165,7 +165,7 @@ export function SnipOverlay({
       onPointerUp={finishDrag}
       onPointerCancel={() => setDrag(null)}
       onWheel={handleWheel}
-      className="absolute inset-0 z-40 cursor-crosshair select-none bg-paper-ink/[0.04]"
+      className="refpin-cursor-crosshair absolute inset-0 z-40 select-none bg-paper-ink/[0.04]"
     >
       <div
         data-snip-hud

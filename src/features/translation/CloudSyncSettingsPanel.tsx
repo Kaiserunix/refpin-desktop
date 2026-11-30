@@ -58,6 +58,8 @@ export function CloudSyncSettingsPanel({
   onRefreshCredentials,
 }: CloudSyncSettingsPanelProps) {
   const { t } = useI18n();
+  const windowChromeStyle = usePreferencesStore((s) => s.windowChromeStyle);
+  const setWindowChromeStyle = usePreferencesStore((s) => s.setWindowChromeStyle);
   const [syncNotice, setSyncNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [probing, setProbing] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -495,6 +497,41 @@ export function CloudSyncSettingsPanel({
 
       {isDesktop && (
         <div className="space-y-2 border-t border-[color:var(--hairline)] pt-3">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-medium text-paper-ink">{t('menu.windowChrome')}</span>
+            <div
+              role="group"
+              aria-label={t('menu.windowChrome')}
+              className="inline-flex items-center gap-1 rounded-lg border border-[color:var(--hairline)] bg-[var(--hover-wash)] p-0.5"
+            >
+              {(
+                [
+                  ['windows', t('menu.chromeWindows')],
+                  ['mac', t('menu.chromeMac')],
+                ] as const
+              ).map(([styleOption, label]) => {
+                const active = windowChromeStyle === styleOption;
+                return (
+                  <button
+                    key={styleOption}
+                    type="button"
+                    data-settings-window-chrome={styleOption}
+                    aria-pressed={active}
+                    onClick={() => setWindowChromeStyle(styleOption)}
+                    className={clsx(
+                      'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors',
+                      active
+                        ? 'bg-paper-card text-paper-ink shadow-sm ring-1 ring-[color:var(--amber-line)]'
+                        : 'text-paper-muted hover:text-paper-ink',
+                    )}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {cacheStats && (
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <div className="min-w-0">
