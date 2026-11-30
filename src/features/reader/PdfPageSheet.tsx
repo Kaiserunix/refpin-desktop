@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { TextLayer, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
 import clsx from 'clsx';
+import { Check, GripVertical, Pin } from 'lucide-react';
 import type { RubyTermMode, TermLookupPayload, Theme } from '../../domain/desktop';
 import type { SearchMatch } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
@@ -20,6 +21,7 @@ import type {
   InlineCitation,
   NormalizedRect,
   PageTypographyScale,
+  PaperAsset,
   ReaderMention,
 } from '../../types/paper';
 import { OverlayBlockView } from './OverlayBlockView';
@@ -46,6 +48,9 @@ export interface PdfPageSheetProps {
   translatedBlocks?: TranslatedBlock[];
   showTranslationOverlay: boolean;
   figureRects?: NormalizedRect[];
+  pageAssets?: PaperAsset[];
+  pinnedAssetKeys?: Set<string>;
+  snipMode?: boolean;
   keepFigureColor?: boolean;
   peekOriginal?: boolean;
   rubyTermMode?: RubyTermMode;
@@ -55,6 +60,12 @@ export interface PdfPageSheetProps {
   onTermClick?: (payload: TermLookupPayload, anchor: HTMLElement) => void;
   onHighlightClick?: (highlight: Highlight, anchor: HTMLElement) => void;
   onRetryBlock?: (pageNumber: number, blockId: string) => void;
+  onPinAssetToCanvas?: (
+    asset: PaperAsset,
+    dropClientPos?: { clientX: number; clientY: number },
+  ) => void;
+  onDragAssetRevealCanvas?: () => void;
+  onDragAssetCancel?: () => void;
 }
 
 type RgbTuple = [number, number, number];
@@ -325,6 +336,9 @@ export const PdfPageSheet = memo(function PdfPageSheet({
   translatedBlocks,
   showTranslationOverlay,
   figureRects,
+  pageAssets,
+  pinnedAssetKeys,
+  snipMode = false,
   keepFigureColor,
   peekOriginal = false,
   rubyTermMode,
@@ -334,6 +348,9 @@ export const PdfPageSheet = memo(function PdfPageSheet({
   onTermClick,
   onHighlightClick,
   onRetryBlock,
+  onPinAssetToCanvas,
+  onDragAssetRevealCanvas,
+  onDragAssetCancel,
 }: PdfPageSheetProps) {
   const { t } = useI18n();
   const theme = usePreferencesStore((s) => s.theme);
@@ -348,6 +365,10 @@ export const PdfPageSheet = memo(function PdfPageSheet({
   const hotspotsRef = useRef<HTMLDivElement>(null);
   const highlightsRef = useRef<HTMLDivElement>(null);
   const hoverRef = useRef<HTMLElement | null>(null);
+  const hoveredAssetRef = useRef<string | null>(null);
+  const draggingAssetRef = useRef<string | null>(null);
+  const suppressHandleClickRef = useRef(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const pressRef = useRef<{ x: number; y: number; mention?: ReaderMention; dragged: boolean } | null>(
     null,
   );
@@ -355,6 +376,12 @@ export const PdfPageSheet = memo(function PdfPageSheet({
   const renderedKeyRef = useRef<string | null>(null);
   const [rendered, setRendered] = useState(false);
   const [rawPaperRgb, setRawPaperRgb] = useState<RgbTuple | null>(null);
+  const [hoveredAssetKey, setHoveredAssetKey] = useState<string | null>(null);
+  const [draggingAssetKey, setDraggingAssetKey] = useState<string | null>(null);
+
+  useEffect(() => () => {
+    activeDragCleanupRef.current?.();
+  }, []);
 
   const activeTranslatedBlocks = useMemo(() => {
     if (!showTranslationOverlay || !translatedBlocks?.length) return [];
@@ -577,6 +604,204 @@ export const PdfPageSheet = memo(function PdfPageSheet({
     hoverRef.current = null;
   }
 
+  function setHoveredAsset(nextKey: string | null) {
+    if (hoveredAssetRef.current === nextKey) return;
+    hoveredAssetRef.current = nextKey;
+    setHoveredAssetKey(nextKey);
+  }
+
+  function assetAt(event: { clientX: number; clientY: number; currentTarget: HTMLElement }): PaperAsset | null {
+    if (!pageAssets?.length || snipMode || !onPinAssetToCanvas) return null;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return null;
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    let best: PaperAsset | null = null;
+    let bestArea = Infinity;
+    for (const asset of pageAssets) {
+      const r = asset.cropRect;
+      const padX = 0.012;
+      const padY = 0.016;
+      if (
+        x >= r.x - padX &&
+        x <= r.x + r.width + padX &&
+        y >= r.y - padY &&
+        y <= r.y + r.height + padY
+      ) {
+        const area = r.width * r.height;
+        if (area < bestArea) {
+          best = asset;
+          bestArea = area;
+        }
+      }
+    }
+    return best;
+  }
+
+  function startAssetDrag(e: PointerEvent<HTMLButtonElement>, asset: PaperAsset) {
+    if (e.button !== 0 || !onPinAssetToCanvas) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    activeDragCleanupRef.current?.();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+    let revealedCanvas = false;
+    let ghostEl: HTMLDivElement | null = null;
+    let hintEl: HTMLDivElement | null = null;
+    let activeCanvasEl: HTMLElement | null = null;
+
+    const clearCanvasDropState = () => {
+      if (activeCanvasEl) {
+        delete activeCanvasEl.dataset.canvasDropActive;
+        activeCanvasEl = null;
+      }
+    };
+
+    const findCanvasUnderPoint = (clientX: number, clientY: number): HTMLElement | null => {
+      const el = document.querySelector<HTMLElement>('[data-canvas-viewport="true"]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      if (
+        r.width > 0 &&
+        r.height > 0 &&
+        clientX >= r.left &&
+        clientX <= r.right &&
+        clientY >= r.top &&
+        clientY <= r.bottom
+      ) {
+        return el;
+      }
+      return null;
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown);
+      clearCanvasDropState();
+      if (ghostEl) {
+        ghostEl.remove();
+        ghostEl = null;
+      }
+      hintEl = null;
+      document.body.style.cursor = '';
+      draggingAssetRef.current = null;
+      setDraggingAssetKey(null);
+      if (activeDragCleanupRef.current === cleanup) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+    activeDragCleanupRef.current = cleanup;
+
+    const createGhost = () => {
+      const box = document.createElement('div');
+      box.className = 'refpin-pdf-drag-ghost';
+      box.dataset.pdfAssetDragGhost = 'true';
+      if (
+        asset.imageUrl &&
+        (asset.imageUrl.startsWith('data:image/') || asset.imageUrl.startsWith('blob:'))
+      ) {
+        const img = document.createElement('img');
+        img.src = asset.imageUrl;
+        img.alt = '';
+        img.className =
+          'mb-1.5 max-h-[76px] w-full rounded bg-white/95 object-contain p-0.5 ring-1 ring-black/[0.06]';
+        box.appendChild(img);
+      }
+      const title = document.createElement('div');
+      title.className = 'truncate text-[11.5px] font-medium';
+      title.textContent = asset.label;
+      box.appendChild(title);
+
+      const hint = document.createElement('div');
+      hint.className = 'mt-0.5 text-[10px] opacity-75';
+      hint.textContent = t('assetDrag.ghostMoveHint');
+      box.appendChild(hint);
+
+      document.body.appendChild(box);
+      ghostEl = box;
+      hintEl = hint;
+    };
+
+    const onMove = (m: globalThis.PointerEvent) => {
+      const dist = Math.hypot(m.clientX - startX, m.clientY - startY);
+      if (!dragging && dist > 8) {
+        dragging = true;
+        draggingAssetRef.current = asset.key;
+        setDraggingAssetKey(asset.key);
+        document.body.style.cursor = 'grabbing';
+        createGhost();
+      }
+      if (!dragging || !ghostEl) return;
+
+      ghostEl.style.transform = `translate3d(${Math.round(m.clientX - 112)}px, ${Math.round(m.clientY - 26)}px, 0)`;
+
+      if (!revealedCanvas && (m.clientX - startX > 28 || dist > 40)) {
+        revealedCanvas = true;
+        onDragAssetRevealCanvas?.();
+      }
+
+      const canvasEl = findCanvasUnderPoint(m.clientX, m.clientY);
+      if (canvasEl) {
+        if (activeCanvasEl && activeCanvasEl !== canvasEl) {
+          delete activeCanvasEl.dataset.canvasDropActive;
+        }
+        activeCanvasEl = canvasEl;
+        canvasEl.dataset.canvasDropActive = 'true';
+        ghostEl.dataset.overCanvas = 'true';
+        if (hintEl) hintEl.textContent = t('assetDrag.ghostDropHint');
+      } else {
+        clearCanvasDropState();
+        delete ghostEl.dataset.overCanvas;
+        if (hintEl) hintEl.textContent = t('assetDrag.ghostMoveHint');
+      }
+    };
+
+    const onUp = (u: globalThis.PointerEvent) => {
+      const wasDragging = dragging;
+      const dropTarget = wasDragging ? findCanvasUnderPoint(u.clientX, u.clientY) : null;
+      cleanup();
+      suppressHandleClickRef.current = true;
+      window.setTimeout(() => {
+        suppressHandleClickRef.current = false;
+      }, 0);
+
+      if (!wasDragging) {
+        onPinAssetToCanvas(asset);
+        return;
+      }
+      if (dropTarget) {
+        onPinAssetToCanvas(asset, { clientX: u.clientX, clientY: u.clientY });
+      } else {
+        onDragAssetCancel?.();
+      }
+    };
+
+    const onCancel = () => {
+      const wasDragging = dragging;
+      cleanup();
+      if (wasDragging) {
+        onDragAssetCancel?.();
+      }
+    };
+
+    const onKeyDown = (ke: globalThis.KeyboardEvent) => {
+      if (ke.key === 'Escape') {
+        ke.preventDefault();
+        ke.stopPropagation();
+        onCancel();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown);
+  }
+
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
     if (!rendered) return;
     if (event.buttons) {
@@ -585,9 +810,16 @@ export const PdfPageSheet = memo(function PdfPageSheet({
         press.dragged = true;
       }
       leaveMention();
+      if (!draggingAssetRef.current) setHoveredAsset(null);
       return;
     }
-    if (window.getSelection()?.toString().trim()) return leaveMention();
+    if (window.getSelection()?.toString().trim()) {
+      setHoveredAsset(null);
+      return leaveMention();
+    }
+    const hitAsset = assetAt(event);
+    setHoveredAsset(hitAsset?.key ?? null);
+
     const index = mentionAt(event);
     const anchor = hotspotsRef.current?.children[index] as HTMLElement | undefined;
     if (!anchor) return leaveMention();
@@ -606,6 +838,7 @@ export const PdfPageSheet = memo(function PdfPageSheet({
       onPointerLeave={() => {
         if (pressRef.current) pressRef.current.dragged = true;
         leaveMention();
+        if (!draggingAssetRef.current) setHoveredAsset(null);
       }}
       onPointerDown={(event) => {
         if (!rendered || event.button !== 0) return;
@@ -760,6 +993,59 @@ export const PdfPageSheet = memo(function PdfPageSheet({
               }}
             />
           ))}
+        </div>
+      )}
+
+      {isVisible && rendered && !snipMode && onPinAssetToCanvas && pageAssets && pageAssets.length > 0 && (
+        <div
+          data-page-asset-handles="true"
+          className="pointer-events-none absolute inset-0 z-[15] select-none"
+        >
+          {pageAssets.map((asset) => {
+            const isActive = hoveredAssetKey === asset.key || draggingAssetKey === asset.key;
+            const isPinned = Boolean(pinnedAssetKeys?.has(asset.key));
+            const topPct = Math.max(0.5, Math.min(92, asset.cropRect.y * 100 + 0.8));
+            const rightPct = Math.max(1, Math.min(92, (1 - (asset.cropRect.x + asset.cropRect.width)) * 100 + 0.8));
+            return (
+              <div key={asset.key}>
+                {isActive && (
+                  <div
+                    aria-hidden="true"
+                    data-asset-hover-frame={asset.key}
+                    className="refpin-figure-drag-outline absolute"
+                    style={overlayStyle(asset.cropRect)}
+                  />
+                )}
+                <button
+                  type="button"
+                  data-pdf-asset-drag-handle={asset.key}
+                  data-visible={isActive ? 'true' : undefined}
+                  data-dragging={draggingAssetKey === asset.key ? 'true' : undefined}
+                  aria-label={t('assetDrag.handleAria', { label: asset.label })}
+                  title={t('assetDrag.handleAria', { label: asset.label })}
+                  style={{ top: `${topPct}%`, right: `${rightPct}%` }}
+                  className="refpin-figure-drag-handle absolute inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium leading-none focus:outline-none focus-visible:ring-2 focus-visible:ring-paper-gold"
+                  onPointerEnter={() => setHoveredAsset(asset.key)}
+                  onPointerDown={(e) => startAssetDrag(e, asset)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (suppressHandleClickRef.current) return;
+                    onPinAssetToCanvas(asset);
+                  }}
+                >
+                  <GripVertical className="h-3 w-3 opacity-65" aria-hidden="true" />
+                  {isPinned ? (
+                    <Check className="h-3 w-3 text-paper-gold" aria-hidden="true" />
+                  ) : (
+                    <Pin className="h-3 w-3 text-paper-gold" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isPinned ? t('assetDrag.pinnedReposition') : t('assetDrag.dragToCanvas')}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 

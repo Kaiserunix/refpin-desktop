@@ -21,6 +21,7 @@ import type {
   InlineCitation,
   NormalizedRect,
   PageLayoutZones,
+  PaperAsset,
   ReaderMention,
 } from '../../types/paper';
 import { PdfPageSheet, type FlashHighlight } from './PdfPageSheet';
@@ -57,6 +58,8 @@ export interface PdfViewportProps {
   showTranslationOverlay: boolean;
   translatedBlocksByPage?: Record<number, TranslatedBlock[]>;
   zonesByPage?: Record<number, PageLayoutZones>;
+  assetsByPage?: Record<number, PaperAsset[]>;
+  pinnedAssetKeys?: Set<string>;
   keepFigureColor?: boolean;
   peekOriginal?: boolean;
   snipMode?: boolean;
@@ -73,6 +76,12 @@ export interface PdfViewportProps {
   onRetryBlock?: (pageNumber: number, blockId: string) => void;
   onSnip?: (pageNumber: number, rect: NormalizedRect) => void;
   onCancelSnip?: () => void;
+  onPinAssetToCanvas?: (
+    asset: PaperAsset,
+    dropClientPos?: { clientX: number; clientY: number },
+  ) => void;
+  onDragAssetRevealCanvas?: () => void;
+  onDragAssetCancel?: () => void;
 }
 
 export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(function PdfViewport(
@@ -89,6 +98,8 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     showTranslationOverlay,
     translatedBlocksByPage,
     zonesByPage,
+    assetsByPage,
+    pinnedAssetKeys,
     keepFigureColor,
     peekOriginal,
     snipMode = false,
@@ -105,6 +116,9 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     onRetryBlock,
     onSnip,
     onCancelSnip,
+    onPinAssetToCanvas,
+    onDragAssetRevealCanvas,
+    onDragAssetCancel,
   },
   ref,
 ) {
@@ -512,6 +526,9 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
                   showTranslationOverlay={showTranslationOverlay}
                   translatedBlocks={translatedBlocksByPage?.[pageNumber]}
                   figureRects={zonesByPage?.[pageNumber]?.figureRects}
+                  pageAssets={assetsByPage?.[pageNumber]}
+                  pinnedAssetKeys={pinnedAssetKeys}
+                  snipMode={snipMode}
                   keepFigureColor={keepFigureColor}
                   peekOriginal={effectivePeekOriginal}
                   rubyTermMode={rubyTermMode}
@@ -521,6 +538,9 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
                   onTermClick={onTermClick}
                   onHighlightClick={onHighlightClick}
                   onRetryBlock={onRetryBlock}
+                  onPinAssetToCanvas={onPinAssetToCanvas}
+                  onDragAssetRevealCanvas={onDragAssetRevealCanvas}
+                  onDragAssetCancel={onDragAssetCancel}
                 />
               );
             })}

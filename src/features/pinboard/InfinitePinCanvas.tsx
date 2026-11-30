@@ -706,6 +706,11 @@ export function InfinitePinCanvas({
   /** Directly applies transform, --inv-scale, phase-locked dot grid, and zoom readout (0 React renders). */
   const applyViewportDom = useCallback((vp: CanvasViewportState) => {
     const { x, y, scale } = vp;
+    if (viewportRef.current) {
+      viewportRef.current.dataset.vpX = String(x);
+      viewportRef.current.dataset.vpY = String(y);
+      viewportRef.current.dataset.vpScale = String(scale);
+    }
     if (worldRef.current) {
       worldRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
       const inv = computeInvScale(scale);
@@ -2670,6 +2675,9 @@ export function InfinitePinCanvas({
       <div
         ref={viewportRef}
         data-canvas-viewport="true"
+        data-vp-x={storeViewport.x}
+        data-vp-y={storeViewport.y}
+        data-vp-scale={initScale}
         className="canvas-viewport refpin-canvas-viewport"
         onPointerEnter={() => {
           pointerOverCanvasRef.current = true;

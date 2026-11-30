@@ -53,7 +53,10 @@ import { TermInspectorPane } from '../terms/TermInspectorPane';
 import { BilingualSidePane } from '../translation/BilingualSidePane';
 import { PdfViewport, type PdfViewportHandle } from './PdfViewport';
 import { ReflowReaderView, type ReflowReaderHandle } from './ReflowReaderView';
+import { SampleDiscoveryCard } from './SampleDiscoveryCard';
 import { TopBar } from './TopBar';
+
+const ALT_PEEK_HINT_STORAGE_KEY = 'refpin.hint.altPeek.v1';
 
 export interface EvalTargetConfig {
   tabId: string;
@@ -462,6 +465,23 @@ export function PaperWorkspace({
   const [pureGhostHasSafeGutter, setPureGhostHasSafeGutter] = useState(true);
   const [pureGhostDismissedPages, setPureGhostDismissedPages] = useState<ReadonlySet<string>>(
     () => new Set(),
+  );
+  const [samplePeeked, setSamplePeeked] = useState(false);
+  const [sampleUsedOverlay, setSampleUsedOverlay] = useState(() => translateMode === 'overlay');
+  const [liveDragAnnouncement, setLiveDragAnnouncement] = useState('');
+  const liveAnnounceTimerRef = useRef<number>();
+
+  useEffect(() => {
+    if (translateMode === 'overlay') {
+      setSampleUsedOverlay(true);
+    }
+  }, [translateMode]);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(liveAnnounceTimerRef.current);
+    },
+    [],
   );
 
   // Refs kept synced for zero-stale-closure single-layer Escape & mode/stage transitions
@@ -921,6 +941,17 @@ export function PaperWorkspace({
       if (nextMode === 'reader') {
         const layout = useLayoutStore.getState();
         if (layout.snipMode) layout.setSnipMode(false);
+      }
+      if (nextMode === 'overlay') {
+        setSampleUsedOverlay(true);
+        try {
+          if (!window.localStorage?.getItem(ALT_PEEK_HINT_STORAGE_KEY)) {
+            window.localStorage?.setItem(ALT_PEEK_HINT_STORAGE_KEY, '1');
+            showToast({ key: 'hint.altPeekOnce' });
+          }
+        } catch {
+          // Ignore storage errors
+        }
       }
       if (nextMode === 'split') {
         const layout = useLayoutStore.getState();
@@ -1689,6 +1720,14 @@ export function PaperWorkspace({
       ),
     [tab.assetsMap],
   );
+  const assetsByPage = useMemo(() => {
+    const grouped: Record<number, PaperAsset[]> = {};
+    for (const asset of assetsList) {
+      if (asset.kind === 'section') continue;
+      (grouped[asset.pageNumber] ??= []).push(asset);
+    }
+    return grouped;
+  }, [assetsList]);
   const referencesList = useMemo(
     () => Object.values(tab.referencesMap).sort((a, b) => a.index - b.index),
     [tab.referencesMap],
@@ -1701,6 +1740,14 @@ export function PaperWorkspace({
     [tab.glossaryMap],
   );
   const pinnedIds = useMemo(() => tab.pinnedItems.map((i) => i.id), [tab.pinnedItems]);
+  const pinnedAssetKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const item of tab.pinnedItems) {
+      keys.add(item.id);
+      if (item.assetKey) keys.add(item.assetKey);
+    }
+    return keys;
+  }, [tab.pinnedItems]);
 
   const handlePageChange = useCallback(
     (page: number) => {
@@ -1842,21 +1889,49 @@ export function PaperWorkspace({
   );
 
   const handlePinAsset = useCallback(
-    (asset: PaperAsset) => {
+    (asset: PaperAsset, dropClientPos?: { clientX: number; clientY: number }) => {
       const tabsStore = useTabsStore.getState();
       const currentTab = tabsStore.tabs.find((item) => item.id === tab.id);
-      const alreadyPinned = Boolean(
-        currentTab?.pinnedItems.some(
-          (item) => item.id === asset.key || item.assetKey === asset.key,
-        ),
+      const existingPin = currentTab?.pinnedItems.find(
+        (item) => item.id === asset.key || item.assetKey === asset.key,
       );
+      const alreadyPinned = Boolean(existingPin);
       if (currentTab && !alreadyPinned) {
         tabsStore.pushCanvasUndo(tab.id, t('canvas.undoPin', { title: asset.label }));
+      } else if (currentTab && alreadyPinned && dropClientPos) {
+        tabsStore.pushCanvasUndo(tab.id, t('canvas.undoMove', { title: asset.label }));
       }
       const added = tabsStore.pinAsset(tab.id, asset);
+
+      if (dropClientPos) {
+        const vpEl = document.querySelector<HTMLElement>('[data-canvas-viewport="true"]');
+        const rect = vpEl?.getBoundingClientRect();
+        if (vpEl && rect && rect.width > 0 && rect.height > 0) {
+          const fallbackVp = currentTab?.canvasViewport ?? { x: 0, y: 0, scale: 1 };
+          const rawX = Number(vpEl.dataset.vpX);
+          const rawY = Number(vpEl.dataset.vpY);
+          const rawScale = Number(vpEl.dataset.vpScale);
+          const vpX = Number.isFinite(rawX) ? rawX : fallbackVp.x;
+          const vpY = Number.isFinite(rawY) ? rawY : fallbackVp.y;
+          const vpScale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : fallbackVp.scale || 1;
+          const worldX = Math.round((dropClientPos.clientX - rect.left - vpX) / vpScale - 128);
+          const worldY = Math.round((dropClientPos.clientY - rect.top - vpY) / vpScale - 56);
+          const targetId = existingPin?.id ?? asset.key;
+          tabsStore.updatePinCanvas(tab.id, targetId, {
+            canvasX: worldX,
+            canvasY: worldY,
+            sticky: false,
+          });
+        }
+      }
+
       revealCanvasIfPure();
+      setLiveDragAnnouncement(t('assetDrag.droppedLive', { label: asset.label }));
+      window.clearTimeout(liveAnnounceTimerRef.current);
+      liveAnnounceTimerRef.current = window.setTimeout(() => setLiveDragAnnouncement(''), 1200);
+
       showToast(
-        added
+        added || dropClientPos
           ? { key: 'dock.pinnedName', params: { name: asset.label } }
           : { key: 'dock.alreadyPinned' },
       );
@@ -2140,6 +2215,7 @@ export function PaperWorkspace({
         handleTermClick(payload, anchorEl);
         return;
       }
+      setSamplePeeked(true);
       setHoverTrigger({ mention, anchorEl, locked: true });
     },
     [tab.id, tab.glossaryMap, handleTermClick],
@@ -2511,12 +2587,17 @@ export function PaperWorkspace({
     showTranslationOverlay: translateMode === 'overlay',
     translatedBlocksByPage: translation.blocksByPage,
     zonesByPage: tab.zonesByPage,
+    assetsByPage,
+    pinnedAssetKeys,
     keepFigureColor,
     snipMode,
     readingRulerEnabled,
     rubyTermMode,
     onSnip: (pageNumber: number, rect: NormalizedRect) => void handleSnip(pageNumber, rect),
     onCancelSnip: () => useLayoutStore.getState().setSnipMode(false),
+    onPinAssetToCanvas: handlePinAsset,
+    onDragAssetRevealCanvas: revealCanvasIfPure,
+    onDragAssetCancel: () => showToast({ key: 'canvas.ghostCancelled' }),
     onHighlightClick: handleHighlightClick,
     onRetryBlock: translation.retryBlock,
     onPageChange: handlePageChange,
@@ -2854,6 +2935,23 @@ export function PaperWorkspace({
               ) : (
                 <PdfViewport ref={viewerRef} {...viewportProps} />
               )}
+
+              <SampleDiscoveryCard
+                visible={
+                  Boolean(tab.sampleId) &&
+                  translateMode !== 'reader' &&
+                  workspaceStage !== 'full' &&
+                  !snipMode
+                }
+                compact={workspaceStage === 'split' || !pureGhostHasSafeGutter}
+                hasPinnedCard={tab.pinnedItems.length > 0}
+                hasPeekedCitation={samplePeeked || Boolean(hoverTrigger)}
+                hasUsedOverlay={sampleUsedOverlay}
+              />
+
+              <div className="sr-only" aria-live="polite" aria-atomic="true">
+                {liveDragAnnouncement}
+              </div>
 
               <SelectionToolbar
                 tabId={tab.id}
