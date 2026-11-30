@@ -175,6 +175,7 @@ describe('archiveBackup service', () => {
     await desktopAdapter.saveHighlights(sampleRecord.paperHash, [sampleHighlight]);
     await desktopAdapter.setKv('preferences.v1', {
       theme: 'sepia',
+      windowChromeStyle: 'mac',
       keepFigureColor: false,
       autoSyncEnabled: true,
       readingRulerEnabled: true,
@@ -239,6 +240,7 @@ describe('archiveBackup service', () => {
 
     const prefs = await desktopAdapter.getKv<ArchiveBackupPayload['preferences']>('preferences.v1');
     expect(prefs?.theme).toBe('sepia');
+    expect(prefs?.windowChromeStyle).toBe('mac');
     expect(prefs?.keepFigureColor).toBe(false);
     expect(prefs?.translateProfile?.model).toBe('deepseek-chat');
     expect(prefs?.translateProfile?.apiKey).toBe('sk-local-device-key');

@@ -382,6 +382,10 @@ function validatePreferences(
     prefs.theme = source.theme as Theme;
   }
 
+  if (source.windowChromeStyle === 'windows' || source.windowChromeStyle === 'mac') {
+    prefs.windowChromeStyle = source.windowChromeStyle;
+  }
+
   for (const boolKey of [
     'autoSyncEnabled',
     'readingRulerEnabled',

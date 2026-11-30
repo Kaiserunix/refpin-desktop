@@ -16,6 +16,7 @@ import {
   type TranslateProfile,
   type TranslateProviderKind,
   type TranslateViewMode,
+  type WindowChromeStyle,
 } from '../domain/desktop';
 import { desktopAdapter } from '../platform/desktopAdapter';
 
@@ -32,6 +33,7 @@ import type { SchedulerConfig } from '../domain/intelligence';
 interface PreferencesState {
   schedulerConfig: SchedulerConfig | null;
   theme: Theme;
+  windowChromeStyle: WindowChromeStyle;
   keepFigureColor: boolean;
   autoSyncEnabled: boolean;
   readingRulerEnabled: boolean;
@@ -47,6 +49,7 @@ interface PreferencesState {
   hydrate: () => Promise<void>;
   refreshCredentialStatus: () => Promise<CredentialStatus>;
   setTheme: (theme: Theme) => void;
+  setWindowChromeStyle: (style: WindowChromeStyle) => void;
   setKeepFigureColor: (on: boolean) => void;
   setAutoSyncEnabled: (enabled: boolean) => void;
   setReadingRulerEnabled: (enabled: boolean) => void;
@@ -226,6 +229,7 @@ applyKeepFigureColorToDom(true);
 function persistPreferences(state: PreferencesState) {
   const payload = {
     theme: state.theme,
+    windowChromeStyle: state.windowChromeStyle,
     keepFigureColor: state.keepFigureColor,
     autoSyncEnabled: state.autoSyncEnabled,
     readingRulerEnabled: state.readingRulerEnabled,
@@ -246,6 +250,7 @@ function persistPreferences(state: PreferencesState) {
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   schedulerConfig: null,
   theme: initialTheme,
+  windowChromeStyle: 'windows',
   keepFigureColor: true,
   autoSyncEnabled: true,
   readingRulerEnabled: false,
@@ -276,6 +281,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     const [saved, credStatus, parserStatus, schedulerConfig] = await Promise.all([
       desktopAdapter.getKv<{
         theme?: Theme;
+        windowChromeStyle?: WindowChromeStyle;
         keepFigureColor?: boolean;
         autoSyncEnabled?: boolean;
         readingRulerEnabled?: boolean;
@@ -307,6 +313,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     const theme: Theme = saved.theme === 'dark' || saved.theme === 'sepia' ? saved.theme : 'light';
     const keepFigureColor = saved.keepFigureColor ?? true;
     applyThemeToDom(theme);
+    void desktopAdapter.setWindowChromeTheme(theme).catch(() => {});
     applyKeepFigureColorToDom(keepFigureColor);
     const translateProfile = normalizeTranslateProfile({
       ...saved.translateProfile,
@@ -320,6 +327,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     const cloudSyncConfig = normalizeCloudSyncConfig(saved.cloudSyncConfig);
     set({
       theme,
+      windowChromeStyle: saved.windowChromeStyle === 'mac' ? 'mac' : 'windows',
       keepFigureColor,
       autoSyncEnabled: saved.autoSyncEnabled ?? true,
       readingRulerEnabled: saved.readingRulerEnabled ?? false,
@@ -341,7 +349,13 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
 
   setTheme: (theme) => {
     applyThemeToDom(theme);
+    void desktopAdapter.setWindowChromeTheme(theme).catch(() => {});
     set({ theme });
+    persistPreferences(get());
+  },
+
+  setWindowChromeStyle: (windowChromeStyle) => {
+    set({ windowChromeStyle });
     persistPreferences(get());
   },
 

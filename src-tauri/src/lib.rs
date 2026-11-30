@@ -8,6 +8,7 @@ mod intelligence;
 mod library;
 mod terminology;
 mod updater;
+mod window_chrome;
 
 #[cfg(all(test, target_env = "msvc"))]
 #[link(name = "resource", kind = "dylib")]
@@ -141,6 +142,13 @@ pub fn run() {
             );
             let vault: Arc<dyn CredentialVault> = Arc::new(OsKeyringVault::new());
             migrate_legacy_kv_credentials(&storage, vault.as_ref())?;
+            if let Some(window) = app.get_webview_window("main") {
+                let prefs = library::config::<Value>(&storage, PREFS_KV_KEY)?;
+                window_chrome::apply_window_chrome(
+                    &window,
+                    prefs["theme"].as_str().unwrap_or("light"),
+                );
+            }
 
             let pdf_cache = Arc::new(DiskPdfCacheManager::new());
             let sync_engine: Arc<dyn SyncEngine> = Arc::new(
@@ -191,6 +199,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            window_chrome::window_set_chrome_theme,
             updater::updater_check,
             updater::updater_install,
             diagnostics::diagnostics_export_bundle,

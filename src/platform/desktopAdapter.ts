@@ -34,6 +34,7 @@ import type {
   ScholarSearchResponse,
   SseChunkPayload,
   SyncReport,
+  Theme,
   WindowDragDropEvent,
 } from '../domain/desktop';
 import {
@@ -98,6 +99,12 @@ let nextRequestSeq = 0;
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
+}
+
+async function currentDesktopWindow() {
+  if (!isTauriRuntime()) return;
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  return getCurrentWindow();
 }
 
 const syncableCommands = new Set([
@@ -451,6 +458,27 @@ function mimeTypeForExportExt(ext: string): string {
 
 export const desktopAdapter = {
   isDesktop: isTauriRuntime,
+  async setWindowChromeTheme(theme: Theme): Promise<void> {
+    if (isTauriRuntime()) await tauriInvoke<void>('window_set_chrome_theme', { theme });
+  },
+  async minimizeWindow(): Promise<void> {
+    await (await currentDesktopWindow())?.minimize();
+  },
+  async toggleMaximizeWindow(): Promise<void> {
+    await (await currentDesktopWindow())?.toggleMaximize();
+  },
+  async isWindowMaximized(): Promise<boolean> {
+    return (await currentDesktopWindow())?.isMaximized() ?? false;
+  },
+  async startWindowDragging(): Promise<void> {
+    await (await currentDesktopWindow())?.startDragging();
+  },
+  async closeWindow(): Promise<void> {
+    await (await currentDesktopWindow())?.close();
+  },
+  async onWindowResized(cb: () => void): Promise<() => void> {
+    return (await currentDesktopWindow())?.onResized(cb) ?? (() => {});
+  },
   classifyPaperDomains: (args: { arxivCategory?: string; title: string; abstractText?: string; headings?: string[] }) =>
     tauriInvoke<DomainCandidate[]>('terminology_classify_paper', args),
   async resolveGlossary(args: { paperHash: string; domains: AcademicDomain[]; srcLang: string; dstLang: string }) {
@@ -1229,6 +1257,7 @@ export const desktopAdapter = {
     const profile = rawPrefs?.translateProfile;
     const preferences = rawPrefs ? {
       theme: rawPrefs.theme, autoSyncEnabled: rawPrefs.autoSyncEnabled,
+      windowChromeStyle: rawPrefs.windowChromeStyle,
       keepFigureColor: rawPrefs.keepFigureColor, readingRulerEnabled: rawPrefs.readingRulerEnabled,
       scholarLookupEnabled: rawPrefs.scholarLookupEnabled,
       translateProfile: profile && {

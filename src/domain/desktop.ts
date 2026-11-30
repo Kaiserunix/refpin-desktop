@@ -32,6 +32,7 @@ export type {
 };
 
 export type Theme = 'light' | 'sepia' | 'dark';
+export type WindowChromeStyle = 'windows' | 'mac';
 export type DrawerSection = 'assets' | 'outline' | 'glossary' | 'highlights';
 export type TranslateViewMode = 'off' | 'overlay' | 'reader' | 'split';
 export type TranslateTargetLang = 'zh-CN' | 'en';
@@ -581,6 +582,7 @@ export interface ArchiveBackupPayload {
   translations?: ArchiveBackupTranslation[];
   preferences?: {
     theme?: Theme;
+    windowChromeStyle?: WindowChromeStyle;
     autoSyncEnabled?: boolean;
     readingRulerEnabled?: boolean;
     scholarLookupEnabled?: boolean;
