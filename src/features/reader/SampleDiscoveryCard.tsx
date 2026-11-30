@@ -41,6 +41,7 @@ export interface SampleDiscoveryCardProps {
   hasPinnedCard: boolean;
   hasPeekedCitation: boolean;
   hasUsedOverlay: boolean;
+  onLocateSampleCitation?: () => void;
 }
 
 export function SampleDiscoveryCard({
@@ -49,6 +50,7 @@ export function SampleDiscoveryCard({
   hasPinnedCard,
   hasPeekedCitation,
   hasUsedOverlay,
+  onLocateSampleCitation,
 }: SampleDiscoveryCardProps) {
   const { t } = useI18n();
   const [status, setStatus] = useState<'active' | 'done' | 'dismissed'>(() =>
@@ -157,14 +159,24 @@ export function SampleDiscoveryCard({
                 >
                   {step.done && <Check className="h-2.5 w-2.5 stroke-[2.6]" />}
                 </span>
-                <span
-                  className={clsx(
-                    'text-[11px]',
-                    step.done ? 'text-paper-muted line-through' : 'text-[var(--paper-ink-2)]',
-                  )}
-                >
-                  {step.label}
-                </span>
+                {step.id === 'peek' && !step.done && onLocateSampleCitation ? (
+                  <button
+                    type="button"
+                    onClick={onLocateSampleCitation}
+                    className="text-left text-[11px] text-[var(--paper-ink-2)] underline decoration-paper-gold/60 underline-offset-2 transition-colors hover:text-paper-goldtext"
+                  >
+                    {step.label}
+                  </button>
+                ) : (
+                  <span
+                    className={clsx(
+                      'text-[11px]',
+                      step.done ? 'text-paper-muted line-through' : 'text-[var(--paper-ink-2)]',
+                    )}
+                  >
+                    {step.label}
+                  </span>
+                )}
               </li>
             ))}
           </ul>

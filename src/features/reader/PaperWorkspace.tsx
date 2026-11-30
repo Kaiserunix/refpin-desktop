@@ -477,6 +477,12 @@ export function PaperWorkspace({
     }
   }, [translateMode]);
 
+  useEffect(() => {
+    if (!hoverTrigger || samplePeeked) return;
+    const timer = window.setTimeout(() => setSamplePeeked(true), 180);
+    return () => window.clearTimeout(timer);
+  }, [hoverTrigger, samplePeeked]);
+
   useEffect(
     () => () => {
       window.clearTimeout(liveAnnounceTimerRef.current);
@@ -2947,6 +2953,25 @@ export function PaperWorkspace({
                 hasPinnedCard={tab.pinnedItems.length > 0}
                 hasPeekedCitation={samplePeeked || Boolean(hoverTrigger)}
                 hasUsedOverlay={sampleUsedOverlay}
+                onLocateSampleCitation={() => {
+                  const curCitations = tab.citationsByPage[tab.currentPage];
+                  let target = curCitations?.[0];
+                  if (!target) {
+                    const pages = Object.keys(tab.citationsByPage)
+                      .map(Number)
+                      .sort((a, b) => a - b);
+                    for (const p of pages) {
+                      const list = tab.citationsByPage[p];
+                      if (list?.length) {
+                        target = list[0];
+                        break;
+                      }
+                    }
+                  }
+                  if (target) {
+                    handleJump(target.pageNumber, target.rect);
+                  }
+                }}
               />
 
               <div className="sr-only" aria-live="polite" aria-atomic="true">
