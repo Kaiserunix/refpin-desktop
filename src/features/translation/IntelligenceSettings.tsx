@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { BarChart3, BookOpenCheck, Cpu, ShieldCheck, Sparkles } from 'lucide-react';
+import { BarChart3, BookOpenCheck, Cpu, Loader2, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { desktopAdapter as desktop } from '../../platform/desktopAdapter';
-import type { AcademicDomain, GlossaryPack } from '../../domain/desktop';
+import type { AcademicDomain, GlossaryPack, GlossarySyncReport } from '../../domain/desktop';
 import type { SchedulerConfig, SchedulerStatus, UsageSummary, UpdateReport } from '../../domain/intelligence';
 import { useI18n } from '../../i18n';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -44,16 +44,28 @@ export function IntelligenceSettings({
 }) {
   const { t } = useI18n();
   const saved = usePreferencesStore((state) => state.schedulerConfig);
+  const translateProfile = usePreferencesStore((state) => state.translateProfile);
+  const setTranslateProfile = usePreferencesStore((state) => state.setTranslateProfile);
   const [usage, setUsage] = useState<UsageSummary>();
   const [status, setStatus] = useState<SchedulerStatus>();
   const [packs, setPacks] = useState<GlossaryPack[]>([]);
-  const [packMirrorUrl, setPackMirrorUrl] = useState('');
-  const [updatingDomain, setUpdatingDomain] = useState<AcademicDomain | null>(null);
+  const [packsLoadError, setPacksLoadError] = useState(false);
+  const [packMirrorUrl, setPackMirrorUrl] = useState(
+    translateProfile.glossaryPackMirrorUrl ?? '',
+  );
+  const [syncingPacks, setSyncingPacks] = useState(false);
+  const [packStatus, setPackStatus] = useState<{ tone: 'ok' | 'info' | 'warn'; text: string } | null>(
+    null,
+  );
   const [update, setUpdate] = useState<UpdateReport>();
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const showAi = sections === 'all' || sections === 'ai';
   const showMaintenance = sections === 'all' || sections === 'maintenance';
+
+  useEffect(() => {
+    setPackMirrorUrl(translateProfile.glossaryPackMirrorUrl ?? '');
+  }, [translateProfile.glossaryPackMirrorUrl]);
 
   useEffect(() => {
     if (!showAi) return;
@@ -80,14 +92,77 @@ export function IntelligenceSettings({
     void desktop
       .listPacks()
       .then((list) => {
-        if (live) setPacks(list);
+        if (live) {
+          setPacks(list);
+          setPacksLoadError(false);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (live) setPacksLoadError(true);
+      });
     return () => {
       live = false;
       unlisten?.();
     };
   }, [showAi]);
+
+  const formatSyncReport = (report: GlossarySyncReport): { tone: 'ok' | 'info' | 'warn'; text: string } => {
+    const total = report.totalTerms || packs.reduce((sum, p) => sum + p.termCount, 0);
+    if (report.status === 'updated') {
+      return {
+        tone: 'ok',
+        text: t('terminology.packsStatusUpdated', {
+          count: report.updatedDomains.length,
+          total,
+        }),
+      };
+    }
+    if (report.status === 'up_to_date') {
+      return {
+        tone: 'ok',
+        text: t('terminology.packsStatusUpToDate', { total }),
+      };
+    }
+    if (report.status === 'source_unavailable') {
+      return {
+        tone: 'info',
+        text: t('terminology.packsStatusUnavailable', { total }),
+      };
+    }
+    if (report.status === 'offline') {
+      return {
+        tone: 'warn',
+        text: t('terminology.packsStatusOffline'),
+      };
+    }
+    return {
+      tone: 'warn',
+      text: t('terminology.packsStatusInvalid'),
+    };
+  };
+
+  const handleSyncAllPacks = async () => {
+    setSyncingPacks(true);
+    setPackStatus(null);
+    const trimmedMirror = packMirrorUrl.trim();
+    if (trimmedMirror !== (translateProfile.glossaryPackMirrorUrl ?? '')) {
+      setTranslateProfile({ ...translateProfile, glossaryPackMirrorUrl: trimmedMirror });
+    }
+    try {
+      const report = await desktop.syncAllPacks({
+        mirrorUrl: trimmedMirror || undefined,
+      });
+      if (report.packs.length > 0) {
+        setPacks(report.packs);
+        setPacksLoadError(false);
+      }
+      setPackStatus(formatSyncReport(report));
+    } catch {
+      setPackStatus({ tone: 'warn', text: t('terminology.packsStatusOffline') });
+    } finally {
+      setSyncingPacks(false);
+    }
+  };
 
   const usageRows: [string, UsageSummary['total']][] = usage
     ? [
@@ -355,84 +430,124 @@ export function IntelligenceSettings({
             </div>
           </details>
 
-          <details className="refpin-disclosure">
-            <summary>
-              <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-paper-gold" aria-hidden="true" />
-              <span>{t('terminology.packsTitle')}</span>
-              {packs.length > 0 && (
-                <span className="ml-auto rounded-full bg-[var(--hover-wash)] px-2 py-0.5 text-[10px] tabular-nums text-paper-muted">
-                  {packs.reduce((sum, p) => sum + p.termCount, 0)}
+          {/* UI 2.0 De-boxed Domain Terminology Library: Single-Click Sync + Auto-Update + Compact Pills */}
+          <div
+            data-glossary-pack-card="true"
+            className="rounded-xl border border-[color:var(--hairline)] bg-[var(--hover-wash)]/45 p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-paper-gold" aria-hidden="true" />
+                <span className="text-[12px] font-medium text-paper-ink">
+                  {t('terminology.packsTitle')}
                 </span>
-              )}
-            </summary>
-            <div className="refpin-disclosure-body space-y-2.5">
-              <p className="text-[11px] leading-relaxed text-paper-muted">
-                {t('terminology.packsHint')}
+                {packs.length > 0 && (
+                  <span className="rounded-full bg-[var(--hover-wash)] px-2 py-0.5 text-[10px] tabular-nums text-paper-muted">
+                    {t('terminology.packsTermsCount', {
+                      count: packs.reduce((sum, p) => sum + p.termCount, 0),
+                    })}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-glossary-sync-all="true"
+                className={buttonClass}
+                disabled={busy || syncingPacks}
+                onClick={() => void handleSyncAllPacks()}
+              >
+                {syncingPacks ? (
+                  <Loader2 className="h-3 w-3 animate-spin text-paper-gold" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="h-3 w-3 text-paper-gold" aria-hidden="true" />
+                )}
+                <span>
+                  {syncingPacks ? t('terminology.packsChecking') : t('terminology.packsCheckAll')}
+                </span>
+              </button>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-paper-muted">
+              {t('terminology.packsHint')}
+            </p>
+
+            {packsLoadError ? (
+              <p role="alert" className="text-[11px] text-paper-goldtext">
+                {t('terminology.packsLoadFailed')}
               </p>
-              <label className="block">
-                <span className="text-[11px] font-medium text-[var(--paper-ink-2)]">
-                  {t('terminology.packsMirror')}
-                </span>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {PACK_DOMAINS.map((domain) => {
+                  const pack = packs.find((p) => p.domain === domain);
+                  const domainLabel = t(PACK_DOMAIN_LABELS[domain]);
+                  return (
+                    <span
+                      key={domain}
+                      data-glossary-domain-pill={domain}
+                      className="inline-flex items-center gap-1 rounded-md bg-paper-card/75 px-2 py-0.5 text-[10.5px] text-paper-ink ring-1 ring-[color:var(--hairline)]"
+                    >
+                      <span>{domainLabel}</span>
+                      <span className="font-mono text-[10px] tabular-nums text-paper-muted">
+                        {pack?.termCount ?? 0}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-[11px] text-[var(--paper-ink-2)]">
+              <input
+                type="checkbox"
+                data-glossary-auto-update="true"
+                checked={translateProfile.glossaryAutoUpdate !== false}
+                onChange={(e) =>
+                  setTranslateProfile({
+                    ...translateProfile,
+                    glossaryAutoUpdate: e.target.checked,
+                  })
+                }
+                className="h-3.5 w-3.5 accent-paper-gold"
+              />
+              <span>{t('terminology.packsAutoUpdate')}</span>
+            </label>
+
+            {packStatus && (
+              <p
+                role="status"
+                data-glossary-sync-status="true"
+                className={
+                  packStatus.tone === 'warn'
+                    ? 'rounded-lg border border-[color:var(--amber-line)] bg-[var(--amber-soft)] px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-goldtext'
+                    : 'rounded-lg border border-[color:var(--hairline)] bg-paper-card/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-paper-muted'
+                }
+              >
+                {packStatus.text}
+              </p>
+            )}
+
+            <details className="pt-0.5">
+              <summary className="cursor-pointer select-none text-[10.5px] text-paper-muted transition-colors hover:text-paper-ink">
+                {t('terminology.packsAdvancedMirror')}
+              </summary>
+              <label className="mt-1.5 block">
+                <span className="sr-only">{t('terminology.packsMirror')}</span>
                 <input
                   type="url"
                   className={fieldClass}
                   value={packMirrorUrl}
                   placeholder="https://github.com/..."
                   onChange={(e) => setPackMirrorUrl(e.target.value)}
+                  onBlur={() => {
+                    const trimmed = packMirrorUrl.trim();
+                    if (trimmed !== (translateProfile.glossaryPackMirrorUrl ?? '')) {
+                      setTranslateProfile({ ...translateProfile, glossaryPackMirrorUrl: trimmed });
+                    }
+                  }}
                 />
               </label>
-              <div className="space-y-1.5">
-                {PACK_DOMAINS.map((domain) => {
-                  const pack = packs.find((p) => p.domain === domain);
-                  const domainLabel = t(PACK_DOMAIN_LABELS[domain]);
-                  return (
-                    <div
-                      key={domain}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-[color:var(--hairline)] bg-paper-card/55 px-2.5 py-1.5"
-                    >
-                      <div className="min-w-0">
-                        <span className="text-[11px] font-medium text-paper-ink">{domainLabel}</span>
-                        <span className="ml-2 text-[10px] tabular-nums text-paper-muted">
-                          {pack
-                            ? `${pack.version} · ${t('terminology.packsTermsCount', { count: pack.termCount })}`
-                            : t('terminology.packsTermsCount', { count: 0 })}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className={buttonClass}
-                        disabled={busy || updatingDomain !== null}
-                        onClick={() =>
-                          void run(async () => {
-                            setUpdatingDomain(domain);
-                            try {
-                              const installed = await desktop.installPack({
-                                domain,
-                                mirrorUrl: packMirrorUrl.trim() || undefined,
-                              });
-                              setPacks(await desktop.listPacks());
-                              setNotice(
-                                t('terminology.packsUpdated', {
-                                  domain: domainLabel,
-                                  count: installed.termCount,
-                                }),
-                              );
-                            } finally {
-                              setUpdatingDomain(null);
-                            }
-                          })
-                        }
-                      >
-                        {updatingDomain === domain
-                          ? t('terminology.packsUpdating')
-                          : t('terminology.packsUpdate')}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </details>
+            </details>
+          </div>
         </>
       )}
 

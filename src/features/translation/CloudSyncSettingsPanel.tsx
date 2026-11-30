@@ -183,14 +183,19 @@ export function CloudSyncSettingsPanel({
 
   const handleClearStoredSecret = async (slot: 'webdav_password' | 'sync_e2e_passphrase') => {
     if (!isDesktop) return;
-    await desktopAdapter.deleteCredential(slot).catch(() => {});
-    if (slot === 'webdav_password') {
-      onChange({ ...draft, webdavPassword: '' });
-    } else if (onE2ePassphraseChange) {
-      onE2ePassphraseChange('');
-    }
-    if (onRefreshCredentials) {
-      await onRefreshCredentials();
+    try {
+      await desktopAdapter.deleteCredential(slot);
+      if (slot === 'webdav_password') {
+        onChange({ ...draft, webdavPassword: '' });
+      } else if (onE2ePassphraseChange) {
+        onE2ePassphraseChange('');
+      }
+      if (onRefreshCredentials) {
+        await onRefreshCredentials();
+      }
+      setSyncNotice({ ok: true, text: t('settings.keyCleared') });
+    } catch {
+      setSyncNotice({ ok: false, text: t('intelligence.keyringFailed') });
     }
   };
 

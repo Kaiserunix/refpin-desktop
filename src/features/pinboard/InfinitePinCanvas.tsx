@@ -1467,11 +1467,22 @@ export function InfinitePinCanvas({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const inField = isEditableTarget(e.target);
+      const modalOpen = Boolean(
+        typeof document !== 'undefined' && document.querySelector('dialog[open]'),
+      );
+      if (modalOpen) return;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusInExternalControl = Boolean(
+        activeEl &&
+          activeEl !== document.body &&
+          activeEl !== document.documentElement &&
+          !paneRef.current?.contains(activeEl),
+      );
 
       if (e.code === 'Space' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (
           isInteractiveElement(e.target) ||
-          isInteractiveElement(typeof document !== 'undefined' ? document.activeElement : null)
+          isInteractiveElement(activeEl)
         ) {
           return;
         }
@@ -1486,13 +1497,19 @@ export function InfinitePinCanvas({
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !inField) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'z' &&
+        !e.shiftKey &&
+        !inField &&
+        !focusInExternalControl
+      ) {
         e.preventDefault();
         performUndo();
         return;
       }
 
-      if (!inField && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (!inField && !focusInExternalControl && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (e.key === 'Delete' || e.key === 'Backspace') {
           if (selectedEdgeId) {
             e.preventDefault();
@@ -1642,12 +1659,20 @@ export function InfinitePinCanvas({
         latestWorld = toWorld(m.clientX, m.clientY);
       };
 
-      const onUp = () => {
+      const cleanupMarquee = () => {
         delete vpEl.dataset.marquee;
         mqEl.style.display = 'none';
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+      };
+
+      const onCancel = () => {
+        cleanupMarquee();
+      };
+
+      const onUp = () => {
+        cleanupMarquee();
 
         const minX = Math.min(startWorld.x, latestWorld.x);
         const maxX = Math.max(startWorld.x, latestWorld.x);
@@ -1679,7 +1704,7 @@ export function InfinitePinCanvas({
 
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+      window.addEventListener('pointercancel', onCancel);
     },
     [toWorld, worldCards, getCardFallbackRect],
   );
@@ -1852,12 +1877,29 @@ export function InfinitePinCanvas({
         edgesLayerRef.current?.syncEdges(overrides);
       };
 
-      const onUp = () => {
+      const cleanupCardDrag = () => {
         if (paneRef.current) delete paneRef.current.dataset.draggingCard;
         activeInteractionCountRef.current = Math.max(0, activeInteractionCountRef.current - 1);
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+      };
+
+      const onCancel = () => {
+        cleanupCardDrag();
+        const reverted = new Map<string, { x: number; y: number }>();
+        for (const snap of snapshots) {
+          if (snap.el) {
+            snap.el.style.left = `${snap.origX}px`;
+            snap.el.style.top = `${snap.origY}px`;
+          }
+          reverted.set(snap.id, { x: snap.origX, y: snap.origY });
+        }
+        edgesLayerRef.current?.syncEdges(reverted);
+      };
+
+      const onUp = () => {
+        cleanupCardDrag();
 
         if (dx !== 0 || dy !== 0) {
           const moveLabel = t('canvas.undoMove', { title: pinTitle(item) });
@@ -1894,7 +1936,7 @@ export function InfinitePinCanvas({
 
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+      window.addEventListener('pointercancel', onCancel);
     },
     [
       scope,
@@ -2082,11 +2124,32 @@ export function InfinitePinCanvas({
       edgesLayerRef.current?.syncEdges(overrides);
     };
 
-    const onUp = () => {
+    const cleanupGroupDrag = () => {
       activeInteractionCountRef.current = Math.max(0, activeInteractionCountRef.current - 1);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+
+    const onCancel = () => {
+      cleanupGroupDrag();
+      if (groupEl) {
+        groupEl.style.left = `${group.x}px`;
+        groupEl.style.top = `${group.y}px`;
+      }
+      const reverted = new Map<string, { x: number; y: number }>();
+      for (const member of members) {
+        if (member.el) {
+          member.el.style.left = `${member.origX}px`;
+          member.el.style.top = `${member.origY}px`;
+        }
+        reverted.set(member.id, { x: member.origX, y: member.origY });
+      }
+      edgesLayerRef.current?.syncEdges(reverted);
+    };
+
+    const onUp = () => {
+      cleanupGroupDrag();
 
       if (dx !== 0 || dy !== 0) {
         const memberIds = members.map((m) => m.id);
@@ -2105,7 +2168,7 @@ export function InfinitePinCanvas({
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   const handleUngroup = (group: CanvasGroup) => {

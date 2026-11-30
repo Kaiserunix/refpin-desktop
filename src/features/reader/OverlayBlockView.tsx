@@ -388,7 +388,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   }, [hasSegments, hasTranslated, citations, block.rect]);
 
   const { visualUnits, mathUnits, rubyCount, citationCount, rubySignature } = useMemo(() => {
-    if (block.segments?.length) {
+    if (!isStreaming && block.segments?.length) {
       let total = 0;
       let mathTotal = 0;
       let count = 0;
@@ -445,7 +445,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         rubySignature: `${rubyTermMode}:${count}:${rtChars}`,
       };
     }
-    let total = measureVisualEmUnits(block.translated ?? block.text);
+    let total = measureVisualEmUnits(displayText) + (isStreaming ? 0.6 : 0);
     for (const cite of trailingCitations) {
       total += measureVisualEmUnits(cite.rawText) * 0.9 + 0.9;
     }
@@ -457,9 +457,9 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       rubySignature: `${rubyTermMode}:0:0`,
     };
   }, [
+    isStreaming,
+    displayText,
     block.segments,
-    block.translated,
-    block.text,
     isEffectiveHeading,
     rubyTermMode,
     trailingCitations,
@@ -509,7 +509,8 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     ],
   );
 
-  const fitKey = `${block.id}|${slotW.toFixed(1)}x${slotH.toFixed(1)}|${(block.translated ?? '').length}|${block.segments?.length ?? 0}|${rubySignature}|${trailingCitations.length}|${canonicalTarget.fontSize.toFixed(2)}@${canonicalTarget.lineHeight.toFixed(2)}`;
+  const streamFitBucket = isStreaming ? Math.floor((streamingText?.length ?? 0) / 18) : -1;
+  const fitKey = `${block.id}|${slotW.toFixed(1)}x${slotH.toFixed(1)}|${(block.translated ?? '').length}|s${streamFitBucket}|${block.segments?.length ?? 0}|${rubySignature}|${trailingCitations.length}|${canonicalTarget.fontSize.toFixed(2)}@${canonicalTarget.lineHeight.toFixed(2)}`;
   const [solvedFit, setSolvedFit] = useState<FitSolution | null>(null);
 
   // Stage 2: Synchronous DOM layout measurement refinement to guarantee zero clipping/overflow

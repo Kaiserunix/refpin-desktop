@@ -673,6 +673,13 @@ describe('LandingView & Unified Settings UI', () => {
       .mockResolvedValue({ status: 0, ok: false, data: null, body: '' });
     usePreferencesStore.setState({
       translateProfile: { ...DEFAULT_TRANSLATE_PROFILE, providerKind: 'openai_compat', apiKey: '' },
+      credentialStatus: {
+        llmApiKey: false,
+        externalParserToken: false,
+        webdavPassword: false,
+        syncE2ePassphrase: false,
+        semanticScholarApiKey: false,
+      },
     });
     const mockTranslation = {
       blocksByPage: {},

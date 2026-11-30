@@ -493,34 +493,34 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       open={open}
       onClose={onClose}
       titleId={titleId}
-      className="w-[min(36rem,94vw)] overflow-hidden"
+      className="w-[min(46rem,94vw)] overflow-hidden"
     >
-      <form noValidate onSubmit={handleSave} className="flex max-h-[85vh] flex-col text-xs text-paper-ink">
-        {/* Pinned Header + Unified 3-Section Settings Tabs */}
-        <div className="shrink-0 px-5 pt-4">
-          {/* Header aligned with RefPin Logo D optical design language */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <RefPinLogoMark variant="micro" className="h-5 w-5" />
-              <h1 id={titleId} className="text-sm font-semibold tracking-tight text-paper-ink">
-                {t('settings.dialogTitle')}
-              </h1>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t('common.close')}
-              className="rounded-lg p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
-            >
-              <X className="h-4 w-4" />
-            </button>
+      <form noValidate onSubmit={handleSave} className="flex h-[min(41rem,85vh)] max-h-[85vh] flex-col text-xs text-paper-ink">
+        {/* Pinned Top Bar: Optical Emblem + Title + Close */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--hairline)] px-5 py-3">
+          <div className="flex items-center gap-2">
+            <RefPinLogoMark variant="micro" className="h-5 w-5" />
+            <h1 id={titleId} className="text-sm font-semibold tracking-tight text-paper-ink">
+              {t('settings.dialogTitle')}
+            </h1>
           </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('common.close')}
+            className="rounded-lg p-1 text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
 
-          {/* Unified 4-Section Settings Tabs (single-row scrollable, shape-indicated via aria-selected) */}
+        {/* Two-Pane Settings Studio: Left Sidebar Nav + Right Scrollable Content */}
+        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <div
             role="tablist"
-            aria-label={t('settings.dialogTitle')}
-            className="mt-2.5 flex items-center gap-1 overflow-x-auto border-b border-[color:var(--hairline)]"
+            aria-orientation="vertical"
+            aria-label={t('settings.sectionNav')}
+            className="flex shrink-0 gap-1 overflow-x-auto border-b border-[color:var(--hairline)] bg-[var(--hover-wash)]/55 px-3 py-2 sm:w-[164px] sm:flex-col sm:overflow-x-visible sm:border-b-0 sm:border-r sm:px-2.5 sm:py-3"
           >
             {(
               [
@@ -553,10 +553,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
               const active = sectionTab === id;
               const onSectionTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
                 let nextIdx: number | null = null;
-                if (event.key === 'ArrowRight') nextIdx = (idx + 1) % list.length;
-                else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + list.length) % list.length;
-                else if (event.key === 'Home') nextIdx = 0;
-                else if (event.key === 'End') nextIdx = list.length - 1;
+                if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+                  nextIdx = (idx + 1) % list.length;
+                } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+                  nextIdx = (idx - 1 + list.length) % list.length;
+                } else if (event.key === 'Home') {
+                  nextIdx = 0;
+                } else if (event.key === 'End') {
+                  nextIdx = list.length - 1;
+                }
                 if (nextIdx === null) return;
                 event.preventDefault();
                 setSectionTab(list[nextIdx].id);
@@ -576,13 +581,14 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   onClick={() => setSectionTab(id)}
                   onKeyDown={onSectionTabKeyDown}
                   className={clsx(
-                    'refpin-tab-btn inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2 text-xs transition-colors',
+                    'refpin-tab-btn relative inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
                     active
-                      ? 'font-medium text-paper-ink'
-                      : 'text-paper-muted hover:text-paper-ink',
+                      ? 'bg-paper-card font-medium text-paper-ink shadow-sm'
+                      : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                   )}
                 >
                   <Icon
+                    aria-hidden="true"
                     className={clsx(
                       'h-3.5 w-3.5 shrink-0',
                       active ? 'text-paper-gold' : 'text-paper-muted',
@@ -593,10 +599,9 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
               );
             })}
           </div>
-        </div>
 
-        {/* Scrollable Middle Tab Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-3">
+          {/* Scrollable Right Settings Body */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3.5">
 
         <div
           role="tabpanel"
@@ -609,10 +614,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
               onChange={setLayoutDraft}
               hasStoredToken={credentialStatus.externalParserToken}
               onClearStoredToken={async () => {
-                await desktopAdapter.deleteCredential('external_parser_token').catch(() => {});
-                setLayoutDraft((prev) => ({ ...prev, externalApiKey: '' }));
-                await refreshCredentialStatus();
-                showToast(t('settings.keyCleared'));
+                try {
+                  await desktopAdapter.deleteCredential('external_parser_token');
+                  setLayoutDraft((prev) => ({ ...prev, externalApiKey: '' }));
+                  await refreshCredentialStatus();
+                  setValidationError(null);
+                  showToast(t('settings.keyCleared'));
+                } catch {
+                  setValidationError(t('intelligence.keyringFailed'));
+                }
               }}
             />
           )}
@@ -632,10 +642,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                 ezproxyError={searchEzproxyError}
                 onClearEzproxyError={() => setSearchEzproxyError(null)}
                 onClearStoredS2Key={async () => {
-                  await desktopAdapter.deleteCredential('semantic_scholar_api_key').catch(() => {});
-                  setSearchDraft((prev) => ({ ...prev, semanticScholarApiKey: '' }));
-                  await refreshCredentialStatus();
-                  showToast(t('settings.keyCleared'));
+                  try {
+                    await desktopAdapter.deleteCredential('semantic_scholar_api_key');
+                    setSearchDraft((prev) => ({ ...prev, semanticScholarApiKey: '' }));
+                    await refreshCredentialStatus();
+                    setValidationError(null);
+                    showToast(t('settings.keyCleared'));
+                  } catch {
+                    setValidationError(t('intelligence.keyringFailed'));
+                  }
                 }}
               />
               {open && desktopAdapter.isDesktop() && <LocalLibrarySettings />}
@@ -851,14 +866,18 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
                   {(draft.apiKey || credentialStatus.llmApiKey) && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setDraft((prev) => ({ ...prev, apiKey: '' }));
-                        if (desktopAdapter.isDesktop()) {
-                          void desktopAdapter
-                            .deleteCredential('llm_api_key')
-                            .catch(() => {})
-                            .then(() => refreshCredentialStatus());
+                      onClick={async () => {
+                        if (desktopAdapter.isDesktop() && credentialStatus.llmApiKey) {
+                          try {
+                            await desktopAdapter.deleteCredential('llm_api_key');
+                            await refreshCredentialStatus();
+                          } catch {
+                            setValidationError(t('intelligence.keyringFailed'));
+                            return;
+                          }
                         }
+                        setDraft((prev) => ({ ...prev, apiKey: '' }));
+                        setValidationError(null);
                         showToast(t('settings.keyCleared'));
                       }}
                       className="shrink-0 text-[10.5px] text-paper-goldtext hover:underline"
@@ -990,16 +1009,6 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         {draft.providerKind === 'deterministic_eval' && (
           <div className="mt-3 rounded-xl border border-[color:var(--amber-line)] bg-[var(--amber-soft)] p-3">
             <p className="leading-relaxed text-paper-ink">{t('translate.evalPreviewHint')}</p>
-          </div>
-        )}
-
-        {validationError && (
-          <div
-            role="alert"
-            data-settings-validation-error="true"
-            className="mt-3 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-paper-ink"
-          >
-            {validationError}
           </div>
         )}
 
@@ -1272,6 +1281,18 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         )}
         </div>
         </div>
+        </div>
+
+        {/* Shared Validation Alert (always visible regardless of active section tab) */}
+        {validationError && (
+          <div
+            role="alert"
+            data-settings-validation-error="true"
+            className="mx-5 mb-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] leading-relaxed text-paper-ink"
+          >
+            {validationError}
+          </div>
+        )}
 
         {/* Pinned Right-Aligned Footer Actions */}
         <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[color:var(--hairline)] px-5 py-3">

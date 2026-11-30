@@ -832,6 +832,15 @@ select:focus-visible,
   border-radius: 999px;
 }
 
+@media (min-width: 640px) {
+  [aria-orientation='vertical'] > .refpin-tab-btn[aria-selected='true']::after {
+    inset-inline: 0 auto;
+    inset-block: 7px;
+    border-block-end: 0;
+    border-inline-start: 2.5px solid rgb(var(--paper-gold-rgb));
+  }
+}
+
 /* =====================================================================
    v3 Quiet Optical Utility Surfaces & Infinite Canvas Primitives
    ===================================================================== */

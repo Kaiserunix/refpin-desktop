@@ -47,6 +47,8 @@ import {
 
 export interface DesktopTranslationController {
   blocksByPage: Record<number, TranslatedBlock[]>;
+  streamingBlocks?: Record<string, string>;
+  pipelinePhase?: 'idle' | 'terms' | 'streaming' | 'polishing' | 'done';
   donePages: number;
   running: boolean;
   error: string | null;

@@ -57,8 +57,16 @@ import {
   type ReaderFlowItem,
 } from './ReaderAssetCard';
 
+export interface ReflowVisibleAnchor {
+  pageNumber: number;
+  blockId?: string;
+  rect?: NormalizedRect;
+  offsetRatio?: number;
+}
+
 export interface ReflowReaderHandle {
   scrollToPage: (pageNumber: number, rect?: NormalizedRect) => void;
+  getVisibleAnchor?: () => ReflowVisibleAnchor | null;
 }
 
 export interface ReflowReaderViewProps {
@@ -163,6 +171,7 @@ interface ReaderParagraphBlockProps {
   block: TranslatedBlock;
   isPageTitle: boolean;
   isHighlighted: boolean;
+  streamingText?: string;
   readerSourceMode: ReaderSourceMode;
   rubyTermMode: RubyTermMode;
   isExpandedOriginal: boolean;
@@ -181,6 +190,7 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
   block,
   isPageTitle,
   isHighlighted,
+  streamingText,
   readerSourceMode,
   rubyTermMode,
   isExpandedOriginal,
@@ -196,16 +206,22 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
 }: ReaderParagraphBlockProps) {
   const { t } = useI18n();
 
-  const hasTranslated = Boolean(block.translated && block.translated.trim().length > 0);
-  const differsFromSource = differsFromSourceText(block.text, block.translated);
+  const isStreamingBlock = Boolean(streamingText && streamingText.length > 0);
+  const isAuthor = block.blockRole === 'author';
+  const isFootnote = block.blockRole === 'footnote';
+  const isEffectiveHeading = Boolean(isPageTitle || block.isHeading);
+  const hasTranslated = Boolean(
+    !isAuthor && ((block.translated && block.translated.trim().length > 0) || isStreamingBlock),
+  );
+  const differsFromSource = !isAuthor && differsFromSourceText(block.text, block.translated);
   const showOriginal =
     differsFromSource &&
     (readerSourceMode === 'bilingual' || isExpandedOriginal);
   const canToggleOriginal = differsFromSource && readerSourceMode === 'translated';
 
   const headingSegments = useMemo(
-    () => (block.isHeading ? sanitizeHeadingSegments(block.segments) : block.segments),
-    [block.isHeading, block.segments],
+    () => (isEffectiveHeading ? sanitizeHeadingSegments(block.segments) : block.segments),
+    [isEffectiveHeading, block.segments],
   );
 
   const handleRichMentionClick = useCallback(
@@ -250,12 +266,17 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
     [block, glossaryMap, onTermClick],
   );
 
-  const richContent = (
+  const richContent = isStreamingBlock ? (
+    <>
+      <span>{streamingText}</span>
+      <span aria-hidden="true" className="refpin-stream-caret" />
+    </>
+  ) : (
     <OverlayRichText
       text={hasTranslated ? block.translated! : block.text}
       segments={hasTranslated ? headingSegments : undefined}
-      rubyTermMode={block.isHeading ? 'off' : rubyTermMode}
-      isHeading={block.isHeading}
+      rubyTermMode={isEffectiveHeading || isFootnote ? 'off' : rubyTermMode}
+      isHeading={isEffectiveHeading}
       blockContext={{
         pageNumber: block.pageNumber,
         blockId: block.id,
@@ -272,35 +293,62 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
 
   const subHeading = block.isHeading && !isPageTitle && isSubsectionHeading(block.text);
 
+  if (isAuthor) {
+    return (
+      <div
+        data-reader-block-id={block.id}
+        data-reader-block-kind="author"
+        className={clsx(
+          'rounded-lg px-2.5 py-1.5 text-center transition-colors',
+          isHighlighted && 'bg-[var(--amber-soft)] ring-1 ring-[var(--amber-line)]',
+        )}
+      >
+        <p className="font-sans text-[12.5px] leading-[1.55] text-[var(--paper-ink-2)]">
+          {block.text}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div
       data-reader-block-id={block.id}
       data-reader-block-kind={
-        isPageTitle ? 'title' : block.isHeading ? 'heading' : block.isCaption ? 'caption' : 'body'
+        isPageTitle
+          ? 'title'
+          : isFootnote
+            ? 'footnote'
+            : block.isHeading
+              ? 'heading'
+              : block.isCaption
+                ? 'caption'
+                : 'body'
       }
       onClick={handleContainerClick}
       className={clsx(
         'group/para relative rounded-lg transition-all',
         isPageTitle
-          ? 'mb-6 mt-1 px-2 py-1'
-          : block.isHeading
-            ? subHeading
-              ? 'mb-2.5 mt-6 px-1 py-0.5'
-              : 'mb-3 mt-7 px-1 py-0.5'
-            : block.isCaption
-              ? 'my-3 border-l-2 border-[var(--hairline-strong)] pl-3.5 py-0.5'
-              : 'mb-4 px-1 py-0.5',
+          ? 'mb-4 mt-2 px-2 py-1'
+          : isFootnote
+            ? 'my-2 border-l border-[var(--hairline-strong)] pl-3 py-0.5'
+            : block.isHeading
+              ? subHeading
+                ? 'mb-2.5 mt-6 px-1 py-0.5'
+                : 'mb-3 mt-7 px-1 py-0.5'
+              : block.isCaption
+                ? 'my-3 border-l-2 border-[var(--hairline-strong)] pl-3.5 py-0.5'
+                : 'mb-4 px-1 py-0.5',
         isHighlighted && 'bg-[var(--amber-soft)] ring-1 ring-[var(--amber-line)]',
       )}
     >
-      {/* Inline hover/focus control strip in Translated-only mode */}
+      {/* Floating micro-toolbar on hover/focus (consumes zero vertical gap while idle) */}
       {(canToggleOriginal || block.error) && (
         <div
           className={clsx(
-            'mb-1 flex items-center justify-end gap-1.5 transition-opacity',
+            'flex items-center justify-end gap-1.5 transition-opacity',
             isExpandedOriginal || block.error
-              ? 'opacity-100'
-              : 'opacity-0 group-hover/para:opacity-100 group-focus-within/para:opacity-100',
+              ? 'mb-1 opacity-100'
+              : 'pointer-events-none absolute right-1 top-0 z-10 -translate-y-1/2 rounded-md border border-[var(--hairline)] bg-paper-card/95 px-1 py-0.5 opacity-0 shadow-sm backdrop-blur-sm group-hover/para:pointer-events-auto group-hover/para:opacity-100 group-focus-within/para:pointer-events-auto group-focus-within/para:opacity-100',
           )}
         >
           {block.error && (
@@ -353,9 +401,13 @@ const ReaderParagraphBlock = memo(function ReaderParagraphBlock({
 
       {/* Main editorial typography block */}
       {isPageTitle ? (
-        <h1 className="text-center font-serif text-[1.45rem] font-semibold leading-snug tracking-tight text-paper-ink">
+        <h1 className="text-center font-serif text-[1.48rem] font-semibold leading-snug tracking-tight text-paper-ink">
           {richContent}
         </h1>
+      ) : isFootnote ? (
+        <p className="font-sans text-[11.5px] leading-[1.6] text-paper-muted/85">
+          {richContent}
+        </p>
       ) : block.isHeading ? (
         subHeading ? (
           <h3 className="text-left font-serif text-[1.06rem] font-semibold leading-snug tracking-tight text-paper-ink/95">
@@ -407,6 +459,7 @@ interface ReaderPageSectionProps {
   pageNumber: number;
   isTopVisiblePage: boolean;
   flowItems: ReaderFlowItem[];
+  streamingBlocks?: Record<string, string>;
   isObserved: boolean;
   isExtracting: boolean;
   isTranslationRunning: boolean;
@@ -421,6 +474,7 @@ interface ReaderPageSectionProps {
   onToggleOriginal: (blockId: string) => void;
   onRetryBlock: (pageNumber: number, blockId: string) => void;
   onLocateInPdf: (page: number, rect?: NormalizedRect) => void;
+  onLocatePageInPdf: (page: number) => void;
   onPinAsset: (asset: PaperAsset) => void;
   onExplainAsset: (asset: PaperAsset) => void;
   onMentionHover: (mention: ReaderMention, el: HTMLElement) => void;
@@ -433,6 +487,7 @@ const ReaderPageSection = memo(function ReaderPageSection({
   pageNumber,
   isTopVisiblePage,
   flowItems,
+  streamingBlocks,
   isObserved,
   isExtracting,
   isTranslationRunning,
@@ -447,6 +502,7 @@ const ReaderPageSection = memo(function ReaderPageSection({
   onToggleOriginal,
   onRetryBlock,
   onLocateInPdf,
+  onLocatePageInPdf,
   onPinAsset,
   onExplainAsset,
   onMentionHover,
@@ -456,15 +512,44 @@ const ReaderPageSection = memo(function ReaderPageSection({
 }: ReaderPageSectionProps) {
   const { t } = useI18n();
 
-  // Detect Page 1 title block (first heading near top of page 1)
+  // Prefer parser-identified front-matter title; fall back to first top heading for synthetic inputs
   const page1TitleId = useMemo(() => {
     if (pageNumber !== 1) return null;
+    const explicitTitle = flowItems.find(
+      (item): item is Extract<ReaderFlowItem, { kind: 'block' }> =>
+        item.kind === 'block' && item.block.blockRole === 'title',
+    );
+    if (explicitTitle) return explicitTitle.id;
     const candidate = flowItems.find(
       (item): item is Extract<ReaderFlowItem, { kind: 'block' }> =>
-        item.kind === 'block' && item.block.isHeading && item.block.rect.y < 0.28,
+        item.kind === 'block' &&
+        item.block.isHeading &&
+        item.block.blockRole !== 'footnote' &&
+        item.block.rect.y < 0.28,
     );
     return candidate?.id ?? null;
   }, [pageNumber, flowItems]);
+
+  // Group consecutive page-1 author blocks into a balanced editorial byline grid
+  const groupedItems = useMemo(() => {
+    const out: Array<
+      | { kind: 'single'; item: ReaderFlowItem }
+      | { kind: 'authors'; id: string; items: Extract<ReaderFlowItem, { kind: 'block' }>[] }
+    > = [];
+    for (const item of flowItems) {
+      if (item.kind === 'block' && item.block.blockRole === 'author') {
+        const last = out.at(-1);
+        if (last && last.kind === 'authors') {
+          last.items.push(item);
+        } else {
+          out.push({ kind: 'authors', id: `authors:${item.id}`, items: [item] });
+        }
+      } else {
+        out.push({ kind: 'single', item });
+      }
+    }
+    return out;
+  }, [flowItems]);
 
   return (
     <section
@@ -481,7 +566,7 @@ const ReaderPageSection = memo(function ReaderPageSection({
           <button
             type="button"
             data-reader-page-locate={pageNumber}
-            onClick={() => onLocateInPdf(pageNumber)}
+            onClick={() => onLocatePageInPdf(pageNumber)}
             title={t('readerMode.locatePdf', { page: pageNumber })}
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] font-medium text-paper-muted transition hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
           >
@@ -503,7 +588,7 @@ const ReaderPageSection = memo(function ReaderPageSection({
             <button
               type="button"
               data-reader-page-locate={pageNumber}
-              onClick={() => onLocateInPdf(pageNumber)}
+              onClick={() => onLocatePageInPdf(pageNumber)}
               title={t('readerMode.locatePdf', { page: pageNumber })}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-paper-muted transition hover:bg-[var(--hover-wash)] hover:text-paper-goldtext"
             >
@@ -518,7 +603,38 @@ const ReaderPageSection = memo(function ReaderPageSection({
       {/* Page content */}
       {flowItems.length > 0 ? (
         <div>
-          {flowItems.map((item) => {
+          {groupedItems.map((entry) => {
+            if (entry.kind === 'authors') {
+              return (
+                <div
+                  key={entry.id}
+                  data-reader-author-grid="true"
+                  className="mb-6 grid grid-cols-1 gap-x-4 gap-y-2 border-y border-[var(--hairline)] py-3.5 sm:grid-cols-2 md:grid-cols-3"
+                >
+                  {entry.items.map((item) => (
+                    <ReaderParagraphBlock
+                      key={item.id}
+                      block={item.block}
+                      isPageTitle={false}
+                      isHighlighted={highlightedItemId === item.id}
+                      readerSourceMode={readerSourceMode}
+                      rubyTermMode={rubyTermMode}
+                      isExpandedOriginal={false}
+                      isRetrying={false}
+                      isTranslationRunning={isTranslationRunning}
+                      glossaryMap={glossaryMap}
+                      onToggleOriginal={onToggleOriginal}
+                      onRetryBlock={onRetryBlock}
+                      onMentionHover={onMentionHover}
+                      onMentionLeave={onMentionLeave}
+                      onMentionClick={onMentionClick}
+                      onTermClick={onTermClick}
+                    />
+                  ))}
+                </div>
+              );
+            }
+            const { item } = entry;
             if (item.kind === 'asset') {
               return (
                 <ReaderAssetCard
@@ -548,6 +664,9 @@ const ReaderPageSection = memo(function ReaderPageSection({
                 block={item.block}
                 isPageTitle={item.id === page1TitleId}
                 isHighlighted={highlightedItemId === item.id}
+                streamingText={
+                  item.block.blockHash ? streamingBlocks?.[item.block.blockHash] : undefined
+                }
                 readerSourceMode={readerSourceMode}
                 rubyTermMode={rubyTermMode}
                 isExpandedOriginal={Boolean(expandedOriginalIds[item.id])}
@@ -603,6 +722,7 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
     const readerSourceMode = useLayoutStore((s) => s.readerSourceMode);
     const setReaderSourceMode = useLayoutStore((s) => s.setReaderSourceMode);
     const translateProfile = usePreferencesStore((s) => s.translateProfile);
+    const credentialStatus = usePreferencesStore((s) => s.credentialStatus);
 
     const scrollRef = useRef<HTMLDivElement>(null);
     const sheetRef = useRef<HTMLElement>(null);
@@ -961,12 +1081,63 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
       [totalPages, markPagesObserved, onPageChange],
     );
 
+    const getVisibleAnchor = useCallback((): ReflowVisibleAnchor | null => {
+      const container = scrollRef.current;
+      if (!container) return { pageNumber: lastReportedPageRef.current };
+      const cRect = container.getBoundingClientRect();
+      const readingY = cRect.top + 96;
+      const nodes = container.querySelectorAll<HTMLElement>('[data-reader-block-id]');
+      let chosen: HTMLElement | null = null;
+      for (const node of nodes) {
+        const rect = node.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        if (rect.top <= readingY && rect.bottom >= readingY) {
+          chosen = node;
+          break;
+        }
+        if (rect.top <= readingY) {
+          chosen = node;
+        } else if (!chosen) {
+          chosen = node;
+          break;
+        }
+      }
+      if (!chosen) return { pageNumber: lastReportedPageRef.current };
+      const blockId = chosen.dataset.readerBlockId;
+      const sectionEl = chosen.closest<HTMLElement>('[data-reader-page]');
+      const pageNumber = Number(sectionEl?.dataset.readerPage) || lastReportedPageRef.current;
+      const pageItems = flowByPageRef.current[pageNumber] ?? [];
+      const item = pageItems.find((entry) => entry.id === blockId);
+      const bRect = chosen.getBoundingClientRect();
+      const offsetRatio =
+        bRect.height > 0 ? Math.max(0, Math.min(1, (readingY - bRect.top) / bRect.height)) : 0;
+      return {
+        pageNumber,
+        blockId,
+        rect: item?.rect,
+        offsetRatio,
+      };
+    }, []);
+
+    const handleLocatePageInPdf = useCallback(
+      (pageNumber: number) => {
+        const anchor = getVisibleAnchor();
+        if (anchor && anchor.pageNumber === pageNumber && anchor.rect) {
+          onLocateInPdf(pageNumber, anchor.rect);
+          return;
+        }
+        onLocateInPdf(pageNumber);
+      },
+      [getVisibleAnchor, onLocateInPdf],
+    );
+
     useImperativeHandle(
       ref,
       () => ({
         scrollToPage,
+        getVisibleAnchor,
       }),
-      [scrollToPage],
+      [scrollToPage, getVisibleAnchor],
     );
 
     const alignToTargetPageTop = useCallback(
@@ -1057,7 +1228,26 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
       [retryingIds, translation],
     );
 
-    const configured = isProfileReadyForTranslation(translateProfile);
+    // Release initial page-top settling anchor when a keyboard reader navigates the document
+    useEffect(() => {
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (
+          event.key === 'ArrowDown' ||
+          event.key === 'ArrowUp' ||
+          event.key === 'PageDown' ||
+          event.key === 'PageUp' ||
+          event.key === 'Home' ||
+          event.key === 'End' ||
+          event.key === ' '
+        ) {
+          userScrolledRef.current = true;
+        }
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, []);
+
+    const configured = isProfileReadyForTranslation(translateProfile, credentialStatus.llmApiKey);
     const hasAnyTranslatedBlocks = useMemo(
       () =>
         Object.values(translation.blocksByPage).some((pageBlocks) =>
@@ -1277,6 +1467,7 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
                   pageNumber={pageNumber}
                   isTopVisiblePage={!showStandaloneHeader && pageNumber === visiblePage}
                   flowItems={flowByPage[pageNumber] ?? []}
+                  streamingBlocks={translation.streamingBlocks}
                   isObserved={observedPages.has(pageNumber) || Array.isArray(translation.blocksByPage[pageNumber])}
                   isExtracting={extractingSet.has(pageNumber)}
                   isTranslationRunning={translation.running}
@@ -1291,6 +1482,7 @@ export const ReflowReaderView = forwardRef<ReflowReaderHandle, ReflowReaderViewP
                   onToggleOriginal={handleToggleOriginal}
                   onRetryBlock={handleRetryBlock}
                   onLocateInPdf={onLocateInPdf}
+                  onLocatePageInPdf={handleLocatePageInPdf}
                   onPinAsset={onPinAsset}
                   onExplainAsset={onExplainAsset}
                   onMentionHover={onMentionHover}
