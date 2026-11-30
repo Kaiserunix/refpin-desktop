@@ -97,7 +97,7 @@ fn migrate_to_v4(tx: &Connection) -> BackendResult<()> {
         }
         backfill_note_timestamps(tx, table)?;
     }
-    tx.execute_batch(include_str!("phase1.sql"))
+    tx.execute_batch(include_str!("canvas_pages.sql"))
         .map_err(sqlite_io("create canvas and page tables"))?;
     canvas::migrate_legacy(tx, false)?;
     // Preserve existing FTS rows, including snippets without a corresponding source row.

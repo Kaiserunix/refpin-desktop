@@ -7,7 +7,7 @@ pub use layout_cache::LayoutCacheKey;
 mod pages;
 mod papers;
 #[cfg(test)]
-mod phase1_tests;
+mod canvas_pages_tests;
 use crate::schema::{FullTextSearchHitDto, PaperTermRecordDto};
 use crate::{BackendError, BackendResult};
 pub(crate) use canvas::merge_legacy_canvases;
