@@ -1,55 +1,101 @@
-# RefPin Desktop · 浮页（Windows 桌面版）
+# RefPin Desktop · 浮页（Windows v0.1.0）
 
-面向 Windows 的**小而美双语学术精读器**，重构自开源项目 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证）。
+面向 Windows 的**极简光学双语学术阅读与无限画布工作台**，基于开源项目 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证）以 **Tauri v2 + Rust + SQLite + WebView2** 深度重构为原生桌面端（NSIS 安装包仅 **7.84 MiB**，零 Electron 冗余）。
 
-## 产品定位与设计边界
+> A local-first, minimalist Windows desktop academic PDF reader and infinite pin canvas built on **Tauri v2 + Rust + SQLite**, ported and expanded from [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin) (MIT).
 
-- **是什么**：双击即开的 Windows 学术精读器，聚焦两大核心能力：
-  1. **引用不翻页 & 空间对照**：悬停/点击正文中的 `Fig.`、`Table`、`Eq.`、`[ref]`、缩写术语就地预览，并可钉入右侧钉板并排对照、一键跳回原行；
-  2. **一等公民双语翻译**：支持 **原位译文覆盖** 与 **右侧流式双语伴读**，自动注入论文术语表保持专业名词统一，译文按段落哈希永久缓存于本地 **SQLite**（二次打开秒出、不重复计费），并发批量调度，支持 BYOK（DeepSeek / 硅基流动 / OpenAI）与本地 Ollama。
-- **轻量出口**：一键复制 Markdown 笔记或导出含 2.5× 高清裁切图表的 ZIP 包，可直接喂给 AI 制作 PPT 或研究汇报。
-- **明确不做什么**：不做通用 PDF 编辑/合并/签章工具，不做重型文献库（不替代 Zotero），不维护臃肿的浏览器扩展多端副本。
+---
 
-## 技术架构
+## 视觉与核心特性预览 · Feature Showcase
 
-- **桌面宿主**：Tauri v2（Rust + Windows WebView2），支持 `.pdf` 文件关联、单实例多标签页唤起、零拷贝二进制读取、无 CORS 限制的 HTTP 代理与本地 SQLite（WAL 模式）。
-- **核心引擎**：复用并保留上游经过验证的 `src/engine/`（PDF.js 4.8 解析、双通道引用识别、术语抽取、回链、自动裁图）与 `eval/` 引用评测集。
-- **前端架构**：React 18 + TypeScript + Tailwind CSS + 按域拆分的 Zustand Stores（`tabsStore`、`preferencesStore`、`layoutStore`、`overlayStore`），消除顶层高频重渲染与拖拽同步落盘卡顿。
+### 1. Logo D 极简光学首页 & 五源全网学术检索（Spotlight）
+无需离开桌面端即可并发聚合 **OpenAlex + Semantic Scholar + arXiv + Crossref + Unpaywall** 五大开放学术索引（零额外 Rust 依赖，Rust `std::thread::scope` 真并行）；支持关键词/精确 DOI 检索、被引数排序、一键拉取免费 OA PDF 直接打开，付费论文支持 HTTPS 机构 EZproxy 与 Google Scholar 一键外跳。
 
-## 快速开始
+![RefPin Desktop Landing & Multi-Source Academic Search](docs/screenshots/01-landing-spotlight-scholar-light.png)
 
-需要 Node.js 20+、pnpm、Rust 工具链与 Windows WebView2（Win10/11 已自带）：
+### 2. PDF 图表直拖无限画布 & 零弹窗 3 步隐形上手
+平时 PDF 纸面零视觉噪音；鼠标悬停在论文中的 `Figure / Table / Eq.` 本体时，静默浮现裁切框与右上角「拖到画布」手柄——**单击即钉，按住向右拖在纯读模式下会自动滑开分屏并精准落位**。首次打开内置样张时在角落提供极轻的 3 步零弹窗微引导卡（完成自动打勾淡出，绝不打断阅读）。
+
+![Direct PDF Figure Hover Handle & Zero-Modal Discovery](docs/screenshots/02-figure-hover-discovery-dark.png)
+
+### 3. 双轨无限画布（Infinite Pin Canvas）
+彻底消灭读论文时“第 7 页引用了第 3 页 Figure 1，被迫上下狂翻”的痛点：支持 **纯读 / 分屏 / 全画布** 三空间步进、随页浮现的随行卡片（Ghost Follow）、四角长驻停靠（Sticky）、自由连线标注逻辑推导、双击写便签、框选多图、大图灯箱、跨篇对比桌与 `Ctrl+Z` 撤销。
+
+![Split Workspace & Infinite Pin Canvas](docs/screenshots/03-split-infinite-canvas-dark.png)
+
+### 4. 四态沉浸翻译、术语注音与引文零打断速览
+支持 **原文 / 翻译 / 精读 / 双语** 四种阅读态：翻译模式下原位覆盖排版并保留公式与图表真彩、行内术语自动注音（Ruby）、**按住 `Alt` 瞬间透视英文原文**，所有块级译文按段落哈希持久化于本地 SQLite（二次打开秒出、绝不重复计费）。点击正文金色下划线引用即时弹出速览卡，支持联网补全、复制 BibTeX、一键打开 OA PDF 或跳转 `Google Scholar ↗`。
+
+![Sepia In-Place Translation, Ruby Glosses & Citation Peek Card](docs/screenshots/04-translate-overlay-peek-sepia.png)
+
+### 5. 精读重排视图 & 术语详解面板
+针对长文深读提供重构版式的 **精读（Reflow Reader）** 模式与可联动定位的 **术语详解面板（Term Inspector）**，支持浅色 / 暖纸 / 深色三套光学护眼主题与全量中英双语切换。
+
+![Reflow Reader & Term Inspector](docs/screenshots/05-reflow-reader-terms-light.png)
+
+### 6. 四标签极简设置 & 系统凭据库（OS Keyring）安全隔离
+基于原生 `<dialog>` 实现的四标签设置面板（翻译与术语 / 版面解析 / 学术检索 / 云同步），支持 BYOK OpenAI-Compat、本地 Ollama、可选本地 ONNX 版面解析、WebDAV 同步与高校 EZproxy；所有 API Key 与密码严格存储于 Windows 系统凭据库（OS Keyring），绝不写入明文配置或日志。
+
+![Native Dialog Settings — Academic Search Tab](docs/screenshots/06-settings-academic-search-dark.png)
+
+---
+
+## 核心能力速览
+
+| 模块 | 核心特性 |
+| :--- | :--- |
+| **原生桌面宿主** | Tauri v2（Rust + Windows WebView2），安装包 7.84 MiB，单实例多标签页、`.pdf` 关联、零拷贝文件读取、无 CORS 代理 |
+| **五源全网检索** | OpenAlex + Semantic Scholar + arXiv + Crossref + Unpaywall 并行聚合、DOI 精确解析、去重排序、15m/24h 缓存、EZproxy & Google Scholar 外跳 |
+| **无限画布与钉图** | PDF 图/表/公式本体悬停直拖、纯读拖动自动滑开分屏、自由连线与分组、随行卡 + 固定角落停靠、任意区域截屏框选（`S`）、跨篇对比桌 |
+| **沉浸翻译与术语** | 原文 / 翻译 / 精读 / 双语四态、按住 `Alt` 透视原文、SQLite 段落哈希缓存、Ruby 术语注音、术语面板与 AI 伴读解释 |
+| **极简 UX 与安全** | 浅色 / 暖纸 / 深色三套护眼主题、9 组核心快捷键（进阶键收于原生 `<details>`）、OS Keyring 密钥存储、Markdown / 图文 ZIP 备份与 WebDAV 同步 |
+
+---
+
+## 快速开始 · Quick Start
+
+环境要求：Node.js 20+、pnpm、Rust 工具链、Windows WebView2（Win10/11 已内置）。
 
 ```powershell
 pnpm install
 
-# 1) 仅运行前端（浏览器快速预览）
+# 1) 浏览器快速预览前端
 pnpm dev
 
-# 2) 启动完整 Windows 桌面应用（Tauri v2 + SQLite + 本地文件直读）
+# 2) 启动完整 Tauri v2 桌面端（Rust 五源检索 + SQLite + OS Keyring）
 pnpm tauri:dev
 
-# 3) 运行单元测试与类型/构建校验
+# 3) 运行全量类型检查、前端单测（436 用例）与 Rust 单测（75 用例）
+npx tsc --noEmit
 pnpm test
-pnpm build
+cargo test --manifest-path backend/Cargo.toml --offline
+cargo test --manifest-path src-tauri/Cargo.toml --lib
 
-# 4) 打包 Windows 安装程序（NSIS / MSI）
-pnpm tauri:build
+# 4) 编译 Windows 正式安装包（NSIS .exe / MSI .msi）
+pnpm tauri build
 ```
 
-## 目录结构
+---
+
+## 目录结构 · Project Layout
 
 ```text
-RefPin-Desktop/
-├── src-tauri/               # Rust 桌面宿主：SQLite、文件读取、无 CORS HTTP、单实例多 Tab
+desktop/
+├── backend/                 # Rust 核心库：SQLite v2/FTS5、OS Keyring、五源学术聚合引擎、ONNX 版面解析、WebDAV 同步
+├── src-tauri/               # Tauri v2 桌面宿主：IPC 命令、单实例多标签、无 CORS HTTP、安全外部链接白名单
 ├── src/
-│   ├── domain/              # 桌面端领域类型与翻译配置模型
-│   ├── engine/              # PDF 解析、引用/术语/回链/裁图引擎及单元测试
+│   ├── domain/              # 桌面端领域类型与配置契约
+│   ├── engine/              # PDF 解析、双通道引用识别、术语抽取、回链、自动裁图引擎
 │   ├── platform/            # Tauri / Web 统一宿主适配层（desktopAdapter）
-│   ├── state/               # 按更新频率拆分的 Zustand Stores
-│   ├── services/            # 论文会话管理、SQLite 缓存翻译引擎、笔记/ZIP 导出、Scholar 补全
+│   ├── state/               # 按更新频率拆分的 Zustand Stores（多标签严格隔离）
+│   ├── services/            # 论文会话、SQLite 持久化翻译、学术检索辅助、笔记/ZIP 导出
 │   ├── ui/                  # 原生 <dialog> ModalDialog、ToastViewport 等基础原语
-│   └── features/            # tabs / reader / translation / pinboard / paper-index / peek
-├── eval/                    # 可复现引用识别评测集
-└── public/                  # PDF.js CMap、标准字体与内置样张
+│   └── features/            # reader / pinboard / peek / translation / terms / overlays / paper-index / tabs / annotations
+├── eval/                    # 可复现引用识别与沉浸排版评测集
+├── docs/screenshots/        # v0.1.0 特性展示截图
+└── public/                  # PDF.js CMap、标准字体与中英内置试读样张
 ```
+
+## License
+
+MIT — 继承自 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)。
