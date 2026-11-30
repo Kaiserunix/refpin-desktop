@@ -1,4 +1,7 @@
+pub(crate) mod terminology;
 mod timestamps;
+mod translations;
+pub use translations::{DraftEntry, PolishEntry, TranslationCacheKey, TranslationRecord};
 pub(crate) mod transfer;
 pub(crate) use timestamps::legacy_timestamps;
 mod canvas;
@@ -83,6 +86,7 @@ impl SqliteStorage {
 
     fn initialize(mut connection: Connection, db_path: Option<PathBuf>) -> BackendResult<Self> {
         migrations::initialize(&mut connection)?;
+        terminology::seed(&mut connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
             db_path,
@@ -122,7 +126,7 @@ impl PaperTermsStore for SqliteStorage {
         let connection = self.lock_connection()?;
         let mut statement = connection
             .prepare(
-                "SELECT paper_hash, term, translation, locked, updated_at
+                "SELECT paper_hash, term, translation, locked, updated_at, origin
                  FROM paper_terms WHERE paper_hash = ?1 ORDER BY term COLLATE NOCASE",
             )
             .map_err(sqlite_io("prepare paper terms query"))?;
@@ -134,6 +138,7 @@ impl PaperTermsStore for SqliteStorage {
                     translation: row.get(2)?,
                     locked: row.get::<_, i64>(3)? != 0,
                     updated_at: row.get(4)?,
+                    origin: row.get(5)?,
                 })
             })
             .map_err(sqlite_io("query paper terms"))?;
@@ -144,6 +149,14 @@ impl PaperTermsStore for SqliteStorage {
     fn upsert_paper_term(&self, record: &PaperTermRecordDto) -> BackendResult<()> {
         validate_nonblank("paper hash", &record.paper_hash)?;
         validate_nonblank("term", &record.term)?;
+        if record.origin.as_deref() == Some("llm") {
+            return self
+                .put_paper_terms(
+                    &record.paper_hash,
+                    &[(record.term.clone(), record.translation.clone())],
+                )
+                .map_err(BackendError::Io);
+        }
         let mut connection = self.lock_connection()?;
         let transaction = connection
             .transaction()
@@ -156,11 +169,12 @@ impl PaperTermsStore for SqliteStorage {
         }
         transaction
             .execute(
-                "INSERT INTO paper_terms (paper_hash, term, translation, locked, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, max(?5,coalesce((SELECT updated_at+1 FROM term_deletions WHERE paper_hash=?1 AND term=?2),0)))
+                "INSERT INTO paper_terms (paper_hash, term, translation, locked, updated_at, origin)
+                 VALUES (?1, ?2, ?3, ?4, max(?5,coalesce((SELECT updated_at+1 FROM term_deletions WHERE paper_hash=?1 AND term=?2),0)), 'user')
                  ON CONFLICT(paper_hash, term) DO UPDATE SET
                     translation = excluded.translation,
                     locked = excluded.locked,
+                    origin = 'user',
                     updated_at = excluded.updated_at",
                 params![
                     record.paper_hash,
@@ -744,6 +758,7 @@ mod tests {
             translation: "变换器".into(),
             locked: true,
             updated_at: 42,
+            origin: Some("user".into()),
         };
         storage.upsert_paper_term(&record).unwrap();
         assert_eq!(storage.list_paper_terms("p1").unwrap(), vec![record]);

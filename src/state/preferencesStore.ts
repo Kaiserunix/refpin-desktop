@@ -189,6 +189,9 @@ function normalizeTranslateProfile(partial?: Partial<TranslateProfile>): Transla
       typeof merged.stressFactor === 'number' && Number.isFinite(merged.stressFactor)
         ? merged.stressFactor
         : DEFAULT_TRANSLATE_PROFILE.stressFactor,
+    polishMode: merged.polishMode === 'off' || merged.polishMode === 'strong' ? merged.polishMode : 'fast',
+    streamingTranslationEnabled: merged.streamingTranslationEnabled !== false,
+    glossaryPackMirrorUrl: typeof merged.glossaryPackMirrorUrl === 'string' ? merged.glossaryPackMirrorUrl.trim() : '',
     rubyTermMode,
   };
 }

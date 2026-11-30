@@ -1,0 +1,97 @@
+nlp	Transformer	Transformer
+nlp	Transformer encoder	Transformer 编码器
+nlp	attention	注意力
+nlp	self-attention	自注意力
+nlp	multi-head attention	多头注意力
+nlp	token	词元
+nlp	embedding	嵌入表示
+nlp	token embedding	词元嵌入
+nlp	layer	网络层
+nlp	residual	残差
+nlp	residual connection	残差连接
+nlp	latent	潜在的
+nlp	ablation	消融实验
+nlp	quantization	量化
+nlp	language model	语言模型
+nlp	large language model	大语言模型
+nlp	gradient	梯度
+cv	channel	通道
+cv	kernel	卷积核
+cv	convolutional kernel	卷积核
+cv	layer	网络层
+cv	feature map	特征图
+cv	receptive field	感受野
+cv	optical flow	光流
+cv	image segmentation	图像分割
+cv	ablation	消融实验
+cv	latent space	潜在空间
+cv	image gradient	图像梯度
+cv	attention	注意力机制
+cv	manifold	流形
+cv	gradient	梯度
+cv	quantization	量化
+physics	field	场
+physics	magnetic field	磁场
+physics	flux	通量
+physics	magnetic flux	磁通量
+physics	quantization	量子化
+physics	ground state	基态
+physics	bond	化学键
+physics	band gap	带隙
+physics	phase transition	相变
+physics	energy level	能级
+physics	manifold	流形
+physics	latent heat	潜热
+ee_power	transformer	变压器
+ee_power	transformer winding	变压器绕组
+ee_power	bus	母线
+ee_power	inverter	逆变器
+ee_power	substation	变电站
+ee_power	microgrid	微电网
+ee_power	reactive power	无功功率
+ee_power	active power	有功功率
+ee_power	power grid	电网
+ee_power	load flow	潮流
+ee_power	magnetic flux	磁通量
+ee_power	flux linkage	磁链
+ee_power	power factor	功率因数
+econ_finance	bond	债券
+econ_finance	yield	收益率
+econ_finance	bond yield	债券收益率
+econ_finance	channel	传导渠道
+econ_finance	interest rate	利率
+econ_finance	discount rate	贴现率
+econ_finance	risk premium	风险溢价
+econ_finance	equity	股权
+econ_finance	capital market	资本市场
+econ_finance	investor attention	投资者关注度
+econ_finance	token	代币
+econ_finance	yield curve	收益率曲线
+bio_pharma	yield	产率
+bio_pharma	channel	通道
+bio_pharma	ion channel	离子通道
+bio_pharma	bond	化学键
+bio_pharma	peptide bond	肽键
+bio_pharma	ablation	消融
+bio_pharma	bioavailability	生物利用度
+bio_pharma	receptor	受体
+bio_pharma	half-life	半衰期
+bio_pharma	metabolic flux	代谢通量
+math	kernel	核
+math	manifold	流形
+math	field	域
+math	finite field	有限域
+math	embedding	嵌入
+math	residual	残差
+math	gradient	梯度
+math	gradient descent	梯度下降
+math	eigenvalue	特征值
+math	eigenvector	特征向量
+math	null space	零空间
+math	latent variable	潜变量
+general	baseline	基线
+general	confidence interval	置信区间
+general	standard deviation	标准差
+general	sample size	样本量
+general	control group	对照组
+general	measurement error	测量误差

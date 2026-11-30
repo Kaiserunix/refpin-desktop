@@ -63,6 +63,14 @@ struct ArchiveBackupTranslation {
     target_lang: String,
     block_hash: String,
     translated_text: String,
+    #[serde(default)]
+    encoded_text: Option<String>,
+    #[serde(default)]
+    stage: Option<String>,
+    #[serde(default)]
+    glossary_fingerprint: String,
+    #[serde(default)]
+    reviewed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -391,7 +399,7 @@ impl SqliteStorage {
         let mut stmt = conn
             .prepare(
                 "
-                SELECT block_hash, translated_text
+                SELECT block_hash, coalesce(encoded_text, translated_text)
                 FROM translations
                 WHERE paper_hash = ?1 AND provider_key = ?2 AND model = ?3 AND target_lang = ?4
                 ",
@@ -438,7 +446,9 @@ impl SqliteStorage {
                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, max(?7, coalesce((SELECT max(updated_at)+1 FROM translation_clears WHERE paper_hash IN ('',?1)),0)))
                     ON CONFLICT(paper_hash, block_hash, provider_key, model, target_lang) DO UPDATE SET
                         translated_text = excluded.translated_text,
-                        updated_at = excluded.updated_at
+                        updated_at = max(translations.updated_at+1,excluded.updated_at),
+                        stage = 'draft', glossary_fingerprint = '', reviewed_at = NULL,
+                        encoded_text = NULL, base_hash = ''
                     ",
                 )
                 .map_err(|e| format!("prepare put translation: {e}"))?;
@@ -547,7 +557,6 @@ impl SqliteStorage {
         Ok(map)
     }
 
-    #[allow(dead_code)]
     pub fn put_paper_terms(
         &self,
         paper_hash: &str,
@@ -565,15 +574,19 @@ impl SqliteStorage {
             let mut stmt = tx
                 .prepare(
                     "
-                    INSERT INTO paper_terms (paper_hash, term, translation)
-                    VALUES (?1, ?2, ?3)
+                    INSERT INTO paper_terms (paper_hash, term, translation, updated_at, origin)
+                    SELECT ?1, ?2, ?3, ?4, 'llm'
+                    WHERE NOT EXISTS (SELECT 1 FROM paper_terms WHERE paper_hash=?1 AND locked=1
+                                      AND lower(trim(term))=lower(trim(?2)))
                     ON CONFLICT(paper_hash, term) DO UPDATE SET
-                        translation = excluded.translation
+                        translation = excluded.translation, updated_at = excluded.updated_at,
+                        origin = 'llm'
+                    WHERE paper_terms.locked=0
                     ",
                 )
                 .map_err(|e| format!("prepare put paper_terms: {e}"))?;
             for (term, translation) in terms {
-                stmt.execute(params![paper_hash, term, translation])
+                stmt.execute(params![paper_hash, term, translation, super::now_ms()])
                     .map_err(|e| format!("put paper_terms: {e}"))?;
             }
         }
@@ -653,7 +666,8 @@ impl SqliteStorage {
         let mut tr_stmt = conn
             .prepare(
                 "
-                SELECT paper_hash, provider_key, model, target_lang, block_hash, translated_text
+                SELECT paper_hash, provider_key, model, target_lang, block_hash, translated_text,
+                       encoded_text,stage,glossary_fingerprint,reviewed_at
                 FROM translations
                 ORDER BY paper_hash ASC, updated_at DESC
                 ",
@@ -668,6 +682,10 @@ impl SqliteStorage {
                     target_lang: row.get(3)?,
                     block_hash: row.get(4)?,
                     translated_text: row.get(5)?,
+                    encoded_text: row.get(6)?,
+                    stage: row.get(7)?,
+                    glossary_fingerprint: row.get(8)?,
+                    reviewed_at: row.get(9)?,
                 })
             })
             .map_err(|e| format!("query export translations: {e}"))?
@@ -858,11 +876,15 @@ impl SqliteStorage {
             let mut tr_stmt = tx
                 .prepare(
                     "
-                    INSERT INTO translations (paper_hash, block_hash, provider_key, model, target_lang, translated_text, updated_at)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, max(?7, coalesce((SELECT max(updated_at)+1 FROM translation_clears WHERE paper_hash IN ('',?1)),0)))
+                    INSERT INTO translations (paper_hash, block_hash, provider_key, model, target_lang, translated_text, updated_at,
+                        encoded_text,stage,glossary_fingerprint,reviewed_at,base_hash)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, max(?7, coalesce((SELECT max(updated_at)+1 FROM translation_clears WHERE paper_hash IN ('',?1)),0)),
+                        ?8,coalesce(?9,'draft'),?10,?11,CASE WHEN ?8 IS NULL THEN '' ELSE lower(hex(randomblob(32))) END)
                     ON CONFLICT(paper_hash, block_hash, provider_key, model, target_lang) DO UPDATE SET
                         translated_text = excluded.translated_text,
-                        updated_at = excluded.updated_at
+                        updated_at = max(translations.updated_at+1,excluded.updated_at),
+                        encoded_text=excluded.encoded_text,stage=excluded.stage,glossary_fingerprint=excluded.glossary_fingerprint,
+                        reviewed_at=excluded.reviewed_at,base_hash=excluded.base_hash
                     ",
                 )
                 .map_err(|e| format!("prepare import translation: {e}"))?;
@@ -875,7 +897,11 @@ impl SqliteStorage {
                         tr.model,
                         tr.target_lang,
                         tr.translated_text,
-                        now_ms
+                        now_ms,
+                        tr.encoded_text,
+                        tr.stage,
+                        tr.glossary_fingerprint,
+                        tr.reviewed_at
                     ])
                     .map_err(|e| format!("insert imported translation: {e}"))?;
                 translations_imported += 1;
@@ -1098,8 +1124,8 @@ mod tests {
         db.upsert_paper(&sample_paper("sampled", 1)).unwrap();
         db.connection.lock().unwrap().execute_batch("INSERT INTO pins(paper_hash,id,payload_json) VALUES('sampled','pin','{}');
         INSERT INTO highlights(paper_hash,id,payload_json) VALUES('sampled','highlight','{}');
-        INSERT INTO translations VALUES('sampled','block','provider','model','en','text',123);
-        INSERT INTO paper_terms VALUES('sampled','term','definition',1,123);
+        INSERT INTO translations(paper_hash,block_hash,provider_key,model,target_lang,translated_text,updated_at) VALUES('sampled','block','provider','model','en','text',123);
+        INSERT INTO paper_terms(paper_hash,term,translation,locked,updated_at) VALUES('sampled','term','definition',1,123);
         INSERT INTO explanations VALUES('cache','sampled','analysis',123);
         INSERT INTO layout_zone_cache(paper_hash,page_number,parser_key,render_fingerprint,zones_json,parser_version,source) VALUES('sampled',1,'parser','render','[]','1','external');").unwrap();
         db.upsert_paper(&sample_paper("v2-full", 2)).unwrap();

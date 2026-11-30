@@ -14,6 +14,21 @@ export interface TokenizedBlock {
   mathSpans: string[];
 }
 
+/** The complete anchors in this prefix can be restored with the current block's token table. */
+export function extractSafeStreamingPrefix(accumulatedRaw: string): string {
+  return accumulatedRaw.replace(/\[(?:\[(?:[MCG](?:\d+\]?)?|T(?::[^\]\n]*\]?)?)?)?$/u, '');
+}
+
+export function hasExactAnchors(source: string, translated: string): boolean {
+  const canonical = /\[\[[MCG]\d+\]\]/g;
+  const expected = source.match(canonical) ?? [];
+  const actual = translated.match(canonical) ?? [];
+  if (actual.length !== expected.length || actual.some((token, i) => token !== expected[i])) {
+    return false;
+  }
+  return !/\[\[\s*[MCG](?=\s*\d|\]|\s*$)/i.test(translated.replace(canonical, ''));
+}
+
 interface TextSpan {
   start: number;
   end: number;

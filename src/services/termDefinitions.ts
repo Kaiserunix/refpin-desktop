@@ -1,7 +1,7 @@
 import type { GlossaryEntry } from '../types/paper';
 import { ACADEMIC_RUBY_LEXICON } from './termRuby';
 
-export type TermDomain = 'nlp' | 'cv' | 'physics' | 'pharma' | 'econ' | 'math' | 'general';
+export type TermDomain = 'nlp' | 'cv' | 'physics' | 'pharma' | 'econ' | 'ee_power' | 'math' | 'general';
 
 export interface TermDefinitionRecord {
   id: string;
@@ -811,6 +811,9 @@ const ACADEMIC_DEFINITION_PAYLOADS: Readonly<Record<string, AcademicDefinitionPa
   },
 };
 
+const POWER_TERMS = new Set(['grid-reinforcement', 'transmission-congestion', 'peak-demand',
+  'load-forecast', 'load-profile', 'demand-response', 'renewable-energy']);
+
 /**
  * Full offline academic term definitions keyed by exact `entry.id` from `ACADEMIC_RUBY_LEXICON`.
  */
@@ -830,7 +833,7 @@ export const ACADEMIC_TERM_DEFINITIONS: Readonly<Record<string, TermDefinitionRe
       id: entry.id,
       zh: entry.zh,
       en: entry.en,
-      domain: entry.domain ?? 'general',
+      domain: POWER_TERMS.has(entry.id) ? 'ee_power' : entry.domain ?? 'general',
       summaryZh: payload.summaryZh,
       ...(payload.summaryEn ? { summaryEn: payload.summaryEn } : {}),
       intuitionZh: payload.intuitionZh,
@@ -1279,7 +1282,7 @@ export const MATH_SYMBOL_DEFINITIONS: readonly TermDefinitionRecord[] = [
     id: 'sym:ERCOT',
     zh: '得克萨斯电力可靠性委员会',
     en: 'ERCOT',
-    domain: 'econ',
+    domain: 'ee_power',
     summaryZh: 'Electric Reliability Council of Texas，运营美国得州覆盖约 90% 负荷的独立孤网电力系统与纯能量竞争性批发市场。',
     summaryEn:
       'Electric Reliability Council of Texas: independent grid operator managing roughly 90% of Texas electricity load in a competitive energy-only wholesale market.',
@@ -1307,7 +1310,7 @@ export const MATH_SYMBOL_DEFINITIONS: readonly TermDefinitionRecord[] = [
     id: 'sym:MW',
     zh: '兆瓦（功率单位）',
     en: 'MW',
-    domain: 'econ',
+    domain: 'ee_power',
     summaryZh: 'Megawatt，等于 10⁶ 瓦特（1000 千瓦）的电功率单位；与时间乘积 MWh（兆瓦时）用于计量电能产量或消费量。',
     summaryEn:
       'Megawatt: unit of electrical power equal to 10⁶ watts (1,000 kW); multiplied by time, MWh measures electrical energy generated or consumed.',
@@ -1762,6 +1765,7 @@ const DOMAIN_LABELS: Readonly<Record<TermDomain, { zh: string; en: string }>> = 
   cv: { zh: '计算机视觉', en: 'Computer Vision' },
   physics: { zh: '物理与天体', en: 'Physics' },
   pharma: { zh: '药学与拓扑', en: 'Pharmacology' },
+  ee_power: { zh: '电力工程', en: 'Electrical Power' },
   econ: { zh: '能源与经济', en: 'Energy & Econ' },
   math: { zh: '数学符号', en: 'Math & Symbol' },
   general: { zh: '机器学习与统计', en: 'ML & Stats' },

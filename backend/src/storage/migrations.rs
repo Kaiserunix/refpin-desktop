@@ -53,6 +53,10 @@ const MIGRATIONS: &[Migration] = &[
     (8, |tx| {
         tx.execute_batch("CREATE TABLE term_deletions(paper_hash TEXT NOT NULL, term TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(paper_hash,term)); CREATE TABLE translation_clears(paper_hash TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").map_err(sqlite_io("create sync deletion history"))
     }),
+    (9, |tx| {
+        tx.execute_batch(include_str!("terminology.sql"))
+            .map_err(sqlite_io("migrate glossary and translation drafts"))
+    }),
 ];
 
 fn migrate_to_v7(tx: &Connection) -> BackendResult<()> {

@@ -1,6 +1,6 @@
 [package]
 name = "refpin-backend"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Isolated Rust backend boundary for RefPin Desktop (storage, credentials, sync, cache, and pluggable layout parsers)."
 
@@ -9,6 +9,7 @@ default = []
 onnx-runtime = ["dep:ort"]
 
 [dependencies]
+flate2 = "1"
 aes-gcm = "0.10"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

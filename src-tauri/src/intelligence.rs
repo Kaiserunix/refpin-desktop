@@ -4,13 +4,16 @@ use crate::{
 };
 use refpin_backend::{
     credentials::{CredentialSlot, CredentialVault},
-    llm::{Config, Message, Request, Scheduler, Status, TaskKind, UsageSummary},
+    llm::{
+        stream::Sink, Config, Message, PolishMode, Request, Scheduler, Status, TaskKind,
+        UsageSummary,
+    },
     rag::{Citation, Provider, Source, Stats},
     storage::SqliteStorage,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, State};
 
 pub const CONFIG_KEY: &str = "llm.scheduler.v1";
 #[tauri::command]
@@ -24,6 +27,10 @@ pub fn llm_scheduler_pause(s: State<'_, Scheduler>) {
 #[tauri::command]
 pub fn llm_scheduler_resume(s: State<'_, Scheduler>) {
     s.resume()
+}
+#[tauri::command]
+pub fn llm_scheduler_set_priority(s: State<'_, Scheduler>, request_id: String, priority: u8) {
+    s.set_priority(&request_id, priority);
 }
 #[tauri::command]
 pub fn llm_scheduler_cancel_paper(
@@ -68,7 +75,7 @@ pub fn llm_usage_clear(db: State<'_, Arc<SqliteStorage>>) -> Result<(), String> 
 async fn execute(
     app: &AppHandle,
     mut request: Request,
-    channel: Option<tauri::ipc::Channel<String>>,
+    sink: Option<Sink<'_>>,
     draft_key: Option<String>,
 ) -> Result<String, String> {
     let vault = app.state::<Arc<dyn CredentialVault>>();
@@ -87,14 +94,6 @@ async fn execute(
         None
     };
     let client = app.state::<HttpClient>().client(true);
-    let send = |delta: &str| {
-        if let Some(ch) = channel.as_ref() {
-            let _ = ch.send(delta.to_owned());
-        }
-    };
-    let sink = channel
-        .as_ref()
-        .map(|_| &send as refpin_backend::llm::stream::Sink<'_>);
     app.state::<Scheduler>()
         .execute_stream(
             &app.state::<Arc<SqliteStorage>>(),
@@ -105,19 +104,50 @@ async fn execute(
         )
         .await
 }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamDelta<'a> {
+    request_id: &'a str,
+    paper_hash: Option<&'a str>,
+    generation: u64,
+    delta: &'a str,
+}
 #[tauri::command]
 pub async fn llm_scheduler_execute(
     app: AppHandle,
     webview: tauri::Webview,
-    request: Request,
+    mut request: Request,
     request_id: String,
     channel: Option<tauri::ipc::JavaScriptChannelId>,
     draft_key: Option<String>,
 ) -> Result<String, String> {
-    let channel = channel.map(|id| id.channel_on(webview));
+    let label = webview.label().to_owned();
+    let channel = channel.map(|id| id.channel_on::<_, String>(webview));
     let registry = app.state::<RequestRegistry>();
-    let (_guard, cancel) = registry.register(request_id);
-    tokio::select! {biased;_=cancel=>Err("Request cancelled".into()),result=execute(&app,request,channel,draft_key)=>result}
+    let (_guard, cancel) = registry.register(request_id.clone());
+    request.request_id = Some(request_id.clone());
+    let paper_hash = request.paper_hash.clone();
+    let generation = request.generation;
+    let emit_event = request.stream;
+    let send = |delta: &str| {
+        if let Some(ch) = &channel {
+            let _ = ch.send(delta.to_owned());
+        }
+        if emit_event {
+            let _ = app.emit_to(
+                EventTarget::webview(&label),
+                "llm-stream-delta",
+                StreamDelta {
+                    request_id: &request_id,
+                    paper_hash: paper_hash.as_deref(),
+                    generation,
+                    delta,
+                },
+            );
+        }
+    };
+    let sink = (channel.is_some() || emit_event).then_some(&send as Sink<'_>);
+    tokio::select! {biased;_=cancel=>Err("Request cancelled".into()),result=execute(&app,request,sink,draft_key)=>result}
 }
 fn embedding_key(app: &AppHandle, provider: Provider) -> Option<String> {
     if provider != Provider::Openai {
@@ -254,6 +284,8 @@ pub async fn rag_ask(
                 .join("\n\n");
             let request = Request {
                 task_kind: TaskKind::DeepExplain,
+                priority: 192,
+                request_id: None, polish_mode: PolishMode::Fast, stream: false, generation: 0,
                 provider: profile.provider, model: profile.model, endpoint: profile.endpoint,
                 paper_hash: paper_hashes.filter(|hashes| hashes.len() == 1).and_then(|mut hashes| hashes.pop()),
                 messages: vec![
@@ -278,4 +310,36 @@ pub async fn rag_ask(
         })
     };
     tokio::select! {biased;_=cancel=>Err("Request cancelled".into()),result=work=>result}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stream_request_and_delta_use_the_adapter_contract() {
+        let mut payload = json!({
+            "taskKind": "batch_translate", "endpoint": "http://localhost/chat",
+            "model": "local", "provider": "ollama", "messages": [{"role":"user", "content":"text"}],
+            "paperHash": "paper", "generation": 9, "stream": true, "priority": 220
+        });
+        let req: Request = serde_json::from_value(payload.clone()).unwrap();
+        assert!(req.stream);
+        assert_eq!(req.priority, 220);
+        let delta = StreamDelta {
+            request_id: "block-1",
+            paper_hash: req.paper_hash.as_deref(),
+            generation: req.generation,
+            delta: "译文",
+        };
+        assert_eq!(
+            serde_json::to_value(delta).unwrap(),
+            json!({
+                "requestId":"block-1", "paperHash":"paper","generation":9,"delta":"译文"
+            })
+        );
+        payload["priority"] = json!(256);
+        assert!(serde_json::from_value::<Request>(payload).is_err());
+    }
 }

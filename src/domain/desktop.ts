@@ -133,7 +133,36 @@ export const DEFAULT_ACADEMIC_SEARCH_CONFIG: AcademicSearchConfig = {
   semanticScholarApiKey: '',
 };
 
+export type AcademicDomain = 'nlp' | 'cv' | 'physics' | 'ee_power' | 'econ_finance' | 'bio_pharma' | 'math' | 'general';
+export interface DomainCandidate { domain: AcademicDomain; confidence: number }
+export interface GlossaryTerm {
+  term: string;
+  translation: string;
+  domain: AcademicDomain | null;
+  layer: 'paper' | 'user' | 'standard' | 'llm';
+  locked: boolean;
+  alternatives: { domain: AcademicDomain; translation: string }[];
+}
+export interface DomainTermKey { domain: AcademicDomain; srcLang: string; dstLang: string }
+export interface DomainTerm extends DomainTermKey {
+  norm: string; term: string; translation: string; layer: 'standard' | 'user'; locked: boolean; updatedAt: number;
+}
+export interface GlossaryPack {
+  domain: AcademicDomain; version: string; sha256: string; sourceUrl: string | null; termCount: number; installedAt: number;
+}
+export interface TranslationCacheKey { paperHash: string; providerKey: string; model: string; targetLang: string }
+export interface TranslationDraft { blockHash: string; translatedText: string; encodedText: string }
+export interface TranslationRecord {
+  translatedText: string;
+  encodedText: string | null;
+  stage: 'draft' | 'polished';
+  glossaryFingerprint: string;
+  baseHash: string;
+  reviewedAt: number | null;
+}
+
 export interface PaperTermRecord {
+  origin?: 'legacy' | 'user' | 'llm';
   paperHash: string;
   term: string;
   translation: string;
@@ -352,6 +381,9 @@ export interface TranslateProfile {
   targetLang: TranslateTargetLang;
   concurrency: number;
   useGlossaryPrompt: boolean;
+  polishMode?: 'off' | 'fast' | 'strong';
+  streamingTranslationEnabled?: boolean;
+  glossaryPackMirrorUrl?: string;
   stressFactor?: number;
   rubyTermMode?: RubyTermMode;
 }
@@ -363,6 +395,9 @@ export const DEFAULT_TRANSLATE_PROFILE: TranslateProfile = {
   model: 'deepseek-chat',
   targetLang: 'zh-CN',
   concurrency: 3,
+  polishMode: 'fast',
+  streamingTranslationEnabled: true,
+  glossaryPackMirrorUrl: '',
   useGlossaryPrompt: true,
   stressFactor: 1.08,
   rubyTermMode: 'smart',

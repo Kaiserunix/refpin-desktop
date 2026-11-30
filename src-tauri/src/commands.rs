@@ -21,7 +21,8 @@ use refpin_backend::schema::{
 use refpin_backend::scholar::ScholarEngine;
 use refpin_backend::storage::LayoutCacheKey;
 use refpin_backend::storage::{
-    CanvasState, FullTextSearchStore, PageHit, PageInput, PaperTermsStore, SqliteStorage,
+    CanvasState, DraftEntry, FullTextSearchStore, PageHit, PageInput, PaperTermsStore, PolishEntry,
+    SqliteStorage, TranslationCacheKey, TranslationRecord,
 };
 use refpin_backend::sync::SyncEngine;
 use serde::{Deserialize, Serialize};
@@ -537,6 +538,84 @@ pub fn db_put_translations(
         &entries,
         now_epoch_ms(),
     )
+}
+
+#[tauri::command]
+pub async fn db_get_translation_records(
+    paper_hash: String,
+    provider_key: String,
+    model: String,
+    target_lang: String,
+    db: State<'_, Arc<Database>>,
+) -> Result<HashMap<String, TranslationRecord>, String> {
+    let db = Arc::clone(&db);
+    tauri::async_runtime::spawn_blocking(move || {
+        db.translation_records(&TranslationCacheKey {
+            paper_hash: &paper_hash,
+            provider_key: &provider_key,
+            model: &model,
+            target_lang: &target_lang,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn db_put_translation_drafts(
+    paper_hash: String,
+    provider_key: String,
+    model: String,
+    target_lang: String,
+    glossary_fingerprint: String,
+    entries: Vec<DraftEntry>,
+    db: State<'_, Arc<Database>>,
+) -> Result<HashMap<String, String>, String> {
+    let db = Arc::clone(&db);
+    tauri::async_runtime::spawn_blocking(move || {
+        db.put_translation_drafts(
+            &TranslationCacheKey {
+                paper_hash: &paper_hash,
+                provider_key: &provider_key,
+                model: &model,
+                target_lang: &target_lang,
+            },
+            &glossary_fingerprint,
+            &entries,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn db_polish_translations(
+    paper_hash: String,
+    provider_key: String,
+    model: String,
+    target_lang: String,
+    glossary_fingerprint: String,
+    entries: Vec<PolishEntry>,
+    db: State<'_, Arc<Database>>,
+) -> Result<bool, String> {
+    let db = Arc::clone(&db);
+    tauri::async_runtime::spawn_blocking(move || {
+        db.polish_translations(
+            &TranslationCacheKey {
+                paper_hash: &paper_hash,
+                provider_key: &provider_key,
+                model: &model,
+                target_lang: &target_lang,
+            },
+            &glossary_fingerprint,
+            &entries,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

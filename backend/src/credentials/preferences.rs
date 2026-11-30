@@ -83,6 +83,8 @@ pub fn portable(prefs: &Value) -> Value {
                 "targetLang",
                 "concurrency",
                 "useGlossaryPrompt",
+                "polishMode",
+                "streamingTranslationEnabled",
                 "stressFactor",
                 "rubyTermMode",
             ][..],

@@ -97,30 +97,55 @@ impl From<reqwest::Error> for ReadError {
 }
 pub(super) async fn completion(
     mut response: reqwest::Response,
+    requested_stream: bool,
     sink: Option<Sink<'_>>,
 ) -> Result<serde_json::Value, ReadError> {
     use serde_json::{json, Value};
     const MAX: usize = 32 * 1024 * 1024;
-    let streaming = sink.is_some()
+    let streaming = requested_stream
         && !response
             .headers()
             .get("content-type")
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("application/json"));
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+            });
     let mut pending = Vec::new();
     let mut total = 0;
     let mut text = String::new();
     let mut usage = Value::Null;
+    let mut finished = false;
     let mut line = |bytes: &[u8]| -> Result<bool, ReadError> {
         let line = std::str::from_utf8(bytes)
             .map_err(|_| ReadError::Invalid("Invalid response encoding"))?;
         let payload = line.trim().strip_prefix("data:").unwrap_or(line).trim();
-        if payload.contains("\"usage\"") {
-            if let Ok(v) = serde_json::from_str::<Value>(payload) {
-                if !v["usage"].is_null() {
-                    usage = v["usage"].clone();
-                }
+        if payload.starts_with('{') {
+            let v = serde_json::from_str::<Value>(payload)
+                .map_err(|_| ReadError::Invalid("Invalid completion frame"))?;
+            if !v["error"].is_null() {
+                return Err(ReadError::Invalid(
+                    "Completion provider reported a stream error",
+                ));
             }
+            if !v["usage"].is_null() {
+                usage = v["usage"].clone();
+            }
+            if let Some(reason) = v
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str)
+            {
+                if reason == "length" || reason == "content_filter" {
+                    return Err(ReadError::Invalid("Incomplete completion"));
+                }
+                finished = true;
+            }
+            finished |= v["done"].as_bool() == Some(true)
+                || (!line.trim().starts_with("data:")
+                    && v.get("done").is_none()
+                    && extract_json_delta(&v).is_some()
+                    && v.pointer("/choices/0/delta").is_none());
         }
         match parse_sse_line_delta(line) {
             SseLineAction::Delta(delta) => {
@@ -129,7 +154,10 @@ pub(super) async fn completion(
                     send(&delta);
                 }
             }
-            SseLineAction::Done => return Ok(true),
+            SseLineAction::Done => {
+                finished = true;
+                return Ok(true);
+            }
             SseLineAction::Ignore => {}
         }
         Ok(false)
@@ -158,7 +186,25 @@ pub(super) async fn completion(
         if !pending.is_empty() {
             line(&pending)?;
         }
+        if !finished {
+            return Err(ReadError::Invalid(
+                "Completion stream ended before its final frame",
+            ));
+        }
         return Ok(json!({"response":text,"usage":usage}));
     }
-    serde_json::from_slice(&pending).map_err(|_| ReadError::Invalid("Invalid completion JSON"))
+    let value: Value = serde_json::from_slice(&pending)
+        .map_err(|_| ReadError::Invalid("Invalid completion JSON"))?;
+    if matches!(
+        value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str),
+        Some("length" | "content_filter")
+    ) {
+        return Err(ReadError::Invalid("Incomplete completion"));
+    }
+    if let (Some(send), Some(content)) = (sink, extract_json_delta(&value)) {
+        send(&content);
+    }
+    Ok(value)
 }

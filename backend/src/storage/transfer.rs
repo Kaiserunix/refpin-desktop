@@ -9,6 +9,11 @@ pub(crate) struct MergeCounts {
     pub(crate) conflicts: usize,
 }
 
+pub(crate) fn initialize_projection(path: &Path) -> BackendResult<()> {
+    let mut db = Connection::open(path).map_err(sqlite_error("create sync projection"))?;
+    super::migrations::initialize(&mut db)
+}
+
 fn configure_sync_connection(connection: &Connection, read_only: bool) -> BackendResult<()> {
     crate::storage::configure_connection(connection)?;
     if read_only {
@@ -33,15 +38,40 @@ struct PaperRow {
     deleted_at: Option<i64>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct TranslationRow {
     paper_hash: String,
     block_hash: String,
     provider_key: String,
     model: String,
     target_lang: String,
-    translated_text: String,
     updated_at: i64,
+    // Derived ordering selects a draft revision before selecting a review of it.
+    base_hash: String,
+    stage: String,
+    reviewed_at: Option<i64>,
+    translated_text: String,
+    glossary_fingerprint: String,
+    encoded_text: Option<String>,
+}
+
+impl TranslationRow {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            paper_hash: row.get(0)?,
+            block_hash: row.get(1)?,
+            provider_key: row.get(2)?,
+            model: row.get(3)?,
+            target_lang: row.get(4)?,
+            translated_text: row.get(5)?,
+            updated_at: row.get(6)?,
+            stage: row.get(7)?,
+            glossary_fingerprint: row.get(8)?,
+            reviewed_at: row.get(9)?,
+            encoded_text: row.get(10)?,
+            base_hash: row.get(11)?,
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -51,6 +81,7 @@ struct TermRow {
     translation: String,
     locked: bool,
     updated_at: i64,
+    origin: String,
 }
 
 pub(crate) fn merge_snapshot(
@@ -101,6 +132,7 @@ pub(crate) fn merge_snapshot(
             )?;
         }
         merge_terms(&source, &transaction, &mut counts, &mut changed_papers)?;
+        counts.terms += merge_domain_memory(&source, &transaction)?;
         merge_deletions(&source, &transaction, true, &mut changed_papers)?;
     }
     if translations {
@@ -352,31 +384,26 @@ fn merge_translations(
     counts: &mut MergeCounts,
     changed_papers: &mut HashSet<String>,
 ) -> BackendResult<()> {
+    let fields = if has_column(source, "translations", "base_hash")? {
+        "stage,glossary_fingerprint,reviewed_at,encoded_text,base_hash"
+    } else {
+        "'draft','',NULL,NULL,''"
+    };
     let mut statement = source
-        .prepare(
+        .prepare(&format!(
             "SELECT paper_hash, block_hash, provider_key, model, target_lang,
-                    translated_text, updated_at FROM translations",
-        )
+                    translated_text, updated_at, {fields} FROM translations",
+        ))
         .map_err(sqlite_error("prepare translation merge"))?;
     let rows = statement
-        .query_map([], |row| {
-            Ok(TranslationRow {
-                paper_hash: row.get(0)?,
-                block_hash: row.get(1)?,
-                provider_key: row.get(2)?,
-                model: row.get(3)?,
-                target_lang: row.get(4)?,
-                translated_text: row.get(5)?,
-                updated_at: row.get(6)?,
-            })
-        })
+        .query_map([], TranslationRow::read)
         .map_err(sqlite_error("query translations for merge"))?;
     for row in rows {
         let incoming = row.map_err(sqlite_error("read translation"))?;
         let existing = target
             .query_row(
                 "SELECT paper_hash, block_hash, provider_key, model, target_lang,
-                        translated_text, updated_at FROM translations
+                        translated_text, updated_at,stage,glossary_fingerprint,reviewed_at,encoded_text,base_hash FROM translations
                  WHERE paper_hash = ?1 AND block_hash = ?2 AND provider_key = ?3
                    AND model = ?4 AND target_lang = ?5",
                 params![
@@ -386,25 +413,11 @@ fn merge_translations(
                     incoming.model,
                     incoming.target_lang
                 ],
-                |row| {
-                    Ok(TranslationRow {
-                        paper_hash: row.get(0)?,
-                        block_hash: row.get(1)?,
-                        provider_key: row.get(2)?,
-                        model: row.get(3)?,
-                        target_lang: row.get(4)?,
-                        translated_text: row.get(5)?,
-                        updated_at: row.get(6)?,
-                    })
-                },
+                TranslationRow::read,
             )
             .optional()
             .map_err(sqlite_error("read existing translation"))?;
-        let should_apply = existing.as_ref().is_none_or(|current| {
-            incoming.updated_at > current.updated_at
-                || (incoming.updated_at == current.updated_at
-                    && incoming.translated_text > current.translated_text)
-        });
+        let should_apply = existing.as_ref().is_none_or(|current| &incoming > current);
         if existing
             .as_ref()
             .is_some_and(|current| current != &incoming)
@@ -416,11 +429,13 @@ fn merge_translations(
                 .execute(
                     "INSERT INTO translations
                         (paper_hash, block_hash, provider_key, model, target_lang,
-                         translated_text, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                         translated_text, updated_at,stage,glossary_fingerprint,reviewed_at,encoded_text,base_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,?8,?9,?10,?11,?12)
                      ON CONFLICT(paper_hash, block_hash, provider_key, model, target_lang)
                      DO UPDATE SET translated_text = excluded.translated_text,
-                                   updated_at = excluded.updated_at",
+                                   updated_at = excluded.updated_at,stage=excluded.stage,
+                                   glossary_fingerprint=excluded.glossary_fingerprint,reviewed_at=excluded.reviewed_at,
+                                   encoded_text=excluded.encoded_text,base_hash=excluded.base_hash",
                     params![
                         incoming.paper_hash,
                         incoming.block_hash,
@@ -428,7 +443,8 @@ fn merge_translations(
                         incoming.model,
                         incoming.target_lang,
                         incoming.translated_text,
-                        incoming.updated_at
+                        incoming.updated_at, incoming.stage, incoming.glossary_fingerprint,
+                        incoming.reviewed_at, incoming.encoded_text, incoming.base_hash
                     ],
                 )
                 .map_err(sqlite_error("merge translation"))?;
@@ -445,10 +461,12 @@ fn merge_terms(
     counts: &mut MergeCounts,
     changed_papers: &mut HashSet<String>,
 ) -> BackendResult<()> {
-    let fields = if has_column(source, "paper_terms", "updated_at")? {
-        "locked,updated_at"
+    let fields = if has_column(source, "paper_terms", "origin")? {
+        "locked,updated_at,origin"
+    } else if has_column(source, "paper_terms", "updated_at")? {
+        "locked,updated_at,'legacy'"
     } else {
-        "0,0"
+        "0,0,'legacy'"
     };
     let mut statement = source
         .prepare(&format!(
@@ -463,6 +481,7 @@ fn merge_terms(
                 translation: row.get(2)?,
                 locked: row.get::<_, i64>(3)? != 0,
                 updated_at: row.get(4)?,
+                origin: row.get(5)?,
             })
         })
         .map_err(sqlite_error("query terms for merge"))?;
@@ -480,7 +499,7 @@ fn merge_terms(
         }
         let existing = target
             .query_row(
-                "SELECT paper_hash, term, translation, locked, updated_at
+                "SELECT paper_hash, term, translation, locked, updated_at, origin
                  FROM paper_terms WHERE paper_hash = ?1 AND term = ?2",
                 params![incoming.paper_hash, incoming.term],
                 |row| {
@@ -490,6 +509,7 @@ fn merge_terms(
                         translation: row.get(2)?,
                         locked: row.get::<_, i64>(3)? != 0,
                         updated_at: row.get(4)?,
+                        origin: row.get(5)?,
                     })
                 },
             )
@@ -500,7 +520,8 @@ fn merge_terms(
                 || (incoming.locked == current.locked
                     && (incoming.updated_at > current.updated_at
                         || (incoming.updated_at == current.updated_at
-                            && incoming.translation > current.translation)))
+                            && (&incoming.translation, &incoming.origin)
+                                > (&current.translation, &current.origin))))
         });
         if existing
             .as_ref()
@@ -511,18 +532,19 @@ fn merge_terms(
         if should_apply && existing.as_ref() != Some(&incoming) {
             target
                 .execute(
-                    "INSERT INTO paper_terms (paper_hash, term, translation, locked, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO paper_terms (paper_hash, term, translation, locked, updated_at, origin)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(paper_hash, term) DO UPDATE SET
                         translation = excluded.translation,
                         locked = excluded.locked,
+                        origin = excluded.origin,
                         updated_at = excluded.updated_at",
                     params![
                         incoming.paper_hash,
                         incoming.term,
                         incoming.translation,
                         i64::from(incoming.locked),
-                        incoming.updated_at
+                        incoming.updated_at,incoming.origin
                     ],
                 )
                 .map_err(sqlite_error("merge term"))?;
@@ -531,6 +553,44 @@ fn merge_terms(
         }
     }
     Ok(())
+}
+
+fn merge_domain_memory(source: &Connection, target: &Connection) -> BackendResult<usize> {
+    if !has_column(source, "domain_terms", "layer")? {
+        return Ok(0);
+    }
+    // Pack provenance and mirror URLs belong to the device that installed the pack.
+    let mut read = source
+        .prepare(
+            "SELECT domain,src_lang,dst_lang,norm,term,translation,locked,updated_at,deleted_at
+            FROM domain_terms WHERE layer='user'",
+        )
+        .map_err(sqlite_error("prepare domain memory"))?;
+    let mut write = target.prepare("INSERT INTO domain_terms
+            (domain,src_lang,dst_lang,norm,term,translation,layer,locked,updated_at,deleted_at)
+        VALUES (?1,?2,?3,?4,?5,?6,'user',?7,?8,?9)
+        ON CONFLICT(domain,src_lang,dst_lang,norm,layer) DO UPDATE SET
+            term=excluded.term, translation=excluded.translation, locked=excluded.locked,
+            updated_at=excluded.updated_at, deleted_at=excluded.deleted_at
+        WHERE (max(excluded.updated_at,coalesce(excluded.deleted_at,0)),excluded.deleted_at IS NOT NULL,
+               excluded.updated_at,coalesce(excluded.deleted_at,0),excluded.locked,excluded.term,excluded.translation)
+            > (max(updated_at,coalesce(deleted_at,0)),deleted_at IS NOT NULL,
+               updated_at,coalesce(deleted_at,0),locked,term,translation)")
+        .map_err(sqlite_error("prepare domain memory merge"))?;
+    let mut rows = read
+        .query([])
+        .map_err(sqlite_error("query domain memory"))?;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(sqlite_error("read domain memory"))? {
+        let values = (0..9)
+            .map(|i| row.get::<_, rusqlite::types::Value>(i))
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_error("read domain memory fields"))?;
+        count += write
+            .execute(rusqlite::params_from_iter(values))
+            .map_err(sqlite_error("merge domain memory"))?;
+    }
+    Ok(count)
 }
 
 fn merge_explanations(src: &Connection, dst: &Connection) -> BackendResult<()> {
@@ -621,7 +681,13 @@ fn project_preferences(
     }
     if translations {
         if let Some(profile) = safe.get("translateProfile") {
-            for key in ["targetLang", "rubyTermMode", "useGlossaryPrompt"] {
+            for key in [
+                "targetLang",
+                "rubyTermMode",
+                "useGlossaryPrompt",
+                "polishMode",
+                "streamingTranslationEnabled",
+            ] {
                 if let Some(v) = profile.get(key) {
                     selected["translateProfile"][key] = v.clone();
                 }

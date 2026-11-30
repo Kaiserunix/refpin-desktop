@@ -34,7 +34,9 @@ describe('termDefinitions: ACADEMIC_TERM_DEFINITIONS 100% coverage & quality', (
       expect(def.id).toBe(entry.id);
       expect(def.zh).toBe(entry.zh);
       expect(def.en).toBe(entry.en);
-      expect(def.domain).toBe(entry.domain ?? 'general');
+      const electrical = ['grid-reinforcement', 'transmission-congestion', 'peak-demand',
+        'load-forecast', 'load-profile', 'demand-response', 'renewable-energy'].includes(entry.id);
+      expect(def.domain).toBe(electrical ? 'ee_power' : entry.domain ?? 'general');
       expect(def.isSymbol).toBe(false);
 
       // Publication-quality, non-placeholder Chinese summary & intuition
@@ -345,7 +347,7 @@ describe('termDefinitions: lookupTermDefinition & getDomainLabel', () => {
   });
 
   it('returns localized labels for every TermDomain in zh and en', () => {
-    const domains: TermDomain[] = ['nlp', 'cv', 'physics', 'pharma', 'econ', 'math', 'general'];
+    const domains: TermDomain[] = ['nlp', 'cv', 'physics', 'pharma', 'econ', 'ee_power', 'math', 'general'];
     for (const domain of domains) {
       const zh = getDomainLabel(domain, 'zh');
       const en = getDomainLabel(domain, 'en');

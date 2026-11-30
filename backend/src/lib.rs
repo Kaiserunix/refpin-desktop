@@ -13,6 +13,7 @@ pub mod schema;
 pub mod scholar;
 pub mod storage;
 pub mod sync;
+pub mod terminology;
 
 use std::fmt;
 

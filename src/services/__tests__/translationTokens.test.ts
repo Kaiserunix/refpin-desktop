@@ -1,11 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractSafeStreamingPrefix,
+  hasExactAnchors,
   restoreTranslatedSegments,
   tokenizeBlockText,
 } from '../translationTokens';
 import type { GlossaryEntry, GlossaryMention, InlineCitation } from '../../types/paper';
 
 const DUMMY_RECT = { x: 0.1, y: 0.2, width: 0.05, height: 0.015 };
+
+describe('streamed translation anchors', () => {
+  it.each(['[[M0]]', '[[C1]]', '[[G129]]', '[[T:词元|token]]'])(
+    'holds back each incomplete prefix of %s, including the first bracket',
+    token => {
+      const before = '译文 [[C0]] ';
+      for (let length = 1; length < token.length; length++) {
+        expect(extractSafeStreamingPrefix(before + token.slice(0, length))).toBe(before);
+      }
+      expect(extractSafeStreamingPrefix(before + token)).toBe(before + token);
+      expect(extractSafeStreamingPrefix(before + token + '[')).toBe(before + token);
+    },
+  );
+
+  it('releases literal bracket text as soon as it cannot become an anchor', () => {
+    expect(extractSafeStreamingPrefix('as [12')).toBe('as [12');
+    expect(extractSafeStreamingPrefix('[[otherwise')).toBe('[[otherwise');
+  });
+
+  it('requires the exact anchor sequence, including multiplicity', () => {
+    const source = 'Compare [[M0]] to [[M0]] using [[G0]] at [[C0]].';
+    expect(hasExactAnchors(source, '[[M0]]、[[M0]]、[[G0]]与[[C0]]。')).toBe(true);
+    for (const bad of ['[[M0]][[G0]][[C0]]', '[[M0]][[G0]][[M0]][[C0]]',
+      '[[M0]][[M0]][[G0]][[C0]][[M7]]', '[[M0]][[M0]][[G0]][[C0]]与[[C1]']) {
+      expect(hasExactAnchors(source, bad)).toBe(false);
+    }
+  });
+});
 
 function makeCitation(
   id: string,

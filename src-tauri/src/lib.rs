@@ -6,7 +6,12 @@ mod downloads;
 mod http;
 mod intelligence;
 mod library;
+mod terminology;
 mod updater;
+
+#[cfg(all(test, target_env = "msvc"))]
+#[link(name = "resource", kind = "dylib")]
+extern "C" {}
 
 use commands::LaunchFiles;
 use db::Database;
@@ -190,6 +195,14 @@ pub fn run() {
             updater::updater_install,
             diagnostics::diagnostics_export_bundle,
             intelligence::llm_scheduler_execute,
+            intelligence::llm_scheduler_set_priority,
+            terminology::terminology_classify_paper,
+            terminology::terminology_resolve_glossary,
+            terminology::terminology_list_domain_terms,
+            terminology::terminology_upsert_domain_term,
+            terminology::terminology_delete_domain_term,
+            terminology::terminology_list_packs,
+            terminology::terminology_install_pack,
             intelligence::llm_scheduler_status,
             intelligence::llm_scheduler_pause,
             intelligence::llm_scheduler_resume,
@@ -239,6 +252,9 @@ pub fn run() {
             commands::db_save_pins,
             commands::db_save_highlights,
             commands::db_get_translations,
+            commands::db_get_translation_records,
+            commands::db_put_translation_drafts,
+            commands::db_polish_translations,
             commands::db_put_translations,
             commands::db_clear_translations,
             commands::db_get_explanation,
@@ -431,6 +447,7 @@ mod tests {
                 translation: "变换器".to_string(),
                 locked: true,
                 updated_at: 2000,
+                origin: None,
             })
             .unwrap();
         assert_eq!(storage.list_paper_terms("h-shared").unwrap().len(), 1);

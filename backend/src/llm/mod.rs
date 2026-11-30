@@ -7,6 +7,7 @@ pub use ledger::{Usage, UsageSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, VecDeque},
     sync::Mutex,
     time::Duration,
@@ -64,25 +65,50 @@ impl Config {
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
     BatchTranslate,
+    TermExtract,
+    SectionPolish,
     DeepExplain,
 }
 impl TaskKind {
     fn name(self) -> &'static str {
         match self {
             Self::BatchTranslate => "batch_translate",
+            Self::TermExtract => "term_extract",
+            Self::SectionPolish => "section_polish",
             Self::DeepExplain => "deep_explain",
         }
     }
+}
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PolishMode {
+    Off,
+    #[default]
+    Fast,
+    Strong,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     pub task_kind: TaskKind,
+    #[serde(default = "default_priority")]
+    pub priority: u8,
+    #[serde(default)]
+    pub polish_mode: PolishMode,
+    #[serde(default)]
+    pub stream: bool,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(skip)]
+    pub request_id: Option<String>,
     pub paper_hash: Option<String>,
     pub endpoint: String,
     pub provider: String,
     pub model: String,
     pub messages: Vec<Message>,
+}
+fn default_priority() -> u8 {
+    128
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Message {
@@ -100,6 +126,8 @@ pub struct Status {
 struct Entry {
     origin: String,
     paper: Option<String>,
+    request_id: Option<String>,
+    priority: u8,
     running: bool,
     cancel: watch::Sender<bool>,
 }
@@ -201,6 +229,18 @@ impl Scheduler {
             }
         });
     }
+    pub fn set_priority(&self, request_id: &str, priority: u8) {
+        self.change(|s| {
+            if let Some(job) = s
+                .jobs
+                .values_mut()
+                .rev()
+                .find(|job| job.request_id.as_deref() == Some(request_id))
+            {
+                job.priority = priority;
+            }
+        });
+    }
     async fn reserve(&self, id: u64, estimate: u64) -> Result<(Config, u64), String> {
         let mut changes = self.changed.subscribe();
         loop {
@@ -218,7 +258,8 @@ impl Scheduler {
                 let first = s
                     .jobs
                     .iter()
-                    .find(|(_, j)| !j.running && !s.offline.contains(&j.origin))
+                    .filter(|(_, j)| !j.running && !s.offline.contains(&j.origin))
+                    .min_by_key(|(id, j)| (Reverse(j.priority), **id))
                     .map(|(id, _)| *id);
                 if s.paused || first != Some(id) {
                     None
@@ -268,6 +309,9 @@ impl Scheduler {
         if req.messages.is_empty() || req.model.trim().is_empty() {
             return Err("Missing messages or primary model".into());
         }
+        if matches!(req.task_kind, TaskKind::SectionPolish) && req.polish_mode == PolishMode::Off {
+            return Err("Section polish is disabled".into());
+        }
         let endpoint = url::Url::parse(&req.endpoint).map_err(|_| "Invalid completion endpoint")?;
         if !matches!(endpoint.scheme(), "http" | "https")
             || !endpoint.username().is_empty()
@@ -284,6 +328,8 @@ impl Scheduler {
                 Entry {
                     origin: endpoint.origin().ascii_serialization(),
                     paper: req.paper_hash.clone(),
+                    priority: req.priority,
+                    request_id: req.request_id.clone(),
                     running: false,
                     cancel,
                 },
@@ -303,23 +349,26 @@ impl Scheduler {
         key: Option<&str>,
         req: &Request,
         id: u64,
-        mut sink: Option<stream::Sink<'_>>,
+        sink: Option<stream::Sink<'_>>,
     ) -> Result<String, String> {
         let prompt: u64 = req.messages.iter().map(|m| estimate(&m.content) + 4).sum();
         let mut retry = 0;
+        let mut streaming = req.stream || sink.is_some();
         loop {
             let (config, reservation) = self.reserve(id, prompt).await?;
-            let profile = match req.task_kind {
-                TaskKind::BatchTranslate => &config.fast_model,
-                TaskKind::DeepExplain => &config.strong_model,
+            let profile = match (req.task_kind, req.polish_mode) {
+                (TaskKind::DeepExplain, _) | (TaskKind::SectionPolish, PolishMode::Strong) => {
+                    &config.strong_model
+                }
+                _ => &config.fast_model,
             };
             let model = if profile.trim().is_empty() {
                 req.model.trim()
             } else {
                 profile.trim()
             };
-            let mut body = serde_json::json!({"model":model,"messages":req.messages,"temperature":0.1,"stream":sink.is_some(),"max_tokens":output_limit(prompt,config.tpm)});
-            if sink.is_some() {
+            let mut body = serde_json::json!({"model":model,"messages":req.messages,"temperature":0.1,"stream":streaming,"max_tokens":output_limit(prompt,config.tpm)});
+            if streaming {
                 body["stream_options"] = serde_json::json!({"include_usage":true});
             }
             let mut post = client
@@ -335,7 +384,10 @@ impl Scheduler {
                 if !status.is_success() {
                     return Ok((status, None));
                 }
-                Ok::<_, stream::ReadError>((status, Some(stream::completion(res, sink).await?)))
+                Ok::<_, stream::ReadError>((
+                    status,
+                    Some(stream::completion(res, streaming, sink).await?),
+                ))
             }
             .await;
             match result {
@@ -349,10 +401,8 @@ impl Scheduler {
                         s.jobs.get_mut(&id).unwrap().running = false;
                     });
                 }
-                Ok((status, None))
-                    if sink.is_some() && matches!(status.as_u16(), 400 | 415 | 422) =>
-                {
-                    sink = None;
+                Ok((status, None)) if streaming && matches!(status.as_u16(), 400 | 415 | 422) => {
+                    streaming = false;
                     self.change(|s| s.jobs.get_mut(&id).unwrap().running = false);
                 }
                 Err(stream::ReadError::Invalid(message)) => return Err(message.into()),

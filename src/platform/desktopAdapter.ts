@@ -7,6 +7,8 @@ import type {
   PinnedItem,
 } from '../types/paper';
 import type {
+  AcademicDomain, DomainCandidate, DomainTerm, DomainTermKey, GlossaryPack, GlossaryTerm,
+  TranslationCacheKey, TranslationDraft, TranslationRecord,
   ArchiveBackupPayload,
   ArchiveBackupTranslation,
   CloudSyncConfig,
@@ -106,6 +108,10 @@ const syncableCommands = new Set([
   'save_canvas',
   'delete_canvas_entities',
   'db_put_translations',
+  'db_put_translation_drafts',
+  'db_polish_translations',
+  'terminology_upsert_domain_term',
+  'terminology_delete_domain_term',
   'db_clear_translations',
   'db_put_explanation',
   'db_import_archive',
@@ -445,12 +451,46 @@ function mimeTypeForExportExt(ext: string): string {
 
 export const desktopAdapter = {
   isDesktop: isTauriRuntime,
-  async schedulerExecute(request: SchedulerRequest, signal?: AbortSignal, onDelta?: (delta: string) => void, draftKey?: string) {
+  classifyPaperDomains: (args: { arxivCategory?: string; title: string; abstractText?: string; headings?: string[] }) =>
+    tauriInvoke<DomainCandidate[]>('terminology_classify_paper', args),
+  async resolveGlossary(args: { paperHash: string; domains: AcademicDomain[]; srcLang: string; dstLang: string }) {
+    await Promise.all([flushScope('terms.' + args.paperHash), flushScope('domainTerms')]);
+    return tauriInvoke<GlossaryTerm[]>('terminology_resolve_glossary', args);
+  },
+  async listDomainTerms(key: DomainTermKey) {
+    await flushScope('domainTerms');
+    return tauriInvoke<DomainTerm[]>('terminology_list_domain_terms', { ...key });
+  },
+  upsertDomainTerm: (term: DomainTermKey & { term: string; translation: string; locked: boolean }) =>
+    orderedWrite('domainTerms', () => tauriInvoke<void>('terminology_upsert_domain_term', { ...term })),
+  deleteDomainTerm: (term: DomainTermKey & { term: string }) =>
+    orderedWrite('domainTerms', () => tauriInvoke<void>('terminology_delete_domain_term', { ...term })),
+  listPacks: () => tauriInvoke<GlossaryPack[]>('terminology_list_packs'),
+  installPack: (args: { domain: AcademicDomain; mirrorUrl?: string }) => tauriInvoke<GlossaryPack>('terminology_install_pack', args),
+  async getTranslationRecords(key: TranslationCacheKey) {
+    await flushScope('translations');
+    return tauriInvoke<Record<string, TranslationRecord>>('db_get_translation_records', { ...key });
+  },
+  async putTranslationDrafts(key: TranslationCacheKey, glossaryFingerprint: string, entries: TranslationDraft[]) {
+    let revisions!: Record<string, string>;
+    await orderedWrite('translations', async () => {
+      revisions = await tauriInvoke<Record<string, string>>('db_put_translation_drafts', { ...key, glossaryFingerprint, entries });
+    });
+    return revisions;
+  },
+  async polishTranslations(key: TranslationCacheKey, glossaryFingerprint: string, entries: (TranslationDraft & { baseHash: string })[]) {
+    let applied = false;
+    await orderedWrite('translations', async () => {
+      applied = await tauriInvoke<boolean>('db_polish_translations', { ...key, glossaryFingerprint, entries });
+    });
+    return applied;
+  },
+  schedulerSetPriority: (requestId: string, priority: number) => tauriInvoke<void>('llm_scheduler_set_priority', { requestId, priority }),
+  async schedulerExecute(request: SchedulerRequest, signal?: AbortSignal, onDelta?: (delta: string) => void, draftKey?: string, requestId = createRequestId()) {
     const { Channel } = await import('@tauri-apps/api/core');
     let finished = false;
     const channel = onDelta ? new Channel<string>(delta => { if (!finished && !signal?.aborted) onDelta(delta); }) : undefined;
     signal?.throwIfAborted();
-    const requestId = createRequestId();
     const cancel = () => { void desktopAdapter.cancelRequest(requestId).catch(() => {}); };
     signal?.addEventListener('abort', cancel, { once: true });
     try {
@@ -1194,6 +1234,7 @@ export const desktopAdapter = {
       translateProfile: profile && {
         targetLang: profile.targetLang, model: profile.model, concurrency: profile.concurrency,
         providerKind: profile.providerKind, useGlossaryPrompt: profile.useGlossaryPrompt,
+        polishMode: profile.polishMode, streamingTranslationEnabled: profile.streamingTranslationEnabled,
         stressFactor: profile.stressFactor, rubyTermMode: profile.rubyTermMode,
       },
     } : undefined;

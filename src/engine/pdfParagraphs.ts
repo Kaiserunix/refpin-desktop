@@ -33,6 +33,7 @@ export interface PdfParagraphBlock {
 }
 
 export interface TranslatedBlock extends PdfParagraphBlock {
+  blockHash?: string;
   translated?: string;
   segments?: RichSegment[];
   error?: string;

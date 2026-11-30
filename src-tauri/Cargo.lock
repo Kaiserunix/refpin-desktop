@@ -3499,10 +3499,11 @@ dependencies = [
 
 [[package]]
 name = "refpin-backend"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "flate2",
  "hmac",
  "image",
  "keyring",
@@ -3522,7 +3523,7 @@ dependencies = [
 
 [[package]]
 name = "refpin-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "hyper-util",
