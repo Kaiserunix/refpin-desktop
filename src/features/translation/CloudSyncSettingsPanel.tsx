@@ -24,7 +24,8 @@ import { usePreferencesStore } from '../../state/preferencesStore';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 
-import { LocalNetworkSettings, S3Settings } from './LocalNetworkSettings';
+import { NetworkProxyAndSnapshotsSettings, S3Settings } from './LocalNetworkSettings';
+import { IntelligenceSettings } from './IntelligenceSettings';
 import { DEFAULT_CLOUD_SYNC_CONFIG } from '../../domain/desktop';
 interface CloudSyncSettingsPanelProps {
   draft: CloudSyncConfig;
@@ -364,19 +365,17 @@ export function CloudSyncSettingsPanel({
         })}
       </div>
 
-      {isDesktop && <LocalNetworkSettings syncing={syncing} />}
-      {draft.mode !== 'off' && (
-        <label className="block">
-          <input
-            type="checkbox"
-            checked={Boolean(draft.autoSync)}
-            onChange={(e) => onChange({ ...draft, autoSync: e.target.checked })}
-          />{' '}
-          {t('sync.auto')}
-        </label>
-      )}
       {draft.mode !== 'off' && (
         <div className="space-y-2.5 border-t border-[color:var(--hairline)] pt-3.5">
+          <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-paper-ink">
+            <input
+              type="checkbox"
+              checked={Boolean(draft.autoSync)}
+              onChange={(e) => onChange({ ...draft, autoSync: e.target.checked })}
+              className="h-3.5 w-3.5 accent-paper-gold"
+            />
+            <span>{t('sync.auto')}</span>
+          </label>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-paper-muted">
               {t('sync.scopeHeading')}
@@ -546,6 +545,9 @@ export function CloudSyncSettingsPanel({
               {t('diagnostics.openDataDir')}
             </button>
           </div>
+
+          <NetworkProxyAndSnapshotsSettings syncing={syncing} />
+          <IntelligenceSettings sections="maintenance" config={null} change={() => {}} />
         </div>
       )}
     </div>

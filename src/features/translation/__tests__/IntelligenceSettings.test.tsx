@@ -81,3 +81,30 @@ it('shows ledger totals, offline recovery, safe updater status and the exported 
   await act(async () => button('Export redacted diagnostic bundle').click());
   expect(container.textContent).toContain('diagnostics/report.json');
 });
+
+it('separates AI controls from app maintenance sections cleanly', async () => {
+  const config: SchedulerConfig = {
+    fastModel: 'fast',
+    strongModel: 'strong',
+    rpm: 30,
+    tpm: 6000,
+    inputUsdPerMillion: 1,
+    outputUsdPerMillion: 2,
+    embeddings: { provider: 'local', endpoint: 'http://localhost:11434', model: 'mock' },
+  };
+  vi.spyOn(api, 'usageSummary').mockResolvedValue({
+    total: { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0 },
+    today: { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0 },
+    perModel: {},
+  });
+  vi.spyOn(api, 'watchScheduler').mockResolvedValue(vi.fn());
+  vi.spyOn(api, 'schedulerStatus').mockResolvedValue({ paused: false, offline: false, queued: 0, running: 0 });
+
+  await act(async () => root.render(<IntelligenceSettings sections="ai" config={config} change={vi.fn()} />));
+  expect(container.textContent).not.toContain('Check for updates');
+  expect(container.textContent).toContain('Pause queue');
+
+  await act(async () => root.render(<IntelligenceSettings sections="maintenance" config={null} change={vi.fn()} />));
+  expect(container.textContent).toContain('Check for updates');
+  expect(container.textContent).not.toContain('Pause queue');
+});

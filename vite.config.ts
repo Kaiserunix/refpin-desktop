@@ -35,7 +35,6 @@ export default defineConfig({
           if (id.includes('/node_modules/') && !id.includes('/@tauri-apps/')) return 'vendor';
           if (id.endsWith('/src/features/pinboard/InfinitePinCanvas.tsx')) return 'pinboard';
           if (id.includes('/src/engine/')) return 'paper-engine';
-          if (id.endsWith('/src/features/translation/TranslateSettingsDialog.tsx')) return 'settings';
           if (id.includes('/src/i18n/locales/')) return 'locales';
           if (/\/(showcaseTranslations|termDefinitions)\.ts$/.test(id)) return 'reader-data';
         },

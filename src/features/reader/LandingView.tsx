@@ -1315,7 +1315,6 @@ export function LandingView({
 
         {/* Quiet Editorial Deck: Samples & Recent Papers (lightweight, borderless breathing room) */}
         <div className="mt-10 w-full max-w-xl space-y-6">
-          <LocalLibrary open={(path) => onDropPaths?.([path])} />
           <section>
             <h2 className="mb-2 px-1 text-[11px] font-medium tracking-wide text-paper-muted">
               {t('landing.samplesCompact')}
@@ -1386,6 +1385,8 @@ export function LandingView({
               </ul>
             </section>
           )}
+
+          <LocalLibrary open={(path) => onDropPaths?.([path])} />
         </div>
       </div>
     </div>

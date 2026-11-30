@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { FileText } from 'lucide-react';
 import { useI18n } from './i18n';
 import {
@@ -40,14 +40,31 @@ import {
   type EvalTargetConfig,
   type PendingJumpTarget,
 } from './features/reader/PaperWorkspace';
-import { TranslateSettingsDialog } from './features/translation/TranslateSettingsDialog';
-import { ExplainPopover } from './features/explain/ExplainPopover';
-import { InfinitePinCanvas } from './features/pinboard/InfinitePinCanvas';
-import { FigureLightboxDialog } from './features/pinboard/FigureLightboxDialog';
-import { BackupDialog } from './features/overlays/BackupDialog';
-import { ShortcutsDialog } from './features/overlays/ShortcutsDialog';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { ToastViewport } from './ui/ToastViewport';
+
+const TranslateSettingsDialog = lazy(() =>
+  import('./features/translation/TranslateSettingsDialog').then((m) => ({
+    default: m.TranslateSettingsDialog,
+  })),
+);
+const ExplainPopover = lazy(() =>
+  import('./features/explain/ExplainPopover').then((m) => ({ default: m.ExplainPopover })),
+);
+const InfinitePinCanvas = lazy(() =>
+  import('./features/pinboard/InfinitePinCanvas').then((m) => ({ default: m.InfinitePinCanvas })),
+);
+const FigureLightboxDialog = lazy(() =>
+  import('./features/pinboard/FigureLightboxDialog').then((m) => ({
+    default: m.FigureLightboxDialog,
+  })),
+);
+const BackupDialog = lazy(() =>
+  import('./features/overlays/BackupDialog').then((m) => ({ default: m.BackupDialog })),
+);
+const ShortcutsDialog = lazy(() =>
+  import('./features/overlays/ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })),
+);
 
 export interface RefPinEvalReadyState {
   ready: true;
@@ -865,12 +882,12 @@ export default function App() {
             />
           </ErrorBoundary>
         ) : showCompareBoard ? (
-          <>
+          <Suspense fallback={null}>
             <button className="absolute right-4 top-2 z-20" onClick={() => handleChangeStage("pure")}>{t("common.close")}</button>
             <InfinitePinCanvas currentPage={1} citations={[]} assetsMap={{}} items={[]} onPinAsset={() => {}}
               onUnpin={() => {}} onToggleCollapse={() => {}} onJump={() => {}} onExpandCrop={() => {}} onResetCrop={() => {}}
               onJumpCrossPaper={handleJumpCrossPaper} />
-          </>
+          </Suspense>
         ) : (
           <LandingView
             recent={recent}
@@ -932,35 +949,47 @@ export default function App() {
         }}
       />
 
-      <TranslateSettingsDialog
-        open={translateSettingsOpen}
-        initialTab={settingsInitialTab}
-        onClose={() => setTranslateSettingsOpen(false)}
-      />
-      <BackupDialog
-        open={backupOpen}
-        onClose={() => setBackupOpen(false)}
-        onImported={() => {
-          void refreshRecent();
-          void usePreferencesStore.getState().hydrate();
-        }}
-      />
-      <ShortcutsDialog
-        open={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
-      <FigureLightboxDialog
-        item={lightboxItem}
-        onClose={() => setLightboxItem(null)}
-      />
-      <ExplainPopover
-        request={explainRequest}
-        onClose={() => setExplainRequest(null)}
-        onOpenSettings={() => {
-          setExplainRequest(null);
-          setTranslateSettingsOpen(true);
-        }}
-      />
+      <Suspense fallback={null}>
+        {translateSettingsOpen && (
+          <TranslateSettingsDialog
+            open={translateSettingsOpen}
+            initialTab={settingsInitialTab}
+            onClose={() => setTranslateSettingsOpen(false)}
+          />
+        )}
+        {backupOpen && (
+          <BackupDialog
+            open={backupOpen}
+            onClose={() => setBackupOpen(false)}
+            onImported={() => {
+              void refreshRecent();
+              void usePreferencesStore.getState().hydrate();
+            }}
+          />
+        )}
+        {shortcutsOpen && (
+          <ShortcutsDialog
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+          />
+        )}
+        {lightboxItem && (
+          <FigureLightboxDialog
+            item={lightboxItem}
+            onClose={() => setLightboxItem(null)}
+          />
+        )}
+        {explainRequest && (
+          <ExplainPopover
+            request={explainRequest}
+            onClose={() => setExplainRequest(null)}
+            onOpenSettings={() => {
+              setExplainRequest(null);
+              setTranslateSettingsOpen(true);
+            }}
+          />
+        )}
+      </Suspense>
       <ToastViewport />
     </div>
   );

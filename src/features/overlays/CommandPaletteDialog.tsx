@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import {
   BookOpen,
@@ -34,7 +34,9 @@ import type {
 import { ftsSourceLabelKey, renderFtsSnippet } from '../../ui/FtsSnippet';
 import { ModalDialog } from '../../ui/ModalDialog';
 
-import { AskLibraryPanel } from './AskLibraryPanel';
+const AskLibraryPanel = lazy(() =>
+  import('./AskLibraryPanel').then((m) => ({ default: m.AskLibraryPanel })),
+);
 
 export interface CommandPaletteAction {
   id: string;
@@ -844,10 +846,26 @@ export function CommandPaletteDialog({
           {t('palette.title')}
         </span>
 
-        {open && askLibrary ? <AskLibraryPanel paperHash={paperHash} onClose={onClose} onJump={c => {
-          onOpenLibraryHit?.({paperHash:c.paperHash,fileName:c.paperTitle,pageNumber:c.pageNumber,assetId:c.assetId,sourceKind:'page_text',snippet:c.excerpt});
-          onClose();
-        }}/> : <>
+        {open && askLibrary ? (
+          <Suspense fallback={null}>
+            <AskLibraryPanel
+              paperHash={paperHash}
+              onClose={onClose}
+              onJump={(c) => {
+                onOpenLibraryHit?.({
+                  paperHash: c.paperHash,
+                  fileName: c.paperTitle,
+                  pageNumber: c.pageNumber,
+                  assetId: c.assetId,
+                  sourceKind: 'page_text',
+                  snippet: c.excerpt,
+                });
+                onClose();
+              }}
+            />
+          </Suspense>
+        ) : (
+          <>
         {/* Spotlight-style quiet optical search header */}
         <div className="flex items-center gap-2.5 border-b border-[color:var(--hairline)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-paper-gold" />
@@ -1051,7 +1069,9 @@ export function CommandPaletteDialog({
           {desktopAdapter.isDesktop() && <button type="button" className="font-medium text-paper-goldtext" onClick={()=>setAskLibrary(true)}>{t('intelligence.ask')}</button>}
           <span>{t('palette.keys')}</span>
           <span className="font-mono text-[10px]">↑ / ↓</span>
-        </div></>}
+        </div>
+          </>
+        )}
       </div>
     </ModalDialog>
   );

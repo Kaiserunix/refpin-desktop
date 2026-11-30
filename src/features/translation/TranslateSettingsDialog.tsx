@@ -46,6 +46,7 @@ import { ModalDialog } from '../../ui/ModalDialog';
 import { RefPinLogoMark } from '../reader/RefPinLogoMark';
 import { AcademicSearchSettingsPanel } from './AcademicSearchSettingsPanel';
 import { IntelligenceSettings } from './IntelligenceSettings';
+import { LocalLibrarySettings } from './LocalNetworkSettings';
 import type { SchedulerConfig } from '../../domain/intelligence';
 import { CloudSyncSettingsPanel } from './CloudSyncSettingsPanel';
 import { LayoutEngineSettingsPanel } from './LayoutEngineSettingsPanel';
@@ -515,11 +516,11 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
             </button>
           </div>
 
-          {/* Unified 3-Section Settings Tabs (shape-indicated via aria-selected) */}
+          {/* Unified 4-Section Settings Tabs (single-row scrollable, shape-indicated via aria-selected) */}
           <div
             role="tablist"
             aria-label={t('settings.dialogTitle')}
-            className="mt-2.5 flex items-center gap-1 border-b border-[color:var(--hairline)]"
+            className="mt-2.5 flex items-center gap-1 overflow-x-auto border-b border-[color:var(--hairline)]"
           >
             {(
               [
@@ -623,19 +624,22 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           hidden={sectionTab !== 'search'}
         >
           {sectionTab === 'search' && (
-            <AcademicSearchSettingsPanel
-              draft={searchDraft}
-              onChange={setSearchDraft}
-              hasStoredS2Key={Boolean(credentialStatus.semanticScholarApiKey)}
-              ezproxyError={searchEzproxyError}
-              onClearEzproxyError={() => setSearchEzproxyError(null)}
-              onClearStoredS2Key={async () => {
-                await desktopAdapter.deleteCredential('semantic_scholar_api_key').catch(() => {});
-                setSearchDraft((prev) => ({ ...prev, semanticScholarApiKey: '' }));
-                await refreshCredentialStatus();
-                showToast(t('settings.keyCleared'));
-              }}
-            />
+            <>
+              <AcademicSearchSettingsPanel
+                draft={searchDraft}
+                onChange={setSearchDraft}
+                hasStoredS2Key={Boolean(credentialStatus.semanticScholarApiKey)}
+                ezproxyError={searchEzproxyError}
+                onClearEzproxyError={() => setSearchEzproxyError(null)}
+                onClearStoredS2Key={async () => {
+                  await desktopAdapter.deleteCredential('semantic_scholar_api_key').catch(() => {});
+                  setSearchDraft((prev) => ({ ...prev, semanticScholarApiKey: '' }));
+                  await refreshCredentialStatus();
+                  showToast(t('settings.keyCleared'));
+                }}
+              />
+              {open && desktopAdapter.isDesktop() && <LocalLibrarySettings />}
+            </>
           )}
         </div>
 
@@ -1196,8 +1200,13 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           </div>
         )}
 
-        {open && sectionTab === 'translation' && desktopAdapter.isDesktop() &&
-          <IntelligenceSettings config={schedulerDraft ?? schedulerConfig} change={setSchedulerDraft}/>}
+        {open && sectionTab === 'translation' && desktopAdapter.isDesktop() && (
+          <IntelligenceSettings
+            sections="ai"
+            config={schedulerDraft ?? schedulerConfig}
+            change={setSchedulerDraft}
+          />
+        )}
         {cacheNotice && (
           <div
             role="status"
