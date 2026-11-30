@@ -7,7 +7,7 @@ import type {
   PinnedItem,
 } from '../types/paper';
 import type {
-  AcademicDomain, DomainCandidate, DomainTerm, DomainTermKey, GlossaryPack, GlossaryTerm,
+  AcademicDomain, DomainCandidate, DomainTerm, DomainTermKey, GlossaryPack, GlossarySyncReport, GlossaryTerm,
   TranslationCacheKey, TranslationDraft, TranslationRecord,
   ArchiveBackupPayload,
   ArchiveBackupTranslation,
@@ -493,6 +493,12 @@ export const desktopAdapter = {
     orderedWrite('domainTerms', () => tauriInvoke<void>('terminology_upsert_domain_term', { ...term })),
   deleteDomainTerm: (term: DomainTermKey & { term: string }) =>
     orderedWrite('domainTerms', () => tauriInvoke<void>('terminology_delete_domain_term', { ...term })),
+  async syncAllPacks(args?: { mirrorUrl?: string }): Promise<GlossarySyncReport> {
+    if (!isTauriRuntime()) {
+      return { status: 'source_unavailable', updatedDomains: [], totalTerms: 0, checkedAt: Date.now(), packs: [] };
+    }
+    return tauriInvoke<GlossarySyncReport>('terminology_sync_all_packs', args ?? {});
+  },
   listPacks: () => tauriInvoke<GlossaryPack[]>('terminology_list_packs'),
   installPack: (args: { domain: AcademicDomain; mirrorUrl?: string }) => tauriInvoke<GlossaryPack>('terminology_install_pack', args),
   async getTranslationRecords(key: TranslationCacheKey) {
@@ -1263,6 +1269,7 @@ export const desktopAdapter = {
       translateProfile: profile && {
         targetLang: profile.targetLang, model: profile.model, concurrency: profile.concurrency,
         providerKind: profile.providerKind, useGlossaryPrompt: profile.useGlossaryPrompt,
+        glossaryAutoUpdate: profile.glossaryAutoUpdate,
         polishMode: profile.polishMode, streamingTranslationEnabled: profile.streamingTranslationEnabled,
         stressFactor: profile.stressFactor, rubyTermMode: profile.rubyTermMode,
       },

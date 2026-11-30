@@ -3505,6 +3505,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "hmac",
+ "hyper-util",
  "image",
  "keyring",
  "ort",

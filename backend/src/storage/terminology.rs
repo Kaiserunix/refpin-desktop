@@ -1,5 +1,5 @@
 use super::{now_ms, sqlite_io, SqliteStorage};
-use crate::terminology::packs::{PackInfo, PackTerm};
+use crate::terminology::packs::{PackInfo, PackTerm, PendingPack};
 use crate::terminology::{
     language, normalize, resolve, validate_domain, validate_text, DomainTerm, ResolvedTerm,
     DOMAINS, SEED,
@@ -8,19 +8,31 @@ use crate::{BackendError, BackendResult};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
+pub(crate) const BUILTIN_VERSION: &str = "builtin-0.2.1-r2";
+
 pub(super) fn seed(connection: &mut Connection) -> BackendResult<()> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(sqlite_io("begin terminology seed"))?;
     for domain in DOMAINS {
-        let installed: bool = tx
+        let installed = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM glossary_packs WHERE domain=?1)",
+                "SELECT version,sha256,source_url FROM glossary_packs WHERE domain=?1",
                 [domain],
-                |r| r.get(0),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
             )
+            .optional()
             .map_err(sqlite_io("inspect glossary seed"))?;
-        if installed {
+        if installed
+            .as_ref()
+            .is_some_and(|(v, _, source)| source.is_some() || !v.starts_with("builtin-"))
+        {
             continue;
         }
         let mut rows = Vec::new();
@@ -41,12 +53,16 @@ pub(super) fn seed(connection: &mut Connection) -> BackendResult<()> {
             digest.update(line.as_bytes());
             digest.update(b"\n");
         }
+        let sha256 = format!("{:x}", digest.finalize());
+        if installed.is_some_and(|(v, h, _)| v == BUILTIN_VERSION && h == sha256) {
+            continue;
+        }
         write_standard(
             &tx,
             &PackInfo {
                 domain: domain.to_string(),
-                version: "builtin-0.2.1".into(),
-                sha256: format!("{:x}", digest.finalize()),
+                version: BUILTIN_VERSION.into(),
+                sha256,
                 source_url: None,
                 term_count: rows.len(),
                 installed_at: now_ms(),
@@ -59,12 +75,12 @@ pub(super) fn seed(connection: &mut Connection) -> BackendResult<()> {
 
 fn write_standard(tx: &Connection, info: &PackInfo, terms: &[PackTerm]) -> BackendResult<()> {
     tx.execute(
-        "DELETE FROM domain_terms WHERE domain=?1 AND layer='standard'",
+        "DELETE FROM domain_terms WHERE domain=?1 AND layer='standard' AND locked=0",
         [&info.domain],
     )
     .map_err(sqlite_io("clear superseded pack"))?;
     let mut insert = tx.prepare("INSERT INTO domain_terms(domain,src_lang,dst_lang,norm,term,translation,layer,locked,pack_version,updated_at)
-        VALUES(?1,?2,?3,?4,?5,?6,'standard',0,?7,?8)").map_err(sqlite_io("prepare glossary installation"))?;
+        SELECT ?1,?2,?3,?4,?5,?6,'standard',0,?7,?8 WHERE NOT EXISTS (SELECT 1 FROM domain_terms WHERE domain=?1 AND src_lang=?2 AND dst_lang=?3 AND norm=?4 AND layer='standard' AND locked=1)").map_err(sqlite_io("prepare glossary installation"))?;
     for term in terms {
         insert
             .execute(params![
@@ -79,9 +95,9 @@ fn write_standard(tx: &Connection, info: &PackInfo, terms: &[PackTerm]) -> Backe
             ])
             .map_err(sqlite_io("install glossary entry"))?;
     }
-    tx.execute("INSERT INTO glossary_packs(domain,version,sha256,source_url,term_count,installed_at) VALUES(?1,?2,?3,?4,?5,?6)
+    tx.execute("INSERT INTO glossary_packs(domain,version,sha256,source_url,term_count,installed_at) VALUES(?1,?2,?3,?4,(SELECT count(*) FROM domain_terms WHERE domain=?1 AND layer='standard' AND deleted_at IS NULL),?5)
         ON CONFLICT(domain) DO UPDATE SET version=excluded.version,sha256=excluded.sha256,source_url=excluded.source_url,term_count=excluded.term_count,installed_at=excluded.installed_at",
-        params![info.domain,info.version,info.sha256,info.source_url,info.term_count,info.installed_at]).map_err(sqlite_io("record glossary pack"))?;
+        params![info.domain,info.version,info.sha256,info.source_url,info.installed_at]).map_err(sqlite_io("record glossary pack"))?;
     Ok(())
 }
 
@@ -141,38 +157,46 @@ impl SqliteStorage {
         })
     }
 
-    pub(crate) fn replace_pack(
-        &self,
-        info: &PackInfo,
-        entries: &[PackTerm],
-        previous: &PackInfo,
-    ) -> BackendResult<()> {
+    pub(crate) fn replace_packs(&self, packs: &[PendingPack]) -> BackendResult<Vec<String>> {
+        if packs.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut conn = self.lock_connection()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_io("begin glossary installation"))?;
-        let current = tx
-            .query_row(
-                "SELECT version,sha256 FROM glossary_packs WHERE domain=?1",
-                [&info.domain],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(sqlite_io("check installed pack"))?;
-        if current
-            .as_ref()
-            .is_some_and(|(v, h)| v == &info.version && h == &info.sha256)
+        let mut updated = Vec::new();
+        for PendingPack {
+            info,
+            entries,
+            previous,
+        } in packs
         {
-            return Ok(());
+            let current = tx
+                .query_row(
+                    "SELECT version,sha256 FROM glossary_packs WHERE domain=?1",
+                    [&info.domain],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(sqlite_io("check installed pack"))?;
+            if current
+                .as_ref()
+                .is_some_and(|(v, h)| v == &info.version && h == &info.sha256)
+            {
+                continue;
+            }
+            if !current.is_some_and(|(v, h)| v == previous.version && h == previous.sha256) {
+                return Err(BackendError::Conflict(
+                    "glossary pack changed during download".into(),
+                ));
+            }
+            write_standard(&tx, info, entries)?;
+            updated.push(info.domain.clone());
         }
-        if !current.is_some_and(|(v, h)| v == previous.version && h == previous.sha256) {
-            return Err(BackendError::Conflict(
-                "glossary pack changed during download".into(),
-            ));
-        }
-        write_standard(&tx, info, entries)?;
         tx.commit()
-            .map_err(sqlite_io("commit glossary installation"))
+            .map_err(sqlite_io("commit glossary installation"))?;
+        Ok(updated)
     }
 
     pub fn list_domain_terms(
@@ -291,5 +315,58 @@ impl SqliteStorage {
             });
             Ok(resolve(rows))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopening_an_old_builtin_upgrades_only_unlocked_standard_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.sqlite");
+        {
+            let db = SqliteStorage::open(&path).unwrap();
+            db.upsert_domain_term("nlp", "en", "zh", "attention", "my term", true)
+                .unwrap();
+            db.upsert_domain_term("nlp", "en", "zh", "embedding", "my edit", false)
+                .unwrap();
+            db.lock_connection().unwrap().execute_batch("
+                DELETE FROM domain_terms WHERE domain='nlp' AND layer='standard' AND norm <> 'transformer';
+                UPDATE domain_terms SET locked=1, translation='old locked term' WHERE domain='nlp' AND layer='standard';
+                UPDATE glossary_packs SET version='builtin-0.2.1',sha256='old',term_count=1 WHERE domain='nlp';
+                DELETE FROM domain_terms WHERE domain='math' AND norm <> 'field';
+                UPDATE glossary_packs SET version='remote-1',term_count=1,source_url='https://example.org/math.jsonl' WHERE domain='math';
+            ").unwrap();
+        }
+        let db = SqliteStorage::open(&path).unwrap();
+        let rows = db.list_domain_terms("nlp", "en", "zh").unwrap();
+        assert!(rows
+            .iter()
+            .any(|r| r.translation == "old locked term" && r.locked));
+        assert!(rows
+            .iter()
+            .any(|r| r.layer == "user" && r.translation == "my term" && r.locked));
+        assert!(rows
+            .iter()
+            .any(|r| r.layer == "user" && r.translation == "my edit" && !r.locked));
+        let packs = db.list_packs().unwrap();
+        let nlp = packs.iter().find(|p| p.domain == "nlp").unwrap();
+        assert_eq!(nlp.version, BUILTIN_VERSION);
+        assert_eq!(
+            nlp.term_count,
+            SEED.lines().filter(|l| l.starts_with("nlp\t")).count()
+        );
+        assert_eq!(rows.len(), nlp.term_count + 2);
+        assert_eq!(db.list_domain_terms("math", "en", "zh").unwrap().len(), 1);
+        assert_eq!(
+            packs.iter().find(|p| p.domain == "math").unwrap().version,
+            "remote-1"
+        );
+        assert_eq!(
+            SqliteStorage::open(&path).unwrap().list_packs().unwrap(),
+            packs
+        );
     }
 }

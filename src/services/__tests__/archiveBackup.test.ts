@@ -188,6 +188,7 @@ describe('archiveBackup service', () => {
         targetLang: 'zh-CN',
         concurrency: 4,
         useGlossaryPrompt: true,
+        glossaryAutoUpdate: false,
       },
     });
 
@@ -240,6 +241,7 @@ describe('archiveBackup service', () => {
 
     const prefs = await desktopAdapter.getKv<ArchiveBackupPayload['preferences']>('preferences.v1');
     expect(prefs?.theme).toBe('sepia');
+    expect(prefs?.translateProfile?.glossaryAutoUpdate).toBe(false);
     expect(prefs?.windowChromeStyle).toBe('mac');
     expect(prefs?.keepFigureColor).toBe(false);
     expect(prefs?.translateProfile?.model).toBe('deepseek-chat');

@@ -2,7 +2,7 @@ use refpin_backend::{
     storage::SqliteStorage,
     terminology::{
         classify_paper_domains,
-        packs::{install_pack, PackInfo},
+        packs::{install_pack, sync_all_packs, PackInfo, PackSyncReport},
         Candidate, DomainTerm, ResolvedTerm,
     },
 };
@@ -91,6 +91,15 @@ pub async fn terminology_install_pack(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn terminology_sync_all_packs(
+    db: State<'_, Arc<SqliteStorage>>,
+    mirror_url: Option<String>,
+) -> Result<PackSyncReport, String> {
+    let db = Arc::clone(db.inner());
+    crate::library::worker(move || sync_all_packs(&db, mirror_url.as_deref())).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +118,7 @@ mod tests {
                 terminology_delete_domain_term,
                 terminology_list_packs,
                 terminology_install_pack,
+                terminology_sync_all_packs,
                 commands::db_get_translation_records,
                 commands::db_put_translation_drafts,
                 commands::db_polish_translations
@@ -220,6 +230,17 @@ mod tests {
                 json!({"domain":"nlp","mirrorUrl":"file:///manifest.json"})
             )
             .is_err());
+            let report = invoke(
+                "terminology_sync_all_packs",
+                json!({"mirrorUrl":"file:///secret"}),
+            )
+            .unwrap();
+            assert_eq!(report["status"], "invalid_source");
+            assert_eq!(report["updatedDomains"], json!([]));
+            assert!(report["totalTerms"].as_u64().unwrap() >= 560);
+            assert!(report["checkedAt"].as_i64().unwrap() > 0);
+            assert!(!report["detail"].as_str().unwrap().contains("secret"));
+            assert_eq!(report["packs"], packs);
             assert_eq!(invoke("terminology_list_packs", json!({})).unwrap(), packs);
         });
     }

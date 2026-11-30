@@ -142,8 +142,8 @@ pub fn run() {
             );
             let vault: Arc<dyn CredentialVault> = Arc::new(OsKeyringVault::new());
             migrate_legacy_kv_credentials(&storage, vault.as_ref())?;
+            let prefs = library::config::<Value>(&storage, PREFS_KV_KEY)?;
             if let Some(window) = app.get_webview_window("main") {
-                let prefs = library::config::<Value>(&storage, PREFS_KV_KEY)?;
                 window_chrome::apply_window_chrome(
                     &window,
                     prefs["theme"].as_str().unwrap_or("light"),
@@ -181,6 +181,13 @@ pub fn run() {
                 },
             ));
             app.manage(IndexGate::default());
+            if prefs["translateProfile"]["glossaryAutoUpdate"].as_bool() != Some(false) {
+                let db = Arc::clone(&storage);
+                let mirror = prefs["translateProfile"]["glossaryPackMirrorUrl"].as_str().map(str::to_owned);
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = refpin_backend::terminology::packs::sync_all_packs(&db, mirror.as_deref());
+                });
+            }
             app.manage(storage);
             app.manage(vault);
             app.manage(pdf_cache);
@@ -212,6 +219,7 @@ pub fn run() {
             terminology::terminology_delete_domain_term,
             terminology::terminology_list_packs,
             terminology::terminology_install_pack,
+            terminology::terminology_sync_all_packs,
             intelligence::llm_scheduler_status,
             intelligence::llm_scheduler_pause,
             intelligence::llm_scheduler_resume,

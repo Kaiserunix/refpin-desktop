@@ -57,6 +57,33 @@ impl ProxyConfig {
     }
 }
 
+/// Returns the proxy selected for this HTTPS destination, including system bypass rules.
+pub(crate) fn destination_proxy(
+    mode: &Mode,
+    manual: Option<&reqwest::Proxy>,
+    url: &url::Url,
+) -> BackendResult<Option<reqwest::Proxy>> {
+    if *mode != Mode::System {
+        return Ok(manual.cloned());
+    }
+    let uri = url
+        .as_str()
+        .parse()
+        .map_err(|_| BackendError::InvalidInput("Invalid destination URL".into()))?;
+    let Some(route) = hyper_util::client::proxy::matcher::Matcher::from_system().intercept(&uri)
+    else {
+        return Ok(None);
+    };
+    let mut proxy = reqwest::Proxy::all(route.uri().to_string())
+        .map_err(|_| BackendError::InvalidInput("Invalid system proxy".into()))?;
+    if let Some(header) = route.basic_auth() {
+        proxy = proxy.custom_http_auth(header.clone());
+    } else if let Some((user, pass)) = route.raw_auth() {
+        proxy = proxy.basic_auth(user, pass);
+    }
+    Ok(Some(proxy))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

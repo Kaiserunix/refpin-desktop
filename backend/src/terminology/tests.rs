@@ -29,7 +29,8 @@ fn ambiguous_titles_use_taxonomy_and_multiple_independent_signals() {
 
 #[test]
 fn seeds_are_compact_and_resolution_preserves_layer_precedence() {
-    assert!(SEED.len() < 128 * 1024);
+    assert!(SEED.len() < 32 * 1024);
+    assert!((560..=640).contains(&SEED.lines().count()));
     let db = SqliteStorage::open_in_memory().unwrap();
     assert_eq!(db.list_packs().unwrap().len(), DOMAINS.len());
     let gloss = || {

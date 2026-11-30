@@ -1,3 +1,4 @@
+import { pageFrontMatter } from './frontMatter';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type {
@@ -2008,8 +2009,10 @@ export async function detectPageLayoutZones(
 
   // 6) 无边框表格兜底（在已检测的图表与规则表之外）
   const activeFigureRects = figureZones.filter((f) => f.rect.width > 0 && f.rect.height > 0).map((f) => f.rect);
+  const authorLines = new Set(pageFrontMatter(lines, pageNumber).filter(group => group.role === 'author').flatMap(group => group.lines));
+  const contentLines = authorLines.size ? lines.filter(line => !authorLines.has(line)) : lines;
   const borderlessTables = detectBorderlessTableZones(
-    lines,
+    contentLines,
     isTwoCol,
     [...activeFigureRects, ...tableRects],
     captionSet,
@@ -2051,7 +2054,7 @@ export async function detectPageLayoutZones(
   // 8) 独立公式区检测
   const skipRects = zones.map((z) => z.rect);
   const eqRects = detectEquationZones(
-    lines,
+    contentLines,
     isTwoCol,
     margins,
     ops.mathBars,

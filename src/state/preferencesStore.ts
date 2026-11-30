@@ -194,6 +194,7 @@ function normalizeTranslateProfile(partial?: Partial<TranslateProfile>): Transla
         : DEFAULT_TRANSLATE_PROFILE.stressFactor,
     polishMode: merged.polishMode === 'off' || merged.polishMode === 'strong' ? merged.polishMode : 'fast',
     streamingTranslationEnabled: merged.streamingTranslationEnabled !== false,
+    glossaryAutoUpdate: merged.glossaryAutoUpdate !== false,
     glossaryPackMirrorUrl: typeof merged.glossaryPackMirrorUrl === 'string' ? merged.glossaryPackMirrorUrl.trim() : '',
     rubyTermMode,
   };

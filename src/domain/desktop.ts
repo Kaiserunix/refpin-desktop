@@ -148,6 +148,17 @@ export interface DomainTermKey { domain: AcademicDomain; srcLang: string; dstLan
 export interface DomainTerm extends DomainTermKey {
   norm: string; term: string; translation: string; layer: 'standard' | 'user'; locked: boolean; updatedAt: number;
 }
+export type GlossarySyncStatus = 'updated' | 'up_to_date' | 'source_unavailable' | 'offline' | 'invalid_source';
+
+export interface GlossarySyncReport {
+  status: GlossarySyncStatus;
+  updatedDomains: AcademicDomain[];
+  totalTerms: number;
+  checkedAt: number;
+  packs: GlossaryPack[];
+  detail?: string | null;
+}
+
 export interface GlossaryPack {
   domain: AcademicDomain; version: string; sha256: string; sourceUrl: string | null; termCount: number; installedAt: number;
 }
@@ -385,6 +396,7 @@ export interface TranslateProfile {
   polishMode?: 'off' | 'fast' | 'strong';
   streamingTranslationEnabled?: boolean;
   glossaryPackMirrorUrl?: string;
+  glossaryAutoUpdate?: boolean;
   stressFactor?: number;
   rubyTermMode?: RubyTermMode;
 }
@@ -399,6 +411,7 @@ export const DEFAULT_TRANSLATE_PROFILE: TranslateProfile = {
   polishMode: 'fast',
   streamingTranslationEnabled: true,
   glossaryPackMirrorUrl: '',
+  glossaryAutoUpdate: true,
   useGlossaryPrompt: true,
   stressFactor: 1.08,
   rubyTermMode: 'smart',

@@ -86,6 +86,7 @@ pub fn portable(prefs: &Value) -> Value {
                 "targetLang",
                 "concurrency",
                 "useGlossaryPrompt",
+                "glossaryAutoUpdate",
                 "polishMode",
                 "streamingTranslationEnabled",
                 "stressFactor",
