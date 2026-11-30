@@ -1,0 +1,132 @@
+use super::{canvas, reindex_paper_connection, sqlite_io};
+use crate::BackendResult;
+use rusqlite::{Connection, TransactionBehavior};
+
+pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
+
+pub(super) fn initialize(conn: &mut Connection) -> BackendResult<()> {
+    super::configure_connection(conn)?;
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+        .map_err(sqlite_io("configure database"))?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(sqlite_io("begin migration"))?;
+    let version: i64 = tx
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(sqlite_io("read schema version"))?;
+    for &(target, migrate) in MIGRATIONS {
+        if version < target {
+            migrate(&tx)?;
+            tx.pragma_update(None, "user_version", target)
+                .map_err(sqlite_io("advance schema version"))?;
+        }
+    }
+    tx.commit().map_err(sqlite_io("commit migration"))
+}
+
+type Migration = (i64, fn(&Connection) -> BackendResult<()>);
+const MIGRATIONS: &[Migration] = &[(4, migrate_to_v4)];
+
+fn migrate_to_v4(tx: &Connection) -> BackendResult<()> {
+    tx.execute_batch(include_str!("legacy.sql"))
+        .map_err(sqlite_io("initialize legacy schema"))?;
+    for (table, column, definition) in [
+        ("paper_terms", "locked", "INTEGER NOT NULL DEFAULT 0"),
+        ("paper_terms", "updated_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("papers", "deleted_at", "INTEGER"),
+        ("highlights", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        add_column(tx, table, column, definition)?;
+    }
+    for table in ["pins", "highlights"] {
+        for (name, def) in [
+            ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("deleted_at", "INTEGER"),
+        ] {
+            add_column(tx, table, name, def)?;
+        }
+        backfill_note_timestamps(tx, table)?;
+    }
+    tx.execute_batch(include_str!("phase1.sql"))
+        .map_err(sqlite_io("create canvas and page tables"))?;
+    canvas::migrate_legacy(tx, false)?;
+    // Preserve existing FTS rows, including snippets without a corresponding source row.
+    let mut stmt = tx
+        .prepare(
+            "SELECT paper_hash,file_name,EXISTS(
+        SELECT 1 FROM library_fts f WHERE f.paper_hash=p.paper_hash) FROM papers p",
+        )
+        .map_err(sqlite_io("prepare backfill"))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })
+        .map_err(sqlite_io("query legacy papers"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sqlite_io("read legacy papers"))?;
+    drop(stmt);
+    for (hash, title, indexed) in rows {
+        if indexed {
+            canvas::index_canvas(tx, &hash, &title)?;
+            super::index_json_rows(
+                tx,
+                &hash,
+                &title,
+                "pin",
+                "SELECT payload_json FROM pins WHERE paper_hash=?1 AND deleted_at IS NULL",
+                &["noteText"],
+            )?;
+        } else {
+            reindex_paper_connection(tx, &hash)?;
+        }
+    }
+    Ok(())
+}
+
+fn backfill_note_timestamps(conn: &Connection, table: &str) -> BackendResult<()> {
+    let mut read = conn
+        .prepare(&format!(
+            "SELECT rowid,payload_json FROM {table} WHERE updated_at=0"
+        ))
+        .map_err(sqlite_io("prepare legacy timestamps"))?;
+    let mut write = conn
+        .prepare(&format!(
+            "UPDATE {table} SET created_at=?1,updated_at=?2 WHERE rowid=?3"
+        ))
+        .map_err(sqlite_io("prepare timestamp backfill"))?;
+    let rows = read
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(sqlite_io("query legacy timestamps"))?;
+    for row in rows {
+        let (id, payload) = row.map_err(sqlite_io("read legacy timestamp"))?;
+        let (created, updated) = super::legacy_timestamps(&payload);
+        if updated != 0 {
+            write
+                .execute(rusqlite::params![created, updated, id])
+                .map_err(sqlite_io("backfill legacy timestamps"))?;
+        }
+    }
+    Ok(())
+}
+
+fn add_column(conn: &Connection, table: &str, name: &str, definition: &str) -> BackendResult<()> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, name],
+            |r| r.get(0),
+        )
+        .map_err(sqlite_io("inspect legacy columns"))?;
+    if !exists {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {name} {definition}"
+        ))
+        .map_err(sqlite_io("add column"))?;
+    }
+    Ok(())
+}

@@ -1076,7 +1076,7 @@ export function LandingView({
                               </span>
                               <span className="min-w-0 flex-1">
                                 <span className="flex items-center gap-1.5 text-xs font-medium text-paper-ink">
-                                  <span className="truncate">{hit.fileName}</span>
+                                  <span className="truncate">{hit.fileName || t('canvas.scopeCross')}</span>
                                   {hit.pageNumber ? (
                                     <span className="shrink-0 font-mono text-[10.5px] text-paper-muted">
                                       p.{hit.pageNumber}

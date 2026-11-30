@@ -11,13 +11,15 @@ use refpin_backend::credentials::{CredentialSlot, CredentialVault};
 use refpin_backend::parser::{
     ExternalLayoutApiParser, LayoutParserBackend, OnnxDocLayoutParser, PageParseRequest,
 };
-use refpin_backend::scholar::ScholarEngine;
 use refpin_backend::schema::{
     CloudSyncConfigDto, FullTextSearchHitDto, LayoutEngineKind, LayoutParserConfigDto,
     PaperTermRecordDto, ParsedPageLayoutDto, PdfCacheStatsDto, ScholarOaResolutionDto,
     ScholarSearchRequestDto, ScholarSearchResponseDto, SyncReportDto,
 };
-use refpin_backend::storage::{FullTextSearchStore, PaperTermsStore, SqliteStorage};
+use refpin_backend::scholar::ScholarEngine;
+use refpin_backend::storage::{
+    CanvasState, FullTextSearchStore, PageHit, PageInput, PaperTermsStore, SqliteStorage,
+};
 use refpin_backend::sync::SyncEngine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -126,7 +128,9 @@ pub fn read_validated_pdf_bytes(path_str: &str) -> Result<Vec<u8>, String> {
     let path = validate_pdf_read_path(path_str)?;
     let meta = std::fs::metadata(path).map_err(|e| format!("read pdf '{path_str}': {e}"))?;
     if !meta.is_file() {
-        return Err(format!("read pdf '{path_str}': path is not a regular file."));
+        return Err(format!(
+            "read pdf '{path_str}': path is not a regular file."
+        ));
     }
     if meta.len() > MAX_LOCAL_PDF_BYTES {
         return Err("PDF exceeds 256 MiB local file safety limit.".to_string());
@@ -146,10 +150,7 @@ pub fn validate_export_path(raw: &str) -> Result<PathBuf, String> {
         return Err("Invalid export file path.".to_string());
     }
     let path = PathBuf::from(trimmed);
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("Export path must not contain parent directory traversal ('..').".to_string());
     }
     let ext = path
@@ -241,7 +242,10 @@ struct LegacyExportPayload {
 
 #[tauri::command]
 pub fn get_launch_files(state: State<'_, LaunchFiles>) -> Result<Vec<String>, String> {
-    let mut guard = state.0.lock().map_err(|e| format!("lock launch files: {e}"))?;
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|e| format!("lock launch files: {e}"))?;
     Ok(std::mem::take(&mut *guard))
 }
 
@@ -317,38 +321,25 @@ pub async fn fetch_remote_pdf_cached(
 #[tauri::command]
 pub fn db_list_recent_papers(
     limit: Option<i64>,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<Vec<PaperRecord>, String> {
     db.list_recent_papers(limit.unwrap_or(50))
 }
 
 #[tauri::command]
-pub fn db_upsert_paper(
-    record: PaperRecord,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
-) -> Result<(), String> {
-    let paper_hash = record.paper_hash.clone();
-    db.upsert_paper(&record)?;
-    let _ = storage.reindex_paper(&paper_hash);
-    Ok(())
+pub fn db_upsert_paper(record: PaperRecord, db: State<'_, Arc<Database>>) -> Result<(), String> {
+    db.upsert_paper(&record)
 }
 
 #[tauri::command]
-pub fn db_delete_paper(
-    paper_hash: String,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
-) -> Result<(), String> {
-    db.delete_paper(&paper_hash)?;
-    let _ = storage.reindex_paper(&paper_hash);
-    Ok(())
+pub fn db_delete_paper(paper_hash: String, db: State<'_, Arc<Database>>) -> Result<(), String> {
+    db.delete_paper(&paper_hash)
 }
 
 #[tauri::command]
 pub fn db_load_paper_state(
     paper_hash: String,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<PaperStatePayload, String> {
     db.load_paper_state(&paper_hash)
 }
@@ -357,24 +348,20 @@ pub fn db_load_paper_state(
 pub fn db_save_pins(
     paper_hash: String,
     items: Vec<(String, String)>,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
+    previous: Option<Vec<(String, String)>>,
 ) -> Result<(), String> {
-    db.save_pins(&paper_hash, &items)?;
-    let _ = storage.reindex_paper(&paper_hash);
-    Ok(())
+    db.save_note_changes("pins", &paper_hash, &items, previous.as_deref())
 }
 
 #[tauri::command]
 pub fn db_save_highlights(
     paper_hash: String,
     items: Vec<(String, String)>,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
+    previous: Option<Vec<(String, String)>>,
 ) -> Result<(), String> {
-    db.save_highlights(&paper_hash, &items)?;
-    let _ = storage.reindex_paper(&paper_hash);
-    Ok(())
+    db.save_note_changes("highlights", &paper_hash, &items, previous.as_deref())
 }
 
 #[tauri::command]
@@ -383,7 +370,7 @@ pub fn db_get_translations(
     provider_key: String,
     model: String,
     target_lang: String,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<HashMap<String, String>, String> {
     db.get_translations(&paper_hash, &provider_key, &model, &target_lang)
 }
@@ -395,8 +382,7 @@ pub fn db_put_translations(
     model: String,
     target_lang: String,
     entries: Vec<TranslationEntryInput>,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<(), String> {
     db.put_translations(
         &paper_hash,
@@ -405,39 +391,21 @@ pub fn db_put_translations(
         &target_lang,
         &entries,
         now_epoch_ms(),
-    )?;
-    if !entries.is_empty() {
-        let _ = storage.reindex_paper(&paper_hash);
-    }
-    Ok(())
+    )
 }
 
 #[tauri::command]
 pub fn db_clear_translations(
     paper_hash: Option<String>,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<(), String> {
-    db.clear_translations(paper_hash.as_deref())?;
-    match paper_hash.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(hash) => {
-            let _ = storage.reindex_paper(hash);
-        }
-        None => {
-            if let Ok(hashes) = db.list_paper_hashes() {
-                for hash in hashes {
-                    let _ = storage.reindex_paper(&hash);
-                }
-            }
-        }
-    }
-    Ok(())
+    db.clear_translations(paper_hash.as_deref())
 }
 
 #[tauri::command]
 pub fn db_get_explanation(
     cache_key: String,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<Option<String>, String> {
     db.get_explanation(&cache_key)
 }
@@ -447,7 +415,7 @@ pub fn db_put_explanation(
     cache_key: String,
     paper_hash: String,
     markdown: String,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<(), String> {
     db.put_explanation(&cache_key, &paper_hash, &markdown, now_epoch_ms())
 }
@@ -455,7 +423,7 @@ pub fn db_put_explanation(
 #[tauri::command]
 pub fn db_export_archive(
     include_api_key: bool,
-    db: State<'_, Database>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<String, String> {
     db.export_archive(include_api_key, now_epoch_ms())
 }
@@ -463,27 +431,22 @@ pub fn db_export_archive(
 #[tauri::command]
 pub fn db_import_archive(
     json: String,
-    db: State<'_, Database>,
-    storage: State<'_, Arc<SqliteStorage>>,
+    db: State<'_, Arc<Database>>,
 ) -> Result<ImportArchiveResult, String> {
-    let result = db.import_archive(&json, now_epoch_ms())?;
-    if result.papers_imported > 0 || result.translations_imported > 0 {
-        if let Ok(hashes) = db.list_paper_hashes() {
-            for hash in hashes {
-                let _ = storage.reindex_paper(&hash);
-            }
-        }
-    }
-    Ok(result)
+    db.import_archive(&json, now_epoch_ms())
 }
 
 #[tauri::command]
-pub fn db_get_kv(key: String, db: State<'_, Database>) -> Result<Option<String>, String> {
+pub fn db_get_kv(key: String, db: State<'_, Arc<Database>>) -> Result<Option<String>, String> {
     db.get_kv(&key)
 }
 
 #[tauri::command]
-pub fn db_set_kv(key: String, value_json: String, db: State<'_, Database>) -> Result<(), String> {
+pub fn db_set_kv(
+    key: String,
+    value_json: String,
+    db: State<'_, Arc<Database>>,
+) -> Result<(), String> {
     db.set_kv(&key, &value_json)
 }
 
@@ -578,6 +541,81 @@ pub async fn delete_paper_term(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn load_canvas(
+    paper_hash: String,
+    legacy: Option<CanvasState>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<CanvasState, String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || match legacy {
+        Some(state) if paper_hash.is_empty() => storage.import_cross_canvas(&state),
+        _ => storage.load_canvas(&paper_hash),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_canvas(
+    paper_hash: String,
+    state: CanvasState,
+    previous: Option<CanvasState>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<(), String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || {
+        storage.save_canvas(&paper_hash, &state, previous.as_ref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_canvas_entities(
+    paper_hash: String,
+    removed: HashMap<String, Vec<String>>,
+    viewport: Option<serde_json::Value>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<(), String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || {
+        storage.delete_canvas_entities(&paper_hash, &removed, viewport)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn index_paper_pages(
+    paper_id: String,
+    pages: Vec<PageInput>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<usize, String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || storage.index_paper_pages(&paper_id, &pages))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_paper_pages(
+    query: String,
+    limit: Option<usize>,
+    storage: State<'_, Arc<SqliteStorage>>,
+) -> Result<Vec<PageHit>, String> {
+    let storage = Arc::clone(&storage);
+    tauri::async_runtime::spawn_blocking(move || {
+        storage.search_paper_pages(&query, limit.unwrap_or(50))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
 #[tauri::command]
 pub async fn backend_reindex_paper(
     paper_hash: String,
@@ -1036,7 +1074,10 @@ mod tests {
 
     #[test]
     fn validates_external_browser_url_allowlist() {
-        assert!(validate_external_browser_url("https://scholar.google.com/scholar?q=attention&hl=en").is_ok());
+        assert!(validate_external_browser_url(
+            "https://scholar.google.com/scholar?q=attention&hl=en"
+        )
+        .is_ok());
         assert!(validate_external_browser_url("http://arxiv.org/abs/1706.03762").is_ok());
         assert!(validate_external_browser_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(validate_external_browser_url("javascript:alert(1)").is_err());
@@ -1059,7 +1100,9 @@ mod tests {
 
         assert!(validate_layout_parse_input(&parsed, &[0x89, b'P', b'N', b'G']).is_ok());
         assert!(validate_layout_parse_input(&parsed, &[]).is_err());
-        assert!(validate_layout_parse_input(&parsed, &vec![0u8; MAX_LAYOUT_PNG_BYTES + 1]).is_err());
+        assert!(
+            validate_layout_parse_input(&parsed, &vec![0u8; MAX_LAYOUT_PNG_BYTES + 1]).is_err()
+        );
 
         let mut builtin = parsed.clone();
         builtin.config.engine = LayoutEngineKind::Builtin;

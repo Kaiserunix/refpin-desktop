@@ -663,17 +663,21 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
     );
   });
 
-  it('persists and loads per-paper canvas state through Tauri SQLite KV commands', async () => {
-    const kvStore = new Map<string, string>();
-    mockInvoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
-      if (cmd === 'db_set_kv') {
-        kvStore.set(String(args.key), String(args.valueJson));
-        return undefined;
-      }
-      if (cmd === 'db_get_kv') {
-        return kvStore.get(String(args.key)) ?? null;
-      }
-      return null;
+  it('passes page batches and ranked page hits across IPC without changing page numbering', async () => {
+    const batch = [{pageNumber: 12, text: 'scaled dot-product attention 注意力机制'}];
+    const hit = {paperId: 'p', paperTitle: 'p.pdf', pageNumber: 12, snippet: '<b>注意力机制</b>', score: -0.73};
+    mockInvoke.mockResolvedValueOnce(1).mockResolvedValueOnce([hit]);
+    expect(await desktopAdapter.indexPaperPages('p', batch)).toBe(1);
+    expect(mockInvoke).toHaveBeenCalledWith('index_paper_pages', {paperId:'p', pages:batch}, undefined);
+    expect(await desktopAdapter.searchPaperPages('注意力机制', 4)).toEqual([hit]);
+    expect(mockInvoke).toHaveBeenCalledWith('search_paper_pages', {query:'注意力机制', limit:4}, undefined);
+  });
+
+  it('persists and loads first-class per-paper canvas entities through Tauri', async () => {
+    const canvases = new Map<string, unknown>();
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "save_canvas") canvases.set(args.paperHash, args.state);
+      if (cmd === "load_canvas") return canvases.get(args.paperHash);
     });
 
     const state = {
@@ -683,12 +687,17 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
     };
     await desktopAdapter.saveCanvasState('paper-tauri-1', state);
     expect(mockInvoke).toHaveBeenCalledWith(
-      'db_set_kv',
-      { key: 'canvas.state.paper-tauri-1', valueJson: JSON.stringify(state) },
+      'save_canvas',
+      { paperHash: 'paper-tauri-1', state, previous: undefined },
       undefined,
     );
 
     const restored = await desktopAdapter.loadCanvasState('paper-tauri-1');
     expect(restored).toEqual(state);
+
+    await desktopAdapter.saveCanvasState('paper-tauri-1', { ...state, edges: [] }, state);
+    expect(mockInvoke).toHaveBeenCalledWith('delete_canvas_entities', {
+      paperHash: 'paper-tauri-1', removed: { edges: ['e1'] }, viewport: state.viewport,
+    }, undefined);
   });
 });

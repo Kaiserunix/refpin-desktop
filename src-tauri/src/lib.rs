@@ -148,7 +148,7 @@ pub fn run() {
             diagnostics::backup_db_before_migration(
                 &paths.db_path,
                 &paths.data_dir.join("backups"),
-                3,
+                refpin_backend::storage::SCHEMA_VERSION,
             );
             let _ = diagnostics::append_redacted_log(
                 &paths.data_dir.join("logs"),
@@ -157,12 +157,11 @@ pub fn run() {
                 &format!("RefPin Desktop v{} starting", env!("CARGO_PKG_VERSION")),
             );
 
-            let database = Database::open(&paths.db_path)?;
             let storage = Arc::new(
                 SqliteStorage::open(&paths.db_path).map_err(|e| format!("open backend storage: {e}"))?,
             );
             let vault: Arc<dyn CredentialVault> = Arc::new(OsKeyringVault::new());
-            migrate_legacy_kv_credentials(&database, vault.as_ref());
+            migrate_legacy_kv_credentials(&storage, vault.as_ref());
 
             let pdf_cache = Arc::new(DiskPdfCacheManager::new());
             let sync_engine: Arc<dyn SyncEngine> = Arc::new(
@@ -177,7 +176,6 @@ pub fn run() {
                     .map_err(|e| format!("init scholar engine: {e}"))?,
             );
 
-            app.manage(database);
             app.manage(storage);
             app.manage(vault);
             app.manage(pdf_cache);
@@ -216,6 +214,11 @@ pub fn run() {
             commands::list_paper_terms,
             commands::upsert_paper_term,
             commands::delete_paper_term,
+            commands::load_canvas,
+            commands::save_canvas,
+            commands::delete_canvas_entities,
+            commands::index_paper_pages,
+            commands::search_paper_pages,
             commands::backend_reindex_paper,
             commands::backend_search_library,
             commands::backend_get_credential_status,
@@ -344,7 +347,11 @@ mod tests {
 
         let db = Database::open(&paths.db_path).unwrap();
         let storage = SqliteStorage::open(&paths.db_path).unwrap();
-        assert_eq!(db.pragma_i64("user_version").unwrap(), 3);
+        let version: i64 = rusqlite::Connection::open(&paths.db_path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, refpin_backend::storage::SCHEMA_VERSION);
 
         db.upsert_paper(&db::PaperRecord {
             paper_hash: "h-shared".to_string(),
@@ -359,7 +366,6 @@ mod tests {
             pin_count: 0,
         })
         .unwrap();
-        storage.reindex_paper("h-shared").unwrap();
         assert_eq!(storage.search_library("Attention", 10).unwrap().len(), 1);
 
         storage

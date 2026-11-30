@@ -5,7 +5,11 @@ export type FtsSourceMessageKey =
   | 'fts.sourceTranslation'
   | 'fts.sourceHighlight'
   | 'fts.sourcePin'
-  | 'fts.sourceTerm';
+  | 'fts.sourceTerm'
+  | 'fts.sourcePage'
+  | 'fts.sourceEdge'
+  | 'fts.sourceGroup'
+  | 'fts.sourceCard';
 
 /**
  * Pure-React renderer for SQLite FTS5 `snippet(..., '<b>', '</b>', '…', ...)` output.
@@ -52,6 +56,16 @@ export function ftsSourceLabelKey(sourceKind: string): FtsSourceMessageKey {
       return 'fts.sourceHighlight';
     case 'pin':
       return 'fts.sourcePin';
+    case 'page_text':
+      return 'fts.sourcePage';
+    case 'cross_canvas_edge':
+    case 'canvas_edge':
+      return 'fts.sourceEdge';
+    case 'cross_canvas_group':
+    case 'canvas_group':
+      return 'fts.sourceGroup';
+    case 'cross_canvas_card':
+      return 'fts.sourceCard';
     case 'term':
       return 'fts.sourceTerm';
     default:

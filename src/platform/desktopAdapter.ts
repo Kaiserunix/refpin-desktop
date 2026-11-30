@@ -52,7 +52,21 @@ export interface LoadedPaperState {
   highlights: Highlight[];
 }
 
+export interface IndexedPage {
+  pageNumber: number;
+  text: string;
+}
+
+export interface PageSearchHit {
+  paperId: string;
+  paperTitle: string;
+  pageNumber: number;
+  snippet: string;
+  score: number;
+}
+
 export interface PersistedCanvasState {
+  cards?: import('../state/crossCanvasStore').CrossCanvasCard[];
   edges: CanvasEdge[];
   groups: CanvasGroup[];
   viewport?: CanvasViewportState;
@@ -83,6 +97,19 @@ async function tauriInvoke<T>(
 ): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(cmd, args, options);
+}
+
+// Serialize gestures per scope so asynchronous IPC cannot reorder edits.
+const pendingWrites = new Map<string, Promise<void>>();
+function orderedWrite(key: string, write: () => Promise<void>): Promise<void> {
+  const next = (pendingWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(write);
+  pendingWrites.set(key, next);
+  return next.finally(() => {
+    if (pendingWrites.get(key) === next) pendingWrites.delete(key);
+  });
+}
+function notePairs(items: {id: string}[]): [string, string][] {
+  return items.map(item => [item.id, JSON.stringify(item)]);
 }
 
 function createRequestId(): string {
@@ -748,6 +775,7 @@ export const desktopAdapter = {
 
   async loadPaperState(paperHash: string): Promise<LoadedPaperState> {
     if (isTauriRuntime()) {
+      await Promise.all([pendingWrites.get("pins." + paperHash), pendingWrites.get("highlights." + paperHash)]);
       const payload = await tauriInvoke<{
         record: RecentPaperRecord | null;
         pinsJson: string[];
@@ -782,30 +810,36 @@ export const desktopAdapter = {
     return { record, pins, highlights };
   },
 
-  async savePins(paperHash: string, items: PinnedItem[]): Promise<void> {
+  async savePins(paperHash: string, items: PinnedItem[], previous?: PinnedItem[]): Promise<void> {
     const stripped = items.map(stripPinForStorage);
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_save_pins', {
-        paperHash,
-        items: stripped.map((item) => [item.id, JSON.stringify(item)] as [string, string]),
-      });
+      await orderedWrite('pins.' + paperHash, () => tauriInvoke<void>('db_save_pins', {
+        paperHash, items: notePairs(stripped), previous: previous && notePairs(previous.map(stripPinForStorage)),
+      }));
       return;
     }
     writeLocal(`pins.${paperHash}`, stripped);
   },
 
-  async saveHighlights(paperHash: string, items: Highlight[]): Promise<void> {
+  async saveHighlights(paperHash: string, items: Highlight[], previous?: Highlight[]): Promise<void> {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('db_save_highlights', {
-        paperHash,
-        items: items.map((item) => [item.id, JSON.stringify(item)] as [string, string]),
-      });
+      await orderedWrite('highlights.' + paperHash, () => tauriInvoke<void>('db_save_highlights', {
+        paperHash, items: notePairs(items), previous: previous && notePairs(previous),
+      }));
       return;
     }
     writeLocal(`highlights.${paperHash}`, items);
   },
 
+  async importCrossCanvas(legacy: PersistedCanvasState): Promise<PersistedCanvasState> {
+    return tauriInvoke<PersistedCanvasState>("load_canvas", {paperHash: "", legacy});
+  },
+
   async loadCanvasState(paperHash: string): Promise<PersistedCanvasState | null> {
+    if (isTauriRuntime()) {
+      await pendingWrites.get('canvas.' + paperHash);
+      return tauriInvoke<PersistedCanvasState>('load_canvas', { paperHash });
+    }
     const raw = await this.getKv<Partial<PersistedCanvasState>>(`canvas.state.${paperHash}`);
     if (!raw || typeof raw !== 'object') return null;
     const edges = Array.isArray(raw.edges)
@@ -855,7 +889,34 @@ export const desktopAdapter = {
     };
   },
 
-  async saveCanvasState(paperHash: string, state: PersistedCanvasState): Promise<void> {
+  async saveCanvasState(
+    paperHash: string,
+    state: PersistedCanvasState,
+    previous?: PersistedCanvasState,
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      // Avoid transmitting unchanged comparison cards (which may contain image data)
+      // when a user pans, renames a group, or edits an edge.
+      const next = { ...state };
+      const before = previous && { ...previous };
+      const collections = ['cards', 'edges', 'groups'] as const;
+      if (before) {
+        for (const key of collections) {
+          if (next[key] === before[key]) {
+            delete next[key];
+            delete before[key];
+          }
+        }
+      }
+      if (before && collections.every(key => !next[key]?.length) && collections.some(key => before[key]?.length)) {
+        const removed = Object.fromEntries(collections.filter(key => before[key]?.length)
+          .map(key => [key, before[key]!.map(item => item.id)]));
+        return orderedWrite('canvas.' + paperHash, () =>
+          tauriInvoke<void>('delete_canvas_entities', { paperHash, removed, viewport: state.viewport }));
+      }
+      return orderedWrite('canvas.' + paperHash, () =>
+        tauriInvoke<void>('save_canvas', { paperHash, state: next, previous: before }));
+    }
     await this.setKv(`canvas.state.${paperHash}`, state);
   },
 
@@ -1133,6 +1194,14 @@ export const desktopAdapter = {
     await tauriInvoke<void>('backend_reindex_paper', { paperHash });
   },
 
+  async indexPaperPages(paperId: string, pages: IndexedPage[]): Promise<number> {
+    return isTauriRuntime() ? tauriInvoke<number>('index_paper_pages', { paperId, pages }) : 0;
+  },
+
+  async searchPaperPages(query: string, limit = 50): Promise<PageSearchHit[]> {
+    return isTauriRuntime() ? tauriInvoke<PageSearchHit[]>('search_paper_pages', { query, limit }) : [];
+  },
+
   async searchLibrary(query: string, limit = 50): Promise<FullTextSearchHit[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
@@ -1201,6 +1270,7 @@ export const desktopAdapter = {
     if (!isTauriRuntime()) {
       throw new Error('Cloud sync requires the Tauri desktop runtime.');
     }
+    await Promise.all(pendingWrites.values());
     return tauriInvoke<SyncReport>('backend_sync_now', {
       config: {
         mode: config.mode,

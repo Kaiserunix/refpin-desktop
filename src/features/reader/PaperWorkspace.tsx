@@ -2252,6 +2252,12 @@ export function PaperWorkspace({
         config: layoutParserConfig,
         existingZones: tab.zonesByPage?.[targetPage],
       });
+      if (!useTabsStore.getState().tabs.some(item => item.id === tab.id && item.pdfDoc === tab.pdfDoc)) return;
+      if (!getCachedPageLines(tab.pdfDoc)?.[targetPage]?.length) {
+        const text = parsed.zones.map(zone => zone.text?.trim()).filter(Boolean).join('\n');
+        if (text) void desktopAdapter.indexPaperPages(tab.paperHash, [{ pageNumber: targetPage, text }])
+          .catch(() => desktopAdapter.logDiagnosticEvent('warn', 'search', 'Could not index parsed page'));
+      }
       useTabsStore.getState().setPageLayoutZones(tab.id, targetPage, pageZones);
       if (parsed.zones.length > 0) {
         showToast({

@@ -685,7 +685,7 @@ export function CommandPaletteDialog({
         buckets.library.push({
           id: `lib-${hit.paperHash}-${hit.sourceKind}-${hit.pageNumber ?? 'p'}-${idx}`,
           group: 'library',
-          title: hit.fileName,
+          title: hit.fileName || t('canvas.scopeCross'),
           subtitleNode: renderFtsSnippet(hit.snippet),
           badge: t(ftsSourceLabelKey(hit.sourceKind)),
           meta: hit.pageNumber ? t('reader.page', { page: hit.pageNumber }) : undefined,

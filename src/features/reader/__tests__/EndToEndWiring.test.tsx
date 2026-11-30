@@ -56,13 +56,13 @@ describe('End-to-End Desktop Vertical Slices (FTS5, Locked Terms, Visual Layout,
     unmount();
   });
 
-  it('queries desktopAdapter.searchLibrary from LandingView Spotlight and opens clicked hit', async () => {
+  it.each(['translation', 'page_text'])('opens the %s Spotlight hit at its indexed page', async (sourceKind) => {
     vi.useFakeTimers();
     const searchSpy = vi.spyOn(desktopAdapter, 'searchLibrary').mockResolvedValue([
       {
         paperHash: 'hash-1',
         fileName: 'Attention.pdf',
-        sourceKind: 'translation',
+        sourceKind,
         pageNumber: 3,
         snippet: '采用<b>自注意力</b>机制建模依赖',
       },

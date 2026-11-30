@@ -42,6 +42,7 @@ import {
 } from './features/reader/PaperWorkspace';
 import { TranslateSettingsDialog } from './features/translation/TranslateSettingsDialog';
 import { ExplainPopover } from './features/explain/ExplainPopover';
+import { InfinitePinCanvas } from './features/pinboard/InfinitePinCanvas';
 import { FigureLightboxDialog } from './features/pinboard/FigureLightboxDialog';
 import { BackupDialog } from './features/overlays/BackupDialog';
 import { ShortcutsDialog } from './features/overlays/ShortcutsDialog';
@@ -717,8 +718,14 @@ export default function App() {
     [showToast],
   );
 
+  const showCompareBoard = useLayoutStore(s => s.canvasScope === 'cross' && s.workspaceStage === 'full');
   const handleOpenLibraryHit = useCallback(
     async (hit: FullTextSearchHit) => {
+      if (hit.sourceKind.startsWith("cross_canvas_")) {
+        handleChangeStage("full");
+        useLayoutStore.getState().setCanvasScope("cross");
+        return;
+      }
       const targetPage =
         typeof hit.pageNumber === 'number' && hit.pageNumber >= 1 ? hit.pageNumber : undefined;
       const tabId = await openRecentLibraryPaper(hit.paperHash, {
@@ -730,7 +737,17 @@ export default function App() {
         fileInputRef.current?.click();
         return;
       }
+      if (hit.sourceKind === 'canvas_group' || hit.sourceKind === 'canvas_edge') {
+        useTabsStore.getState().setTabCanvasStage(tabId, 'full', true);
+        useLayoutStore.getState().setCanvasScope('paper');
+        useLayoutStore.getState().setWorkspaceStage('full');
+      }
       if (targetPage) {
+        if (useLayoutStore.getState().workspaceStage === 'full') {
+          useTabsStore.getState().setTabCanvasStage(tabId, 'split', true);
+          useLayoutStore.getState().setCanvasScope('paper');
+          useLayoutStore.getState().setWorkspaceStage('split');
+        }
         setPendingJump({
           tabId,
           pageNumber: targetPage,
@@ -738,7 +755,7 @@ export default function App() {
         });
       }
     },
-    [showToast],
+    [showToast, handleChangeStage],
   );
 
   const handleJumpCrossPaper = useCallback(
@@ -847,6 +864,13 @@ export default function App() {
               onJumpCrossPaper={(hash, page, rect) => void handleJumpCrossPaper(hash, page, rect)}
             />
           </ErrorBoundary>
+        ) : showCompareBoard ? (
+          <>
+            <button className="absolute right-4 top-2 z-20" onClick={() => handleChangeStage("pure")}>{t("common.close")}</button>
+            <InfinitePinCanvas currentPage={1} citations={[]} assetsMap={{}} items={[]} onPinAsset={() => {}}
+              onUnpin={() => {}} onToggleCollapse={() => {}} onJump={() => {}} onExpandCrop={() => {}} onResetCrop={() => {}}
+              onJumpCrossPaper={handleJumpCrossPaper} />
+          </>
         ) : (
           <LandingView
             recent={recent}

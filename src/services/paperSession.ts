@@ -1,4 +1,5 @@
 import { loadReaderPdf } from '../engine/pdfLoader';
+import { indexParsedPages } from './pageIndex';
 import { parsePaper } from '../engine/parsePaper';
 import { recropPageRegion } from '../engine/assetExtractor';
 import { getSampleById } from '../config/samples';
@@ -158,6 +159,15 @@ async function loadIntoTab(
         if (!signal.aborted) useTabsStore.getState().setTabParsing(tabId, true, pct);
       },
       signal,
+      undefined,
+      desktopAdapter.isDesktop() && !opts.skipPersist
+        ? lines => {
+            const isCurrent = () => !signal.aborted &&
+              useTabsStore.getState().tabs.some(tab => tab.id === tabId && tab.pdfDoc === doc);
+            void indexParsedPages(paperHash, lines, isCurrent).catch(() =>
+              desktopAdapter.logDiagnosticEvent('warn', 'search', 'Could not index PDF pages'));
+          }
+        : undefined,
     );
     if (signal.aborted) return;
     useTabsStore.getState().setTabParseResult(tabId, result);
@@ -214,8 +224,7 @@ export async function openRecentLibraryPaper(
     return openTab.id;
   }
 
-  const recent = await desktopAdapter.listRecentPapers(100).catch(() => []);
-  const record = recent.find((item) => item.paperHash === trimmed);
+  const { record } = await desktopAdapter.loadPaperState(trimmed);
   if (!record) return null;
 
   if (record.sampleId) {

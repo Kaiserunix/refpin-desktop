@@ -2,6 +2,7 @@ use crate::cache::{DiskPdfCacheManager, PdfCacheManager, DEFAULT_MAX_PDF_CACHE_B
 use crate::credentials::{CredentialSlot, CredentialVault};
 use crate::parser::{validate_http_url, validate_response_peer, SsrfPolicy, ValidatedUrl};
 use crate::schema::{CloudSyncConfigDto, CloudSyncMode, SyncReportDto};
+use crate::storage::now_ms;
 use crate::{BackendError, BackendResult};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -18,7 +19,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 const SNAPSHOT_FILE_NAME: &str = "refpin.snapshot";
 const ENCRYPTION_MAGIC: &[u8; 8] = b"RFPNE2E1";
@@ -380,6 +381,7 @@ struct PaperRow {
     last_scroll_top: f64,
     scale: f64,
     last_opened_at: i64,
+    deleted_at: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -422,22 +424,28 @@ fn merge_snapshot(
     let mut changed_papers = HashSet::new();
     merge_papers(&source, &transaction, &mut counts, &mut changed_papers)?;
     if config.sync_notes {
-        merge_set_union(
-            &source,
-            &transaction,
+        if !has_column(&source, "canvas_edges", "updated_at")? {
+            changed_papers.extend(crate::storage::merge_legacy_canvases(
+                &source,
+                &transaction,
+            )?);
+        }
+        for table in [
             "pins",
-            true,
-            &mut counts,
-            &mut changed_papers,
-        )?;
-        merge_set_union(
-            &source,
-            &transaction,
             "highlights",
-            false,
-            &mut counts,
-            &mut changed_papers,
-        )?;
+            "canvas_edges",
+            "canvas_groups",
+            "cross_canvas_cards",
+            "cross_canvas_edges",
+        ] {
+            merge_entities(
+                &source,
+                &transaction,
+                table,
+                &mut counts,
+                &mut changed_papers,
+            )?;
+        }
     }
     if config.sync_translations {
         merge_translations(&source, &transaction, &mut counts, &mut changed_papers)?;
@@ -458,11 +466,16 @@ fn merge_papers(
     counts: &mut MergeCounts,
     changed_papers: &mut HashSet<String>,
 ) -> BackendResult<()> {
+    let deleted = if has_column(source, "papers", "deleted_at")? {
+        "deleted_at"
+    } else {
+        "NULL"
+    };
     let mut statement = source
-        .prepare(
+        .prepare(&format!(
             "SELECT paper_hash, file_path, file_name, sample_id, num_pages, last_page,
-                    last_scroll_top, scale, last_opened_at FROM papers",
-        )
+                    last_scroll_top, scale, last_opened_at, {deleted} FROM papers"
+        ))
         .map_err(sqlite_error("prepare source papers"))?;
     let rows = statement
         .query_map([], |row| {
@@ -476,6 +489,7 @@ fn merge_papers(
                 last_scroll_top: row.get(6)?,
                 scale: row.get(7)?,
                 last_opened_at: row.get(8)?,
+                deleted_at: row.get(9)?,
             })
         })
         .map_err(sqlite_error("query source papers"))?;
@@ -484,7 +498,7 @@ fn merge_papers(
         let existing = target
             .query_row(
                 "SELECT paper_hash, file_path, file_name, sample_id, num_pages, last_page,
-                        last_scroll_top, scale, last_opened_at FROM papers WHERE paper_hash = ?1",
+                        last_scroll_top, scale, last_opened_at, deleted_at FROM papers WHERE paper_hash = ?1",
                 params![incoming.paper_hash],
                 |row| {
                     Ok(PaperRow {
@@ -496,7 +510,7 @@ fn merge_papers(
                         last_page: row.get(5)?,
                         last_scroll_top: row.get(6)?,
                         scale: row.get(7)?,
-                        last_opened_at: row.get(8)?,
+                        last_opened_at: row.get(8)?, deleted_at: row.get(9)?,
                     })
                 },
             )
@@ -506,9 +520,13 @@ fn merge_papers(
             incoming.file_path = current.file_path.clone().or(incoming.file_path);
         }
         let should_apply = existing.as_ref().is_none_or(|current| {
-            incoming.last_opened_at > current.last_opened_at
-                || (incoming.last_opened_at == current.last_opened_at
-                    && incoming.file_name > current.file_name)
+            let version = |p: &PaperRow| {
+                (
+                    p.last_opened_at.max(p.deleted_at.unwrap_or(0)),
+                    p.deleted_at.is_some(),
+                )
+            };
+            (version(&incoming), &incoming.file_name) > (version(current), &current.file_name)
         });
         if existing
             .as_ref()
@@ -521,14 +539,14 @@ fn merge_papers(
                 .execute(
                     "INSERT INTO papers
                         (paper_hash, file_path, file_name, sample_id, num_pages, last_page,
-                         last_scroll_top, scale, last_opened_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                         last_scroll_top, scale, last_opened_at,deleted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                      ON CONFLICT(paper_hash) DO UPDATE SET
                         file_path = COALESCE(papers.file_path, excluded.file_path),
                         file_name = excluded.file_name,
                         sample_id = excluded.sample_id, num_pages = excluded.num_pages,
                         last_page = excluded.last_page, last_scroll_top = excluded.last_scroll_top,
-                        scale = excluded.scale, last_opened_at = excluded.last_opened_at",
+                        scale = excluded.scale, last_opened_at = excluded.last_opened_at, deleted_at=excluded.deleted_at",
                     params![
                         incoming.paper_hash,
                         incoming.file_path,
@@ -538,7 +556,7 @@ fn merge_papers(
                         incoming.last_page,
                         incoming.last_scroll_top,
                         incoming.scale,
-                        incoming.last_opened_at
+                        incoming.last_opened_at, incoming.deleted_at
                     ],
                 )
                 .map_err(sqlite_error("merge paper"))?;
@@ -549,88 +567,113 @@ fn merge_papers(
     Ok(())
 }
 
-fn merge_set_union(
+#[derive(PartialEq)]
+struct EntityRow {
+    payload: String,
+    order: i64,
+    created: i64,
+    updated: i64,
+    deleted: Option<i64>,
+}
+
+impl EntityRow {
+    fn read(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            payload: row.get(offset)?,
+            order: row.get(offset + 1)?,
+            created: row.get(offset + 2)?,
+            updated: row.get(offset + 3)?,
+            deleted: row.get(offset + 4)?,
+        })
+    }
+    fn version(&self) -> (i64, bool, Option<i64>, &str, i64, i64) {
+        let updated = if self.updated == 0 {
+            crate::storage::legacy_timestamps(&self.payload).1
+        } else {
+            self.updated
+        };
+        (
+            updated.max(self.deleted.unwrap_or(i64::MIN)),
+            self.deleted.is_some(),
+            self.deleted,
+            &self.payload,
+            self.order,
+            self.created,
+        )
+    }
+}
+
+fn has_column(connection: &Connection, table: &str, column: &str) -> BackendResult<bool> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, column],
+            |r| r.get(0),
+        )
+        .map_err(sqlite_error("inspect snapshot schema"))
+}
+
+fn merge_entities(
     source: &Connection,
     target: &Connection,
     table: &str,
-    has_sort_order: bool,
     counts: &mut MergeCounts,
-    changed_papers: &mut HashSet<String>,
+    changed: &mut HashSet<String>,
 ) -> BackendResult<()> {
-    let sql = if has_sort_order {
-        format!("SELECT paper_hash, id, payload_json, sort_order FROM {table}")
+    let modern = has_column(source, table, "updated_at")?;
+    let fields = if modern {
+        "sort_order,created_at,updated_at,deleted_at"
     } else {
-        format!("SELECT paper_hash, id, payload_json, 0 FROM {table}")
+        match table {
+            "pins" => "sort_order,0,0,NULL",
+            "highlights" => "0,0,0,NULL",
+            _ => return Ok(()),
+        }
     };
-    let mut statement = source
-        .prepare(&sql)
-        .map_err(sqlite_error("prepare note merge"))?;
-    let rows = statement
-        .query_map([], |row| {
+    let mut stmt = source
+        .prepare(&format!(
+            "SELECT paper_hash,id,payload_json,{fields} FROM {table}"
+        ))
+        .map_err(sqlite_error("prepare entity merge"))?;
+    let rows = stmt
+        .query_map([], |r| {
             Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                EntityRow::read(r, 2)?,
             ))
         })
-        .map_err(sqlite_error("query notes for merge"))?;
+        .map_err(sqlite_error("query snapshot entities"))?;
+    let mut current=target.prepare(&format!("SELECT payload_json,sort_order,created_at,updated_at,deleted_at FROM {table} WHERE paper_hash=? AND id=?")).map_err(sqlite_error("prepare local entities"))?;
+    let mut put=target.prepare(&format!("INSERT INTO {table}(paper_hash,id,payload_json,sort_order,created_at,updated_at,deleted_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(paper_hash,id) DO UPDATE SET payload_json=excluded.payload_json,
+        sort_order=excluded.sort_order,created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at")).map_err(sqlite_error("prepare entity upsert"))?;
     for row in rows {
-        let (paper_hash, id, payload, sort_order) = row.map_err(sqlite_error("read note"))?;
-        let existing: Option<(String, i64)> = target
-            .query_row(
-                &format!(
-                    "SELECT payload_json, {} FROM {table} WHERE paper_hash = ?1 AND id = ?2",
-                    if has_sort_order { "sort_order" } else { "0" }
-                ),
-                params![paper_hash, id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+        let (scope, id, incoming) = row.map_err(sqlite_error("read snapshot entity"))?;
+        let old = current
+            .query_row(params![scope, id], |r| EntityRow::read(r, 0))
             .optional()
-            .map_err(sqlite_error("read existing note"))?;
-        if let Some((existing_payload, _existing_sort_order)) = existing {
-            if existing_payload != payload {
-                let incoming_time = payload_timestamp(&payload);
-                let existing_time = payload_timestamp(&existing_payload);
-                if incoming_time > existing_time {
-                    counts.conflicts += 1;
-                    if has_sort_order {
-                        target
-                            .execute(
-                                &format!("UPDATE {table} SET payload_json = ?3, sort_order = ?4 WHERE paper_hash = ?1 AND id = ?2"),
-                                params![paper_hash, id, payload, sort_order],
-                            )
-                            .map_err(sqlite_error("resolve note conflict"))?;
-                    } else {
-                        target
-                            .execute(
-                                &format!("UPDATE {table} SET payload_json = ?3 WHERE paper_hash = ?1 AND id = ?2"),
-                                params![paper_hash, id, payload],
-                            )
-                            .map_err(sqlite_error("resolve note conflict"))?;
-                    }
-                    changed_papers.insert(paper_hash.clone());
-                }
+            .map_err(sqlite_error("read local entity"))?;
+        if let Some(old) = old {
+            if old.version() == incoming.version() {
+                continue;
             }
-            continue;
+            counts.conflicts += 1;
+            if old.version() > incoming.version() {
+                continue;
+            }
         }
-        let insert = if has_sort_order {
-            format!(
-                "INSERT INTO {table} (paper_hash, id, payload_json, sort_order) VALUES (?1, ?2, ?3, ?4)"
-            )
-        } else {
-            format!("INSERT INTO {table} (paper_hash, id, payload_json) VALUES (?1, ?2, ?3)")
-        };
-        if has_sort_order {
-            target
-                .execute(&insert, params![paper_hash, id, payload, sort_order])
-                .map_err(sqlite_error("merge note"))?;
-        } else {
-            target
-                .execute(&insert, params![paper_hash, id, payload])
-                .map_err(sqlite_error("merge note"))?;
-        }
-        changed_papers.insert(paper_hash);
+        put.execute(params![
+            scope,
+            id,
+            incoming.payload,
+            incoming.order,
+            incoming.created,
+            incoming.updated,
+            incoming.deleted
+        ])
+        .map_err(sqlite_error("merge entity"))?;
+        changed.insert(scope);
     }
     Ok(())
 }
@@ -734,8 +777,15 @@ fn merge_terms(
     counts: &mut MergeCounts,
     changed_papers: &mut HashSet<String>,
 ) -> BackendResult<()> {
+    let fields = if has_column(source, "paper_terms", "updated_at")? {
+        "locked,updated_at"
+    } else {
+        "0,0"
+    };
     let mut statement = source
-        .prepare("SELECT paper_hash, term, translation, locked, updated_at FROM paper_terms")
+        .prepare(&format!(
+            "SELECT paper_hash, term, translation, {fields} FROM paper_terms"
+        ))
         .map_err(sqlite_error("prepare term merge"))?;
     let rows = statement
         .query_map([], |row| {
@@ -805,134 +855,6 @@ fn merge_terms(
     Ok(())
 }
 
-fn payload_timestamp(payload: &str) -> i64 {
-    let Ok(value) = serde_json::from_str::<Value>(payload) else {
-        return i64::MIN;
-    };
-    let Some(value) = value
-        .get("updatedAt")
-        .filter(|value| !value.is_null())
-        .or_else(|| value.get("updated_at").filter(|value| !value.is_null()))
-        .or_else(|| value.get("createdAt").filter(|value| !value.is_null()))
-        .or_else(|| value.get("created_at").filter(|value| !value.is_null()))
-    else {
-        return i64::MIN;
-    };
-    match value {
-        Value::Number(number) => number
-            .as_i64()
-            .map(normalize_epoch)
-            .or_else(|| number.as_f64().map(|value| normalize_epoch(value as i64)))
-            .unwrap_or(i64::MIN),
-        Value::String(value) => value
-            .parse::<i64>()
-            .map(normalize_epoch)
-            .ok()
-            .or_else(|| parse_rfc3339_millis(value))
-            .unwrap_or(i64::MIN),
-        _ => i64::MIN,
-    }
-}
-
-fn normalize_epoch(value: i64) -> i64 {
-    if value.unsigned_abs() < 100_000_000_000 {
-        value.saturating_mul(1_000)
-    } else {
-        value
-    }
-}
-
-fn parse_rfc3339_millis(value: &str) -> Option<i64> {
-    let (date, rest) = value.split_once('T').or_else(|| value.split_once('t'))?;
-    let mut date_parts = date.split('-');
-    let year = date_parts.next()?.parse::<i32>().ok()?;
-    let month = date_parts.next()?.parse::<u32>().ok()?;
-    let day = date_parts.next()?.parse::<u32>().ok()?;
-    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let (time, offset_seconds) = if let Some(time) = rest.strip_suffix(['Z', 'z']) {
-        (time, 0_i64)
-    } else {
-        let offset_index = rest.rfind(['+', '-'])?;
-        let (time, offset) = rest.split_at(offset_index);
-        let sign = if offset.starts_with('-') {
-            -1_i64
-        } else {
-            1_i64
-        };
-        let mut parts = offset[1..].split(':');
-        let hours = parts.next()?.parse::<u32>().ok()?;
-        let minutes = parts.next()?.parse::<u32>().ok()?;
-        if parts.next().is_some() || hours > 23 || minutes > 59 {
-            return None;
-        }
-        (time, sign * (i64::from(hours) * 3_600 + i64::from(minutes) * 60))
-    };
-    let mut time_parts = time.split(':');
-    let hour = time_parts.next()?.parse::<u32>().ok()?;
-    let minute = time_parts.next()?.parse::<u32>().ok()?;
-    let seconds = time_parts.next()?;
-    if time_parts.next().is_some() || hour > 23 || minute > 59 {
-        return None;
-    }
-    let (second_text, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
-    let second = second_text.parse::<u32>().ok()?;
-    if second > 60 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let millis = fraction
-        .bytes()
-        .take(3)
-        .fold(0_i64, |value, digit| value * 10 + i64::from(digit - b'0'))
-        * match fraction.len().min(3) {
-            0 => 1,
-            1 => 100,
-            2 => 10,
-            _ => 1,
-        };
-    let days = days_from_civil(year, month, day)?;
-    Some(
-        (days * 86_400
-            + i64::from(hour) * 3_600
-            + i64::from(minute) * 60
-            + i64::from(second)
-            - offset_seconds)
-            .saturating_mul(1_000)
-            .saturating_add(millis),
-    )
-}
-
-fn days_from_civil(year: i32, month: u32, day: u32) -> Option<i64> {
-    let year = i64::from(year) - i64::from(month <= 2);
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let shifted_month = i64::from(month) + if month > 2 { -3 } else { 9 };
-    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    let (check_year, check_month, check_day) = civil_from_days(days);
-    (check_year == year + i64::from(month <= 2)
-        && check_month == month
-        && check_day == day)
-        .then_some(days)
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    (year, month as u32, day as u32)
-}
-
 fn strip_snapshot_secrets(path: &Path) -> BackendResult<()> {
     validate_regular_file(path, "snapshot")?;
     let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -941,6 +863,19 @@ fn strip_snapshot_secrets(path: &Path) -> BackendResult<()> {
     let transaction = connection
         .transaction()
         .map_err(sqlite_error("begin snapshot redaction"))?;
+    // Page text is a local, rebuildable index. Compact the redacted copy before encryption.
+    if transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='paper_pages')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sqlite_error("inspect page cache"))?
+    {
+        transaction
+            .execute_batch("DELETE FROM paper_pages;")
+            .map_err(sqlite_error("remove local page cache"))?;
+    }
     let rows = {
         let mut statement = transaction
             .prepare("SELECT key, value_json FROM kv")
@@ -969,7 +904,10 @@ fn strip_snapshot_secrets(path: &Path) -> BackendResult<()> {
     }
     transaction
         .commit()
-        .map_err(sqlite_error("commit snapshot redaction"))
+        .map_err(sqlite_error("commit snapshot redaction"))?;
+    connection
+        .execute_batch("VACUUM;")
+        .map_err(sqlite_error("compact redacted snapshot"))
 }
 
 fn strip_secret_keys(value: &mut Value) {
@@ -1110,14 +1048,13 @@ fn prepare_parent_directory(path: &Path) -> BackendResult<()> {
 }
 
 fn configure_sync_connection(connection: &Connection, read_only: bool) -> BackendResult<()> {
-    let sql = if read_only {
-        "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;"
-    } else {
-        "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;"
-    };
-    connection
-        .execute_batch(sql)
-        .map_err(sqlite_error("configure sync database"))
+    crate::storage::configure_connection(connection)?;
+    if read_only {
+        connection
+            .execute_batch("PRAGMA trusted_schema=OFF;")
+            .map_err(sqlite_error("open untrusted snapshot"))?;
+    }
+    Ok(())
 }
 
 fn webdav_policy() -> SsrfPolicy {
@@ -1448,14 +1385,6 @@ fn sqlite_error(context: &'static str) -> impl FnOnce(rusqlite::Error) -> Backen
     move |error| BackendError::Io(format!("{context}: {error}"))
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1579,6 +1508,95 @@ mod tests {
         assert!(!other.contains("external_parser_token"));
         assert!(!other.contains("syncE2ePassphrase"));
         assert!(other.contains("keep"));
+    }
+
+    #[test]
+    fn encrypted_canvas_sync_preserves_concurrent_inserts_and_tombstones() {
+        use crate::storage::{CanvasState, FullTextSearchStore, PageInput};
+        use serde_json::json;
+        let dir = tempdir().unwrap();
+        let first = dir.path().join("a.db");
+        let second = dir.path().join("b.db");
+        for path in [&first, &second] {
+            create_db(path, "p", 1);
+        }
+        let a = SqliteStorage::open(&first).unwrap();
+        let b = SqliteStorage::open(&second).unwrap();
+        let (engine, vault) = engine();
+        let mut cfg = config(CloudSyncMode::Folder);
+        cfg.encrypt_e2e = true;
+        cfg.folder_path = dir.path().join("remote").to_string_lossy().into_owned();
+        vault
+            .set_secret(CredentialSlot::SyncE2ePassphrase, "test fixture")
+            .unwrap();
+        let state = CanvasState {
+            edges: vec![json!({"id":"e","fromId":"n","toId":"m","label":"Relation"})],
+            groups: vec![json!({"id":"g","title":"Comparisons"})],
+            cards: vec![json!({"id":"n","title":"CrossNote","pageNumber":2})],
+            viewport: None,
+        };
+        for scope in ["", "p"] {
+            a.save_canvas(scope, &state, None).unwrap();
+        }
+        let note = vec![(
+            "n".into(),
+            json!({"id":"n","noteText":"annotation"}).to_string(),
+        )];
+        a.save_pins("p", &note).unwrap();
+        a.save_highlights("p", &note).unwrap();
+        a.index_paper_pages(
+            "p",
+            &[PageInput {
+                page_number: 1,
+                text: "onlylocalpdftext".into(),
+            }],
+        )
+        .unwrap();
+        engine.sync_now(&first, &cfg).unwrap();
+        let bytes = std::fs::read(Path::new(&cfg.folder_path).join(SNAPSHOT_FILE_NAME)).unwrap();
+        assert!(bytes.starts_with(ENCRYPTION_MAGIC));
+        let plain = engine.decrypt_payload(&cfg, &bytes).unwrap();
+        let snap = dir.path().join("plain.db");
+        std::fs::write(&snap, plain).unwrap();
+        let snapshot = Connection::open(snap).unwrap();
+        assert_eq!(
+            snapshot
+                .query_row("SELECT count(*) FROM paper_pages", [], |r| r
+                    .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+        engine.sync_now(&second, &cfg).unwrap();
+        for scope in ["", "p"] {
+            let restored = b.load_canvas(scope).unwrap();
+            assert_eq!(restored.groups, state.groups);
+            assert_eq!(restored.edges, state.edges);
+            if scope.is_empty() {
+                assert_eq!(restored.cards, state.cards);
+            }
+            a.save_canvas(scope, &CanvasState::default(), None).unwrap();
+        }
+        a.save_pins("p", &[]).unwrap();
+        a.save_highlights("p", &[]).unwrap();
+        let mut edited = state.clone();
+        edited
+            .edges
+            .push(json!({"id":"extra","label":"Independent"}));
+        b.save_canvas("p", &edited, Some(&state)).unwrap();
+        engine.sync_now(&second, &cfg).unwrap();
+        engine.sync_now(&first, &cfg).unwrap();
+        engine.sync_now(&second, &cfg).unwrap();
+        for db in [&a, &b] {
+            let p = db.load_canvas("p").unwrap();
+            assert_eq!(p.edges, vec![json!({"id":"extra","label":"Independent"})]);
+            assert!(p.groups.is_empty());
+            let cross = db.load_canvas("").unwrap();
+            assert!(cross.edges.is_empty() && cross.cards.is_empty() && cross.groups.is_empty());
+            let paper = db.load_paper_state("p").unwrap();
+            assert!(paper.pins_json.is_empty() && paper.highlights_json.is_empty());
+            assert!(db.search_library("CrossNote", 5).unwrap().is_empty());
+            assert_eq!(db.search_library("Independent", 5).unwrap().len(), 1);
+        }
     }
 
     #[test]
@@ -1841,8 +1859,8 @@ mod tests {
     #[test]
     fn note_merge_uses_timestamp_lww_and_honors_flags() {
         assert!(
-            payload_timestamp(r#"{"updatedAt":"2026-01-02T03:04:05Z"}"#)
-                > payload_timestamp(r#"{"createdAt":"2026-01-02T03:04:04Z"}"#)
+            crate::storage::legacy_timestamps(r#"{"updatedAt":"2026-01-02T03:04:05Z"}"#).1
+                > crate::storage::legacy_timestamps(r#"{"createdAt":"2026-01-02T03:04:04Z"}"#).1
         );
         let directory = tempdir().unwrap();
         let local = directory.path().join("local.db");

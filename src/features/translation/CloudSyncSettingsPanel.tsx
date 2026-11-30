@@ -18,6 +18,8 @@ import type {
   CredentialStatus,
   PdfCacheStats,
 } from '../../domain/desktop';
+import { hydrateCrossCanvas } from '../../state/crossCanvasStore';
+import { flushPendingCanvasStateSaves, refreshSyncedAnnotations } from '../../state/tabsStore';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 
@@ -129,7 +131,9 @@ export function CloudSyncSettingsPanel({
     setSyncNotice(null);
     try {
       await persistDraftSyncSecrets();
+      flushPendingCanvasStateSaves();
       const report = await desktopAdapter.syncNow(draft);
+      if (draft.syncNotes) await Promise.all([hydrateCrossCanvas(), refreshSyncedAnnotations()]);
       onChange({ ...draft, lastSyncedAt: report.syncedAt });
       setSyncNotice({
         ok: true,
