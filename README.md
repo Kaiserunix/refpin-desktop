@@ -1,4 +1,4 @@
-# RefPin Desktop · 浮页（Windows v0.2.0）
+# RefPin Desktop · 浮页（Windows v0.2.1）
 
 版本约定：`0.x.0` 为稳定版，`0.x.y`（`y > 0`）为功能尝鲜版。
 
@@ -21,7 +21,7 @@
 ![Direct PDF Figure Hover Handle & Zero-Modal Discovery](docs/screenshots/02-figure-hover-discovery-dark.png)
 
 ### 3. 双轨无限画布（Infinite Pin Canvas）
-彻底消灭读论文时“第 7 页引用了第 3 页 Figure 1，被迫上下狂翻”的痛点：支持 **纯读 / 分屏 / 全画布** 三空间步进、随页浮现的随行卡片（Ghost Follow）、四角长驻停靠（Sticky）、自由连线标注逻辑推导、双击写便签、框选多图、大图灯箱、跨篇对比桌与 `Ctrl+Z` 撤销。
+彻底消灭读论文时“第 7 页引用了第 3 页 Figure 1，被迫上下狂翻”的痛点：支持 **纯读 / 分屏 / 全画布** 三空间步进、随页浮现的随行卡片（Ghost Follow）、四角长驻停靠（Sticky）、自由连线标注逻辑推导、双击写便签、框选多图、大图灯箱、跨篇对比桌与 `Ctrl+Z` 撤销，全画布与灯箱交互配备定制 24×24 光学 SVG 光标。
 
 ![Split Workspace & Infinite Pin Canvas](docs/screenshots/03-split-infinite-canvas-dark.png)
 
@@ -30,15 +30,30 @@
 
 ![Sepia In-Place Translation, Ruby Glosses & Citation Peek Card](docs/screenshots/04-translate-overlay-peek-sepia.png)
 
-### 5. 精读重排视图 & 术语详解面板
+### 5. 精读重排视图 & 术语详解面板（浅色光学主题）
 针对长文深读提供重构版式的 **精读（Reflow Reader）** 模式与可联动定位的 **术语详解面板（Term Inspector）**，支持浅色 / 暖纸 / 深色三套光学护眼主题与全量中英双语切换。
 
 ![Reflow Reader & Term Inspector](docs/screenshots/05-reflow-reader-terms-light.png)
 
-### 6. 四标签极简设置 & 系统凭据库（OS Keyring）安全隔离
-基于原生 `<dialog>` 实现的四标签设置面板（翻译与术语 / 版面解析 / 学术检索 / 云同步），支持 BYOK OpenAI-Compat、本地 Ollama、可选本地 ONNX 版面解析、WebDAV 同步与高校 EZproxy；所有 API Key 与密码严格存储于 Windows 系统凭据库（OS Keyring），绝不写入明文配置或日志。
+### 6. 精读首页版面识别 & Windows 无边框尖角光学标题栏（v0.2.1）
+`v0.2.1` 彻底重构论文首页 Front-Matter 识别与排版：主标题以真 `<h1>` 居中呈现且严禁 Ruby 注音干扰，8 位作者与单位自动排布为均衡多列作者网格（零误判 `Table / Eq.` 卡片），顶栏采用 Windows 原生无边框尖角（`DWMWCP_DONOTROUND`）与三主题 1px 细边框联动。
 
-![Native Dialog Settings — Academic Search Tab](docs/screenshots/06-settings-academic-search-dark.png)
+![Reflow Page 1 Front-Matter & Sharp Windows Frameless Chrome](docs/screenshots/06-reflow-frontmatter-windows-dark.png)
+
+### 7. 双语伴读双向锚定跟随 & 可选 Mac 红绿灯标题栏（v0.2.1）
+双语伴读升级为**块级双向实时锚定同步**（滚动左侧 PDF 自动高亮对齐右侧对应译文卡，点击右侧卡片无缝定位原文且不污染跳转历史），并修复英文跨行复合连字符拼接（如 `English-to-German`）；顶栏支持一键切换可选的 macOS 风格红绿灯控制区。
+
+![Bilingual Bidirectional Sync & Optional Mac Traffic-Light Chrome](docs/screenshots/07-bilingual-sync-mac-dark.png)
+
+### 8. 设置中心 UI 2.0：流式分节翻译 & 577 词七大领域标准术语库（v0.2.1）
+原生 `<dialog>` 升级为左侧垂直导航（`aria-orientation="vertical"`），收敛为四大核心分组：支持按章节并发流式翻译与三档译后润色（关闭 / 快模型轻量润色 / 强模型深度统合），内置 **577 条 7 大学科标准术语种子词库**（断网开箱即用），单排紧凑领域胶囊 + 静默自动检查更新 + 一键「检查更新」且永不覆盖个人锁词。
+
+![Settings Center UI 2.0 — Translation & 577-Term Domain Glossary](docs/screenshots/08-settings-ui2-terminology-dark.png)
+
+### 9. 端到端加密云同步、外观切换与低频维护折叠收纳（v0.2.1）
+支持 **S3 / Cloudflare R2、WebDAV 与本地云盘目录** 三轨同步与 **AES-256-GCM 端到端加密**，所有 API Key 与密钥严格隔离在 Windows OS Keyring 中；即时切换 `Windows | Mac` 窗口样式，网络代理、本地恢复快照与更新诊断按极简原则收纳于原生 `<details>` 折叠面板中。
+
+![Settings Center UI 2.0 — Sync, E2E Encryption & Window Chrome Switcher](docs/screenshots/09-settings-sync-chrome-light.png)
 
 ---
 
@@ -67,7 +82,7 @@ pnpm dev
 # 2) 启动完整 Tauri v2 桌面端（Rust 五源检索 + SQLite + OS Keyring）
 pnpm tauri:dev
 
-# 3) 运行全量类型检查、前端单测（462 用例）与 Rust 单测（118 用例）
+# 3) 运行全量类型检查、前端单测（506 用例）与 Rust 单测（144 用例）
 npx tsc --noEmit
 pnpm test
 cargo test --manifest-path backend/Cargo.toml --offline
@@ -94,7 +109,7 @@ desktop/
 │   ├── ui/                  # 原生 <dialog> ModalDialog、ToastViewport 等基础原语
 │   └── features/            # reader / pinboard / peek / translation / terms / overlays / paper-index / tabs / annotations
 ├── eval/                    # 可复现引用识别与沉浸排版评测集
-├── docs/screenshots/        # v0.1.0 特性展示截图
+├── docs/screenshots/        # v0.2.1 全功能前端视觉截图（01–09）
 └── public/                  # PDF.js CMap、标准字体与中英内置试读样张
 ```
 
