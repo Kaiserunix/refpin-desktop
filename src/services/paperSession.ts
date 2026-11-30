@@ -150,6 +150,7 @@ async function loadIntoTab(
       }
     })();
 
+    let indexedPages: Promise<void> = Promise.resolve();
     const result = await parsePaper(
       doc,
       (pct) => {
@@ -161,13 +162,21 @@ async function loadIntoTab(
         ? lines => {
             const isCurrent = () => !signal.aborted &&
               useTabsStore.getState().tabs.some(tab => tab.id === tabId && tab.pdfDoc === doc);
-            void indexParsedPages(paperHash, lines, isCurrent).catch(() =>
+            indexedPages = indexParsedPages(paperHash, lines, isCurrent).catch(() =>
               desktopAdapter.logDiagnosticEvent('warn', 'search', 'Could not index PDF pages'));
           }
         : undefined,
     );
     if (signal.aborted) return;
     useTabsStore.getState().setTabParseResult(tabId, result);
+    if (desktopAdapter.isDesktop() && !opts.skipPersist) {
+      const sources = Object.values(result.assetsMap).map(asset => ({
+        pageNumber: asset.pageNumber, assetId: asset.key, assetLabel: asset.label,
+        text: [asset.label, asset.caption].filter(Boolean).join(' '),
+      }));
+      void indexedPages.then(() => signal.aborted ? undefined : desktopAdapter.ragIndexPaper(paperHash, sources))
+        .catch(() => desktopAdapter.logDiagnosticEvent('warn', 'search', 'Could not index paper captions'));
+    }
     if (
       desktopAdapter.isDesktop() &&
       !opts.skipPersist &&

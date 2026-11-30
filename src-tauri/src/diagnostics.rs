@@ -14,59 +14,40 @@ fn now_epoch_ms() -> u128 {
         .unwrap_or(0)
 }
 
-/// Strips control characters, caps length, and redacts Bearer/Basic/API-key style tokens
-/// so diagnostic logs never persist user credentials.
-pub fn redact_diagnostic_text(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .take(MAX_LINE_CHARS)
-        .collect();
+static RULES: std::sync::LazyLock<Vec<(regex::Regex, &'static str)>> = std::sync::LazyLock::new(
+    || {
+        [
+    (r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\r\n]+", "<USER_HOME>"),
+    (r"/(?:Users|home)/[^/\r\n]+", "<USER_HOME>"),
+    (r"(?i)([a-z][a-z0-9+.-]*://)[^/\s?#]+@", "$1<REDACTED>@"),
+    (r"(?i)\b(?:bearer|basic)\s+\S+", "[REDACTED]"),
+    (r"(?i)(?:sk[-_]|AIza|gh[pousr]_|github_pat_|AKIA)[a-z0-9_./+=-]+", "[REDACTED]"),
+    // Header and assignment values can be quoted, contain spaces, or span a line.
+    // Drop the remainder of the entry once a secret field begins.
+    (r#"(?is)["']?[\w.-]*(?:api[-_]?key|access[-_]?key|authorization|cookie|password|passphrase|secret|token)[\w.-]*["']?\s*[:=].*"#, "[REDACTED]"),
+].into_iter().map(|(pattern,replacement)|(regex::Regex::new(pattern).unwrap(),replacement)).collect()
+    },
+);
 
-    let mut out = Vec::new();
-    let mut redact_next = false;
-    for token in cleaned.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        if redact_next {
-            out.push("[REDACTED]".to_string());
-            redact_next = false;
-            continue;
-        }
-        if lower == "bearer" || lower == "basic" {
-            out.push(token.to_string());
-            redact_next = true;
-            continue;
-        }
-        if lower.starts_with("sk-") || lower.starts_with("sk_") {
-            out.push("[REDACTED]".to_string());
-            continue;
-        }
-        if let Some((key, _val)) = token.split_once('=') {
-            let k = key.to_ascii_lowercase();
-            if k.contains("key")
-                || k.contains("secret")
-                || k.contains("pass")
-                || k.contains("token")
-            {
-                out.push(format!("{key}=[REDACTED]"));
-                continue;
-            }
-        }
-        if let Some((key, _val)) = token.split_once(':') {
-            let k = key.trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase();
-            if k.contains("apikey")
-                || k.contains("api_key")
-                || k.contains("password")
-                || k.contains("passphrase")
-                || k.contains("authorization")
-            {
-                out.push(format!("{key}:[REDACTED]"));
-                continue;
-            }
-        }
-        out.push(token.to_string());
+pub fn redact_diagnostic_text(raw: &str) -> String {
+    let mut text = raw.to_owned();
+    for (rule, replacement) in RULES.iter() {
+        text = rule.replace_all(&text, *replacement).into_owned();
     }
-    out.join(" ")
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_LINE_CHARS)
+        .collect()
+}
+
+static EVENTS: std::sync::Mutex<std::collections::VecDeque<(u128, &'static str)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+pub(crate) fn event(code: &'static str) {
+    let mut events = EVENTS.lock().unwrap();
+    if events.len() >= 128 {
+        events.pop_front();
+    }
+    events.push_back((now_epoch_ms(), code));
 }
 
 pub fn append_redacted_log(
@@ -94,11 +75,19 @@ pub fn append_redacted_log(
         "WARN" | "WARNING" => "WARN",
         _ => "INFO",
     };
-    let safe_source: String = source
+    let safe_source: String = redact_diagnostic_text(source)
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
         .take(48)
         .collect();
+    event(match (safe_level, source) {
+        (_, "startup") => "startup",
+        (_, "canvas") => "canvas_event",
+        (_, "search") => "index_event",
+        ("ERROR", _) => "application_error",
+        ("WARN", _) => "application_warning",
+        _ => "application_event",
+    });
     let safe_msg = redact_diagnostic_text(message);
     let line = format!(
         "[{}] [{}] [{}] {}\n",
@@ -156,6 +145,142 @@ pub fn backup_db_before_migration(db_path: &Path, backups_dir: &Path, target_ver
     );
 }
 
+fn database_stats(path: &Path) -> Result<serde_json::Value, String> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let mut counts = std::collections::BTreeMap::new();
+    let mut stmt=conn.prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type IN ('table','virtual') AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(|e|e.to_string())?;
+    for name in stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+    {
+        let name = name.map_err(|e| e.to_string())?;
+        if !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            continue;
+        }
+        let count: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM \"{name}\""), [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| e.to_string())?;
+        counts.insert(name, count);
+    }
+    Ok(serde_json::json!({"userVersion":version,"rowCounts":counts}))
+}
+#[derive(serde::Serialize)]
+pub struct Export {
+    path: std::path::PathBuf,
+    summary: serde_json::Value,
+}
+fn scrub(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) => *s = redact_diagnostic_text(s),
+        serde_json::Value::Array(a) => a.iter_mut().for_each(scrub),
+        serde_json::Value::Object(o) => {
+            for (key, v) in o.iter_mut() {
+                let key = key.to_ascii_lowercase().replace(['-', '_'], "");
+                if [
+                    "apikey",
+                    "passphrase",
+                    "password",
+                    "authorization",
+                    "secret",
+                    "credential",
+                    "cookie",
+                    "accesstoken",
+                    "refreshtoken",
+                    "sessiontoken",
+                ]
+                .iter()
+                .any(|field| key.contains(field))
+                    || key == "token"
+                {
+                    *v = serde_json::Value::String("[REDACTED]".into());
+                } else {
+                    scrub(v)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+fn write_bundle(path: &Path, mut bundle: serde_json::Value, overwrite: bool) -> Result<(), String> {
+    scrub(&mut bundle);
+    let dir = path.parent().ok_or("Missing diagnostics directory")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut file, &bundle).map_err(|e| e.to_string())?;
+    if overwrite {
+        file.persist(path)
+    } else {
+        file.persist_noclobber(path)
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[tauri::command]
+pub async fn diagnostics_export_bundle(
+    app: tauri::AppHandle,
+    save_as: Option<bool>,
+) -> Result<Option<Export>, String> {
+    use refpin_backend::{
+        llm::Scheduler, parser::model_manager::ModelManager, proxy::ProxyConfig,
+        storage::SqliteStorage,
+    };
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    crate::library::worker(move || {
+        let paths = app.state::<crate::AppPaths>();
+        let db = app.state::<Arc<SqliteStorage>>();
+        let status = app.state::<Arc<ModelManager>>().status()?;
+        let prefs: Value = crate::library::config(&db, crate::PREFS_KV_KEY)?;
+        let sync = prefs
+            .pointer("/cloudSyncConfig/mode")
+            .and_then(Value::as_str)
+            .filter(|mode| matches!(*mode, "folder" | "webdav" | "s3"))
+            .unwrap_or("off");
+        let snapshots = refpin_backend::sync::snapshots::list(&paths.db_path)
+            .map_err(|e| e.to_string())?
+            .len();
+        let proxy: ProxyConfig = crate::library::config(&db, "network.proxy")?;
+        let summary = json!({
+            "version": app.package_info().version.to_string(),
+            "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+            "webview": tauri::webview_version().ok(), "sqlite": database_stats(&paths.db_path)?,
+            "layout": {"status": status.status, "runtimeReady": status.runtime_ready},
+            "sync": {"provider": sync, "snapshots": snapshots},
+            "proxyMode": proxy.mode, "scheduler": app.state::<Scheduler>().status(),
+            "usage": db.usage_summary()?.total, "rag": db.rag_status()?
+        });
+        let filename = format!("refpin-diagnostics-{}.json", now_epoch_ms());
+        let choose = save_as.unwrap_or(false);
+        let path = if choose {
+            let selection = app
+                .dialog()
+                .file()
+                .add_filter("JSON", &["json"])
+                .set_file_name(&filename)
+                .blocking_save_file();
+            let Some(path) = selection else {
+                return Ok(None);
+            };
+            path.into_path().map_err(|e| e.to_string())?
+        } else {
+            paths.data_dir.join("diagnostics").join(filename)
+        };
+        let mut bundle = summary.clone();
+        bundle["events"] = json!(*EVENTS.lock().unwrap());
+        write_bundle(&path, bundle, choose)?;
+        Ok::<_, String>(Some(Export { path, summary }))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +294,59 @@ mod tests {
         assert!(!safe.contains("topsecret"));
         assert!(!safe.contains('\n'));
         assert!(safe.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn exported_json_redacts_paths_headers_and_secrets_at_every_depth() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bundle.json");
+        let bundle = serde_json::json!({"locations":[r"C:\Users\Secret Name\dir", "/home/linuxuser/notes", "/Users/macuser/project"],
+          "events":["failed(sk-sensitiveKey)","Bearer abc.def.ghi","https://alicia:password@host/a","AIzaAbCdEf", "ghp_xyz","AKIAXYZ","X-Api-Key: secret header value"],
+          "config":{"syncPassphrase":"secret phrase with spaces","Authorization":"private header","promptTokens":87}});
+        write_bundle(&path, bundle, false).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        for secret in [
+            "Secret Name",
+            "linuxuser",
+            "macuser",
+            "sensitiveKey",
+            "abc.def.ghi",
+            "alicia",
+            "password@",
+            "AIza",
+            "ghp_",
+            "AKIA",
+            "secret header value",
+            "secret phrase",
+            "private header",
+        ] {
+            assert!(!text.contains(secret), "{secret}");
+        }
+        assert!(text.contains("<REDACTED>@host"));
+        assert!(text.contains("87"));
+        assert_eq!(text.matches("<USER_HOME>").count(), 3);
+    }
+
+    #[test]
+    fn database_inventory_exposes_only_counts_and_log_source_is_redacted_before_normalization() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("inventory.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE papers(title,notes); INSERT INTO papers VALUES ('private title','private note'); PRAGMA user_version=7;").unwrap();
+        let inventory = database_stats(&path).unwrap();
+        assert_eq!(
+            inventory,
+            serde_json::json!({"userVersion":7,"rowCounts":{"papers":1}})
+        );
+        append_redacted_log(
+            temp.path(),
+            "WARN",
+            "Bearer privateSourceToken",
+            "connection lost",
+        )
+        .unwrap();
+        let log = fs::read_to_string(temp.path().join("refpin.log")).unwrap();
+        assert!(!log.contains("privateSourceToken"));
     }
 
     #[test]

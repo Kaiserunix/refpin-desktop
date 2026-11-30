@@ -364,13 +364,14 @@ export function useDesktopTranslation(
   );
   const hasStoredLlmApiKey = usePreferencesStore((s) => s.credentialStatus.llmApiKey);
 
+  const fastModel = usePreferencesStore(s => s.schedulerConfig?.fastModel.trim());
   const profileConfigured = isProfileReadyForTranslation(profile, hasStoredLlmApiKey);
   const effectiveProfile = useMemo<TranslateProfile>(
     () =>
       !profileConfigured && allowOfflineFallback
         ? buildOfflineFallbackProfile(profile)
-        : profile,
-    [profileConfigured, allowOfflineFallback, profile],
+        : fastModel && profile.providerKind !== 'deterministic_eval' ? { ...profile, model: fastModel } : profile,
+    [profileConfigured, allowOfflineFallback, profile, fastModel],
   );
 
   const currentPageRef = useRef(currentPage);
@@ -688,6 +689,7 @@ export function useDesktopTranslation(
               batch.map((item) => item.tokenized.tokenizedText),
               cfg,
               {
+                paperHash,
                 paperTitle,
                 glossaryMap: glossaryRef.current,
                 lockedTerms: paperTermsRef.current,
@@ -942,6 +944,7 @@ export function useDesktopTranslation(
 
       try {
         const [rawTranslated] = await translateBatchViaLlm([tokenized.tokenizedText], cfg, {
+          paperHash,
           paperTitle,
           glossaryMap: glossaryRef.current,
           lockedTerms: paperTermsRef.current,

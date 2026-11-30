@@ -45,6 +45,8 @@ import { useTranslationStore } from '../../state/translationStore';
 import { ModalDialog } from '../../ui/ModalDialog';
 import { RefPinLogoMark } from '../reader/RefPinLogoMark';
 import { AcademicSearchSettingsPanel } from './AcademicSearchSettingsPanel';
+import { IntelligenceSettings } from './IntelligenceSettings';
+import type { SchedulerConfig } from '../../domain/intelligence';
 import { CloudSyncSettingsPanel } from './CloudSyncSettingsPanel';
 import { LayoutEngineSettingsPanel } from './LayoutEngineSettingsPanel';
 
@@ -143,6 +145,8 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   const refreshCredentialStatus = usePreferencesStore((s) => s.refreshCredentialStatus);
   const showToast = useOverlayStore((s) => s.showToast);
 
+  const schedulerConfig = usePreferencesStore(s => s.schedulerConfig);
+  const [schedulerDraft, setSchedulerDraft] = useState<SchedulerConfig | null>(null);
   const [sectionTab, setSectionTab] = useState<SettingsSectionTab>(initialTab);
   const [draft, setDraft] = useState<TranslateProfile>(profile);
   const [layoutDraft, setLayoutDraft] = useState<LayoutParserConfig>(layoutParserConfig);
@@ -178,6 +182,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
   useEffect(() => {
     if (!open) return;
     setSectionTab(initialTab);
+    setSchedulerDraft(null);
     setDraft(profile);
     setLayoutDraft(layoutParserConfig);
     setSearchDraft(academicSearchConfig);
@@ -289,7 +294,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     });
   };
 
-  const handleSave = (event: FormEvent) => {
+  const handleSave = async (event: FormEvent) => {
     event.preventDefault();
     const translationEdited =
       draft.providerKind !== profile.providerKind ||
@@ -337,6 +342,12 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     const e2eSecret = e2ePassphrase.trim();
 
     if (isDesktop) {
+      if (schedulerDraft) {
+        try {
+          await desktopAdapter.setSchedulerConfig(schedulerDraft);
+          usePreferencesStore.setState({schedulerConfig: schedulerDraft});
+        } catch { setValidationError(t('intelligence.invalid')); return; }
+      }
       const writes: Array<Promise<void>> = [];
       if (llmSecret) writes.push(desktopAdapter.setCredential('llm_api_key', llmSecret));
       if (parserSecret) {
@@ -352,7 +363,13 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
         writes.push(desktopAdapter.setCredential('sync_e2e_passphrase', e2eSecret));
       }
       if (writes.length > 0) {
-        void Promise.allSettled(writes).then(() => refreshCredentialStatus());
+        const results = await Promise.allSettled(writes);
+        await refreshCredentialStatus();
+        if (results.some(result => result.status === 'rejected')) {
+          setValidationError(t('intelligence.keyringFailed'));
+          setSectionTab('translation');
+          return;
+        }
       }
     }
 
@@ -1171,6 +1188,8 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
           </div>
         )}
 
+        {open && sectionTab === 'translation' && desktopAdapter.isDesktop() &&
+          <IntelligenceSettings config={schedulerDraft ?? schedulerConfig} change={setSchedulerDraft}/>}
         {cacheNotice && (
           <div
             role="status"

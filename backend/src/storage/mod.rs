@@ -2,7 +2,7 @@ mod timestamps;
 pub(crate) use timestamps::legacy_timestamps;
 mod canvas;
 mod layout_cache;
-mod migrations;
+pub(crate) mod migrations;
 pub use layout_cache::LayoutCacheKey;
 mod pages;
 mod papers;
@@ -481,7 +481,7 @@ fn count_fts_tokens(text: &str) -> usize {
 // FTS5 retains token positions. A quoted sequence of individual CJK characters
 // therefore matches an infix in order, including single-character searches.
 // Latin words and punctuation keep unicode61's native token boundaries.
-fn tokenize_for_fts(text: &str) -> String {
+pub(crate) fn tokenize_for_fts(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut previous_was_cjk = false;
     let mut previous_was_word = false;

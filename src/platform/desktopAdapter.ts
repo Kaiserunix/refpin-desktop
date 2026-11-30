@@ -39,6 +39,8 @@ import {
   searchScholarWebFallback,
 } from '../services/academicSearchUtils';
 
+import type { SchedulerConfig, SchedulerRequest, SchedulerStatus, UsageSummary, Citation, RagSource, LibraryAnswer, ModelProfile, IndexStats, UpdateReport } from '../domain/intelligence';
+
 export interface HttpJsonReply {
   status: number;
   ok: boolean;
@@ -400,6 +402,43 @@ function mimeTypeForExportExt(ext: string): string {
 
 export const desktopAdapter = {
   isDesktop: isTauriRuntime,
+  async schedulerExecute(request: SchedulerRequest, signal?: AbortSignal, onDelta?: (delta: string) => void, draftKey?: string) {
+    const { Channel } = await import('@tauri-apps/api/core');
+    let finished = false;
+    const channel = onDelta ? new Channel<string>(delta => { if (!finished && !signal?.aborted) onDelta(delta); }) : undefined;
+    signal?.throwIfAborted();
+    const requestId = createRequestId();
+    const cancel = () => { void desktopAdapter.cancelRequest(requestId).catch(() => {}); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const result = await tauriInvoke<string>('llm_scheduler_execute', { request, requestId, channel, draftKey });
+      signal?.throwIfAborted();
+      return result;
+    } finally { finished = true; signal?.removeEventListener('abort', cancel); }
+  },
+  schedulerStatus: () => tauriInvoke<SchedulerStatus>('llm_scheduler_status'),
+  schedulerPause: () => tauriInvoke<void>('llm_scheduler_pause'),
+  schedulerResume: () => tauriInvoke<void>('llm_scheduler_resume'),
+  schedulerConfig: () => tauriInvoke<SchedulerConfig>('llm_scheduler_get_config'),
+  setSchedulerConfig: (config: SchedulerConfig) => tauriInvoke<void>('llm_scheduler_set_config', { config }),
+  async schedulerCancelPaper(paperHash: string) {
+    if (isTauriRuntime()) await tauriInvoke<void>('llm_scheduler_cancel_paper', { paperHash });
+  },
+  async watchScheduler(handler: (status: SchedulerStatus) => void) {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<SchedulerStatus>('llm-scheduler-status', event => handler(event.payload));
+  },
+  usageSummary: () => tauriInvoke<UsageSummary>('llm_usage_summary'),
+  clearUsage: () => tauriInvoke<void>('llm_usage_clear'),
+  ragIndexPaper: (paperHash?: string, sources?: RagSource[]) => tauriInvoke<IndexStats>('rag_index_paper', { paperHash, sources }),
+  ragStatus: () => tauriInvoke<IndexStats>('rag_status'),
+  ragClear: (paperHash?: string) => tauriInvoke<void>('rag_clear', { paperHash }),
+  ragSearch: (query: string, paperHashes?: string[], limit = 6) => tauriInvoke<Citation[]>('rag_search', { query, paperHashes, limit }),
+  ragAsk: (query: string, requestId: string, synthesis?: ModelProfile, paperHashes?: string[], limit = 6) =>
+    tauriInvoke<LibraryAnswer>('rag_ask', { query, requestId, synthesis, paperHashes, limit }),
+  updaterCheck: () => tauriInvoke<UpdateReport>('updater_check'),
+  updaterInstall: () => tauriInvoke<void>('updater_install'),
+  exportDiagnostics: (saveAs = false) => tauriInvoke<{ path: string; summary: Record<string, unknown> } | null>('diagnostics_export_bundle', { saveAs }),
 
   async getLaunchFiles(): Promise<string[]> {
     if (!isTauriRuntime()) return [];

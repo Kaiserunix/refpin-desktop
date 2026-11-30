@@ -8,6 +8,7 @@ const mockOpen = vi.fn();
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
+  Channel: class { constructor(readonly onmessage: (delta: string) => void) {} },
 }));
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -95,6 +96,24 @@ beforeEach(() => {
 afterEach(() => {
   (globalThis as { window?: unknown }).window = originalWindow;
   globalThis.fetch = originalFetch;
+});
+
+describe('desktop intelligence commands', () => {
+  it('routes scheduled chat, scoped retrieval, ledger, updates and exports through IPC', async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const request = {taskKind:'deep_explain' as const, paperHash:'paper', endpoint:'http://localhost/v1/chat/completions', model:'test',provider:'ollama',messages:[{role:'user',content:'question'}]};
+    mockInvoke.mockResolvedValueOnce('answer');
+    expect(await desktopAdapter.schedulerExecute(request)).toBe('answer');
+    expect(mockInvoke.mock.calls[0]).toEqual(['llm_scheduler_execute',expect.objectContaining({request,requestId:expect.any(String)}),undefined]);
+    await desktopAdapter.ragAsk('question','request',undefined,['paper'],3);
+    expect(mockInvoke).toHaveBeenCalledWith('rag_ask',{query:'question',requestId:'request',synthesis:undefined,paperHashes:['paper'],limit:3},undefined);
+    await desktopAdapter.schedulerCancelPaper('paper');
+    await desktopAdapter.usageSummary();
+    await desktopAdapter.updaterCheck();
+    await desktopAdapter.exportDiagnostics(true);
+    expect(mockInvoke.mock.calls.slice(2).map(c=>c[0])).toEqual(['llm_scheduler_cancel_paper','llm_usage_summary','updater_check','diagnostics_export_bundle']);
+    expect(mockInvoke.mock.calls.at(-1)?.[1]).toEqual({saveAs:true});
+  });
 });
 
 describe('unpackCachedRemotePdf', () => {

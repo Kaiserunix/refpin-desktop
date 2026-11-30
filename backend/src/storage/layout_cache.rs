@@ -96,10 +96,9 @@ mod tests {
     use crate::schema::LayoutEngineKind;
     #[test]
     fn upgrade_v4_roundtrip_and_delete() {
-        let db = SqliteStorage::open_in_memory().unwrap();
-        let conn = db.connection.into_inner().unwrap();
-        conn.execute_batch("DROP TABLE scholar_graph_cache; DROP TABLE scholar_reference_cache; DROP TRIGGER layout_cache_on_soft_delete; DROP TABLE layout_zone_cache; PRAGMA user_version=4;
-          INSERT INTO papers(paper_hash,file_name) VALUES ('p','test.pdf');").unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::storage::migrations::historical(&conn,4);
+        conn.execute("INSERT INTO papers(paper_hash,file_name) VALUES ('p','test.pdf')",[]).unwrap();
         let db = SqliteStorage::from_connection(conn).unwrap();
         assert_eq!(db.pragma_i64("user_version").unwrap(), super::super::SCHEMA_VERSION);
         let key = LayoutCacheKey {

@@ -750,6 +750,7 @@ export default function App() {
         setPendingJump({
           tabId,
           pageNumber: targetPage,
+          assetId: hit.assetId ?? undefined,
           seq: ++jumpSeqRef.current,
         });
       }

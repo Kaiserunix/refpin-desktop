@@ -4,6 +4,8 @@ mod diagnostics;
 mod downloads;
 mod http;
 mod library;
+mod intelligence;
+mod updater;
 
 use commands::LaunchFiles;
 use db::Database;
@@ -122,7 +124,13 @@ pub fn run() {
     let initial_files = extract_pdf_args(std::env::args());
     let http_client = HttpClient::new().expect("build reqwest client");
 
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let mut builder = tauri::Builder::default();
+    let public_key = context.config().plugins.0.get("updater").and_then(|v| v["pubkey"].as_str());
+    if updater::configured(public_key) {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let pdfs = extract_pdf_args(argv);
@@ -176,6 +184,16 @@ pub fn run() {
                     .map_err(|e| format!("init scholar engine: {e}"))?,
             );
 
+            let scheduler_config = library::config::<refpin_backend::llm::Config>(&storage, intelligence::CONFIG_KEY)
+                .and_then(|config| { config.validate()?; Ok(config) })
+                .unwrap_or_else(|_| {
+                    diagnostics::event("invalid_scheduler_config");
+                    Default::default()
+                });
+            let handle = app.handle().clone();
+            app.manage(refpin_backend::llm::Scheduler::new(scheduler_config, move |status| {
+                let _ = handle.emit("llm-scheduler-status", status);
+            }));
             app.manage(storage);
             app.manage(vault);
             app.manage(pdf_cache);
@@ -194,6 +212,23 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updater::updater_check,
+            updater::updater_install,
+            diagnostics::diagnostics_export_bundle,
+            intelligence::llm_scheduler_execute,
+            intelligence::llm_scheduler_status,
+            intelligence::llm_scheduler_pause,
+            intelligence::llm_scheduler_resume,
+            intelligence::llm_scheduler_cancel_paper,
+            intelligence::llm_scheduler_get_config,
+            intelligence::llm_scheduler_set_config,
+            intelligence::llm_usage_summary,
+            intelligence::llm_usage_clear,
+            intelligence::rag_index_paper,
+            intelligence::rag_search,
+            intelligence::rag_ask,
+            intelligence::rag_status,
+            intelligence::rag_clear,
             library::library_bridge_get_config,
             library::library_bridge_set_config,
             library::library_bridge_detect_zotero,
@@ -270,7 +305,7 @@ pub fn run() {
             commands::open_external_url,
             commands::append_diagnostic_log,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running RefPin Desktop");
 }
 

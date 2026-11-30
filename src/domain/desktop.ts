@@ -49,6 +49,7 @@ export type CredentialSlot =
   | 's3_secret_access_key'
   | 'proxy_username'
   | 'proxy_password'
+  | 'embedding_api_key'
   | 'llm_api_key'
   | 'external_parser_token'
   | 'webdav_password'
@@ -141,6 +142,7 @@ export interface PaperTermRecord {
 }
 
 export interface FullTextSearchHit {
+  assetId?: string | null;
   paperHash: string;
   fileName: string;
   sourceKind: string;

@@ -27,7 +27,10 @@ const DEFAULT_CREDENTIAL_STATUS: CredentialStatus = {
   semanticScholarApiKey: false,
 };
 
+import type { SchedulerConfig } from '../domain/intelligence';
+
 interface PreferencesState {
+  schedulerConfig: SchedulerConfig | null;
   theme: Theme;
   keepFigureColor: boolean;
   autoSyncEnabled: boolean;
@@ -218,25 +221,16 @@ applyThemeToDom(initialTheme);
 applyKeepFigureColorToDom(true);
 
 function persistPreferences(state: PreferencesState) {
-  const isDesktop = desktopAdapter.isDesktop();
   const payload = {
     theme: state.theme,
     keepFigureColor: state.keepFigureColor,
     autoSyncEnabled: state.autoSyncEnabled,
     readingRulerEnabled: state.readingRulerEnabled,
     scholarLookupEnabled: state.scholarLookupEnabled,
-    translateProfile: isDesktop
-      ? { ...state.translateProfile, apiKey: '' }
-      : state.translateProfile,
-    layoutParserConfig: isDesktop
-      ? { ...state.layoutParserConfig, externalApiKey: '' }
-      : state.layoutParserConfig,
-    academicSearchConfig: isDesktop
-      ? { ...state.academicSearchConfig, semanticScholarApiKey: '' }
-      : state.academicSearchConfig,
-    cloudSyncConfig: isDesktop
-      ? { ...state.cloudSyncConfig, webdavPassword: '' }
-      : state.cloudSyncConfig,
+    translateProfile: { ...state.translateProfile, apiKey: '' },
+    layoutParserConfig: { ...state.layoutParserConfig, externalApiKey: '' },
+    academicSearchConfig: { ...state.academicSearchConfig, semanticScholarApiKey: '' },
+    cloudSyncConfig: { ...state.cloudSyncConfig, webdavPassword: '' },
   };
   try {
     window.localStorage?.setItem('refpin.theme.v1', state.theme);
@@ -247,6 +241,7 @@ function persistPreferences(state: PreferencesState) {
 }
 
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
+  schedulerConfig: null,
   theme: initialTheme,
   keepFigureColor: true,
   autoSyncEnabled: true,
@@ -275,7 +270,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   },
 
   hydrate: async () => {
-    const [saved, credStatus, parserStatus] = await Promise.all([
+    const [saved, credStatus, parserStatus, schedulerConfig] = await Promise.all([
       desktopAdapter.getKv<{
         theme?: Theme;
         keepFigureColor?: boolean;
@@ -293,7 +288,9 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       desktopAdapter.isDesktop()
         ? desktopAdapter.getLayoutParserStatus().catch(() => null)
         : Promise.resolve(null),
+      desktopAdapter.isDesktop() ? desktopAdapter.schedulerConfig().catch(() => null) : Promise.resolve(null),
     ]);
+    set({ schedulerConfig });
     if (!saved) {
       set((state) => ({
         credentialStatus: credStatus,
@@ -331,7 +328,10 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       credentialStatus: credStatus,
       hydrated: true,
     });
-    if (!isValidRubyTermMode(saved.translateProfile?.rubyTermMode)) {
+    const hasLegacyWebSecret = !desktopAdapter.isDesktop() &&
+      Boolean(translateProfile.apiKey || layoutParserConfig.externalApiKey ||
+        academicSearchConfig.semanticScholarApiKey || cloudSyncConfig.webdavPassword);
+    if (hasLegacyWebSecret || !isValidRubyTermMode(saved.translateProfile?.rubyTermMode)) {
       persistPreferences(get());
     }
   },

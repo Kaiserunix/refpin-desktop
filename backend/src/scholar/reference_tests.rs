@@ -114,13 +114,14 @@ fn migrates_v5_batches_fifty_dois_and_reuses_ranked_graph_until_expiry() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("v5.db");
     let db = Connection::open(&path).unwrap();
+    crate::storage::migrations::historical(&db,5);
     db.execute_batch(
         "CREATE TABLE preserved(value);INSERT INTO preserved VALUES(42);PRAGMA user_version=5",
     )
     .unwrap();
     drop(db);
     let db = SqliteStorage::open(path).unwrap();
-    assert_eq!(db.pragma_i64("user_version").unwrap(), 6);
+    assert_eq!(db.pragma_i64("user_version").unwrap(), crate::storage::SCHEMA_VERSION);
     assert_eq!(
         db.lock_connection()
             .unwrap()

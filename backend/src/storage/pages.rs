@@ -60,6 +60,8 @@ impl SqliteStorage {
                     index
                         .execute(params![id, tokenize_for_fts(&page.text)])
                         .map_err(sqlite_io("index PDF page"))?;
+                    crate::rag::replace_source(&tx, paper_id, page.page_number, None, None, &page.text)
+                        .map_err(sqlite_io("chunk PDF page"))?;
                     changed += 1;
                 }
             }

@@ -24,8 +24,38 @@ pub(super) fn initialize(conn: &mut Connection) -> BackendResult<()> {
     tx.commit().map_err(sqlite_io("commit migration"))
 }
 
+#[cfg(test)]
+pub(crate) fn historical(conn: &Connection, version: i64) {
+    for &(target, migrate) in MIGRATIONS.iter().take_while(|m| m.0 <= version) {
+        migrate(conn).unwrap();
+        conn.pragma_update(None, "user_version", target).unwrap();
+    }
+}
+
 type Migration = (i64, fn(&Connection) -> BackendResult<()>);
-const MIGRATIONS: &[Migration] = &[(4, migrate_to_v4), (5, migrate_to_v5), (6, migrate_to_v6)];
+const MIGRATIONS: &[Migration] = &[
+    (4, migrate_to_v4),
+    (5, migrate_to_v5),
+    (6, migrate_to_v6),
+    (7, migrate_to_v7),
+];
+
+fn migrate_to_v7(tx: &Connection) -> BackendResult<()> {
+    tx.execute_batch(include_str!("llm.sql"))
+        .map_err(sqlite_io("create retrieval and usage tables"))?;
+    let mut stmt = tx.prepare("SELECT paper_id,page_number,raw_text FROM paper_pages JOIN papers ON paper_hash=paper_id WHERE deleted_at IS NULL").map_err(sqlite_io("prepare chunk backfill"))?;
+    let mut rows = stmt.query([]).map_err(sqlite_io("query chunk backfill"))?;
+    while let Some(row) = rows.next().map_err(sqlite_io("read chunk backfill"))? {
+        let (hash, page, text): (String, u32, String) = (
+            row.get(0).map_err(sqlite_io("paper"))?,
+            row.get(1).map_err(sqlite_io("page"))?,
+            row.get(2).map_err(sqlite_io("text"))?,
+        );
+        crate::rag::replace_source(tx, &hash, page, None, None, &text)
+            .map_err(sqlite_io("backfill chunks"))?;
+    }
+    Ok(())
+}
 
 fn migrate_to_v6(tx: &Connection) -> BackendResult<()> {
     tx.execute_batch(include_str!("scholar.sql"))

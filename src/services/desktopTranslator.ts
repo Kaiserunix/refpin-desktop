@@ -2243,6 +2243,7 @@ export function buildLockedTermAnchorLines(
 }
 
 export interface TranslateBatchContext {
+  paperHash?: string;
   paperTitle?: string;
   glossaryMap?: Record<string, GlossaryEntry>;
   lockedTerms?: PaperTermRecord[];
@@ -2259,6 +2260,12 @@ async function postChatCompletionContent(
   context?: TranslateBatchContext,
 ): Promise<string> {
   const signal = context?.signal;
+  if (desktopAdapter.isDesktop()) {
+    return desktopAdapter.schedulerExecute({
+      taskKind: 'batch_translate', endpoint, model: profile.model, provider: resolveProviderKind(profile),
+      messages, paperHash: context?.paperHash,
+    }, signal, undefined, profile.apiKey.trim() || undefined);
+  }
   const sleepFn = context?.sleep ?? defaultSleep;
   let lastError: Error | null = null;
 

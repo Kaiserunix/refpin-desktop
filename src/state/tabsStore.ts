@@ -685,6 +685,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     clearTabAutoPlacedPins(tabId);
     if (target.paperHash) {
       if (!tabs.some(other => other.id !== tabId && other.paperHash === target.paperHash)) {
+        void desktopAdapter.schedulerCancelPaper(target.paperHash).catch(() => {});
         void desktopAdapter.cancelLayoutParse(target.paperHash).catch(() => {});
       }
       flushPendingCanvasStateSaves(target.paperHash);
@@ -713,7 +714,10 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       if (tab.id === keepTabId) continue;
       clearTabAutoPlacedPins(tab.id);
       if (tab.paperHash) {
-        if (keep.paperHash !== tab.paperHash) void desktopAdapter.cancelLayoutParse(tab.paperHash).catch(() => {});
+        if (keep.paperHash !== tab.paperHash) {
+          void desktopAdapter.schedulerCancelPaper(tab.paperHash).catch(() => {});
+          void desktopAdapter.cancelLayoutParse(tab.paperHash).catch(() => {});
+        }
         flushPendingCanvasStateSaves(tab.paperHash);
       }
       if (tab.pdfDoc) {

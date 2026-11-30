@@ -85,7 +85,7 @@ impl HttpClient {
             .map_err(|_| "HTTP client lock failed")? = Self::build(route)?;
         Ok(())
     }
-    fn client(&self, strict: bool) -> reqwest::Client {
+    pub(crate) fn client(&self, strict: bool) -> reqwest::Client {
         let clients = self.clients.read().unwrap_or_else(|e| e.into_inner());
         if strict {
             clients.1.clone()
@@ -396,92 +396,7 @@ pub(crate) async fn stream_pdf(
     Err("Too many redirects while fetching remote PDF.".to_string())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum SseLineAction {
-    Ignore,
-    Done,
-    Delta(String),
-}
-
-fn extract_json_delta(val: &serde_json::Value) -> Option<String> {
-    if let Some(s) = val
-        .pointer("/choices/0/delta/content")
-        .and_then(|v| v.as_str())
-    {
-        if !s.is_empty() {
-            return Some(s.to_string());
-        }
-    }
-    if let Some(s) = val
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-    {
-        if !s.is_empty() {
-            return Some(s.to_string());
-        }
-    }
-    if let Some(s) = val.pointer("/message/content").and_then(|v| v.as_str()) {
-        if !s.is_empty() {
-            return Some(s.to_string());
-        }
-    }
-    if let Some(s) = val.get("response").and_then(|v| v.as_str()) {
-        if !s.is_empty() {
-            return Some(s.to_string());
-        }
-    }
-    if let Some(s) = val.pointer("/delta/text").and_then(|v| v.as_str()) {
-        if !s.is_empty() {
-            return Some(s.to_string());
-        }
-    }
-    None
-}
-
-pub fn parse_sse_line_delta(raw_line: &str) -> SseLineAction {
-    let trimmed = raw_line.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with(':')
-        || trimmed.starts_with("event:")
-        || trimmed.starts_with("id:")
-        || trimmed.starts_with("retry:")
-    {
-        return SseLineAction::Ignore;
-    }
-
-    if let Some(rest) = trimmed.strip_prefix("data:") {
-        let payload = rest.trim();
-        if payload.is_empty() {
-            return SseLineAction::Ignore;
-        }
-        if payload == "[DONE]" {
-            return SseLineAction::Done;
-        }
-        return match serde_json::from_str::<serde_json::Value>(payload) {
-            Ok(val) => {
-                if let Some(delta) = extract_json_delta(&val) {
-                    SseLineAction::Delta(delta)
-                } else {
-                    SseLineAction::Ignore
-                }
-            }
-            Err(_) => SseLineAction::Delta(payload.to_string()),
-        };
-    }
-
-    if trimmed.starts_with('{') {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            if let Some(delta) = extract_json_delta(&val) {
-                return SseLineAction::Delta(delta);
-            }
-            if val.get("done").and_then(|v| v.as_bool()) == Some(true) {
-                return SseLineAction::Done;
-            }
-        }
-    }
-
-    SseLineAction::Ignore
-}
+use refpin_backend::llm::stream::{parse_sse_line_delta, SseLineAction};
 
 pub(crate) async fn read_bounded_text(
     response: reqwest::Response,

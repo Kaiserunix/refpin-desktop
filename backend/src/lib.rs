@@ -1,4 +1,7 @@
 pub mod cache;
+pub mod llm;
+pub mod rag;
+#[cfg(test)] mod mock_http;
 pub mod library_bridge;
 #[cfg(test)] mod library_bridge_tests;
 pub mod credentials;

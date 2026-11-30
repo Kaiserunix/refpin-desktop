@@ -6,12 +6,13 @@ import { flushPendingCanvasStateSaves } from '../../state/tabsStore';
 
 const input = 'block w-full rounded border bg-paper-card p-1.5';
 type Slot =
+  | 'embedding_api_key'
   | 'openalex_api_key'
   | 's3_access_key_id'
   | 's3_secret_access_key'
   | 'proxy_username'
   | 'proxy_password';
-function Secret({ slot }: { slot: Slot }) {
+export function Secret({ slot }: { slot: Slot }) {
   const { t } = useI18n();
   const [value, setValue] = useState('');
   const [message, setMessage] = useState('');

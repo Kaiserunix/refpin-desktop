@@ -70,6 +70,7 @@ export interface EvalTargetConfig {
 }
 
 export interface PendingJumpTarget {
+  assetId?: string;
   tabId: string;
   pageNumber: number;
   rect?: NormalizedRect;
@@ -1159,6 +1160,9 @@ export function PaperWorkspace({
   // Complete cross-paper or library jump & flash once the target tab's document handle is ready
   useEffect(() => {
     if (!pendingJump || pendingJump.tabId !== tab.id || tab.isOpening || !tab.pdfDoc) return;
+    const asset = pendingJump.assetId ? tab.assetsMap[pendingJump.assetId] : undefined;
+    if (pendingJump.assetId && !asset && tab.isParsing) return;
+    const targetRect = asset?.cropRect ?? pendingJump.rect;
 
     let cancelled = false;
     let timer = 0;
@@ -1168,7 +1172,7 @@ export function PaperWorkspace({
       if (cancelled) return;
       if (usePreferencesStore.getState().translateViewMode === 'reader') {
         if (readerRef.current) {
-          readerRef.current.scrollToPage(pendingJump.pageNumber, pendingJump.rect);
+          readerRef.current.scrollToPage(pendingJump.pageNumber, targetRect);
           latestScrollTopRef.current = 0;
           window.clearTimeout(scrollSyncTimerRef.current);
           useTabsStore.getState().setTabViewport(tab.id, {
@@ -1181,9 +1185,9 @@ export function PaperWorkspace({
       } else {
         const result = viewerRef.current?.scrollToPosition(
           pendingJump.pageNumber,
-          pendingJump.rect,
+          targetRect,
           true,
-          pendingJump.rect,
+          targetRect,
         );
         if (result) {
           const nextTop = Math.max(0, Math.round(result.scrollTop));
@@ -1210,7 +1214,7 @@ export function PaperWorkspace({
       window.cancelAnimationFrame(raf);
       window.clearTimeout(timer);
     };
-  }, [pendingJump, tab.id, tab.isOpening, tab.pdfDoc, translateMode, onConsumePendingJump]);
+  }, [pendingJump, tab.id, tab.isOpening, tab.isParsing, tab.assetsMap, tab.pdfDoc, translateMode, onConsumePendingJump]);
 
   // DEV-only headless CDP eval readiness marker (`window.__REFPIN_EVAL_READY__`)
   useEffect(() => {
@@ -3096,6 +3100,7 @@ export function PaperWorkspace({
       <CitationPeekCard {...peekCardProps} />
 
       <CommandPaletteDialog
+        paperHash={tab.paperHash ?? undefined}
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         assets={assetsList}

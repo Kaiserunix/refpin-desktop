@@ -8,6 +8,7 @@ const KEYRING_SERVICE: &str = "top.refpin.desktop";
 #[serde(rename_all = "snake_case")]
 pub enum CredentialSlot {
     LlmApiKey,
+    EmbeddingApiKey,
     ExternalParserToken,
     WebdavPassword,
     OpenalexApiKey,
@@ -23,6 +24,7 @@ impl CredentialSlot {
     pub fn account_name(self) -> &'static str {
         match self {
             Self::LlmApiKey => "llm_api_key",
+            Self::EmbeddingApiKey => "embedding_api_key",
             Self::ExternalParserToken => "external_parser_token",
             Self::OpenalexApiKey => "openalex_api_key",
             Self::S3AccessKeyId => "s3_access_key_id",
