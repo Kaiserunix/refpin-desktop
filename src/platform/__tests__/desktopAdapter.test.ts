@@ -22,6 +22,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 
 import {
   SSE_CHUNK_EVENT,
+  flushOrderedWrites, hasFailedWrites,
   desktopAdapter,
   isTauriRuntime,
   stripPinForStorage,
@@ -96,6 +97,27 @@ beforeEach(() => {
 afterEach(() => {
   (globalThis as { window?: unknown }).window = originalWindow;
   globalThis.fetch = originalFetch;
+});
+
+it('retains a rejected canvas delta until acknowledged and waits for the next delta before closing', async () => {
+  window.__TAURI_INTERNALS__ = {};
+  const first = {edges: [{id:'a'}]} as Parameters<typeof desktopAdapter.saveCanvasState>[1];
+  const second = {edges: [...first.edges!, {id:'b'}]} as typeof first;
+  mockInvoke.mockRejectedValueOnce(new Error('SQLite busy'));
+  await expect(desktopAdapter.saveCanvasState('p',first,{edges:[],groups:[]})).rejects.toThrow('SQLite busy');
+  expect(hasFailedWrites()).toBe(true);
+  let release!: () => void;
+  mockInvoke.mockResolvedValueOnce(undefined).mockImplementationOnce(() => new Promise<void>(resolve => {release=resolve;}));
+  const edit = desktopAdapter.saveCanvasState('p', second, first);
+  let flushed=false;
+  const close=flushOrderedWrites().then(() => {flushed=true;});
+  await vi.waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(3));
+  expect(mockInvoke.mock.calls[1]).toEqual(mockInvoke.mock.calls[0]);
+  expect(mockInvoke.mock.calls[2][1].previous).toEqual(first);
+  expect(flushed).toBe(false);
+  release();
+  await Promise.all([edit,close]);
+  expect(hasFailedWrites()).toBe(false);
 });
 
 describe('desktop intelligence commands', () => {
@@ -236,7 +258,7 @@ describe('desktopAdapter (Web fallback mode)', () => {
     const safeArchive = await desktopAdapter.exportArchive(false);
     expect(safeArchive).not.toContain('sk-top-secret');
     const fullArchive = await desktopAdapter.exportArchive(true);
-    expect(fullArchive).toContain('sk-top-secret');
+    expect(fullArchive).not.toContain('sk-top-secret');
 
     await desktopAdapter.clearTranslations(sampleRecord.paperHash);
     expect(
@@ -500,8 +522,7 @@ describe('desktopAdapter (Tauri runtime mocked __TAURI_INTERNALS__)', () => {
 
   it('sends raw Uint8Array binary IPC with URI-encoded x-export-path on saveExportFile', async () => {
     const savePath = 'C:\\Users\\Zero\\论文笔记.zip';
-    mockSave.mockResolvedValue(savePath);
-    mockInvoke.mockResolvedValue(undefined);
+    mockInvoke.mockResolvedValueOnce(savePath).mockResolvedValue(undefined);
 
     const raw = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
     const saved = await desktopAdapter.saveExportFile('notes.zip', raw, 'zip');

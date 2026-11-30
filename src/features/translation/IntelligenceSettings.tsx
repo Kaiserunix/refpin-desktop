@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { desktopAdapter as desktop } from '../../platform/desktopAdapter';
 import type { SchedulerConfig, SchedulerStatus, UsageSummary, UpdateReport } from '../../domain/intelligence';
 import { useI18n } from '../../i18n';
+import { usePreferencesStore } from '../../state/preferencesStore';
 import { Secret } from './LocalNetworkSettings';
 
 const field = 'mt-1 block w-full rounded border border-[color:var(--hairline)] bg-paper-card px-2 py-1.5';
@@ -15,6 +16,7 @@ export function IntelligenceSettings({
   change: (c: SchedulerConfig) => void;
 }) {
   const { t } = useI18n();
+  const saved = usePreferencesStore(state => state.schedulerConfig);
   const [usage, setUsage] = useState<UsageSummary>();
   const [status, setStatus] = useState<SchedulerStatus>();
   const [update, setUpdate] = useState<UpdateReport>();
@@ -148,6 +150,7 @@ export function IntelligenceSettings({
       {config && (
         <details>
           <summary className="cursor-pointer font-medium">{t('intelligence.embeddings')}</summary>
+          {saved && <p>{t('intelligence.activeEmbedding', {provider: saved.embeddings.provider, model: saved.embeddings.model})}</p>}
           <label className="mt-2 block">
             {t('intelligence.provider')}
             <select
@@ -189,6 +192,12 @@ export function IntelligenceSettings({
               disabled={busy}
               onClick={() =>
                 void run(async () => {
+                  const current = await desktop.schedulerConfig();
+                  if (JSON.stringify(config.embeddings) !== JSON.stringify(current.embeddings)) {
+                    const applied = { ...current, embeddings: config.embeddings };
+                    await desktop.setSchedulerConfig(applied);
+                    usePreferencesStore.setState({schedulerConfig: applied});
+                  }
                   const stats = await desktop.ragIndexPaper();
                   setNotice(
                     t('intelligence.indexed', { embeddings: stats.embeddings, chunks: stats.chunks }),

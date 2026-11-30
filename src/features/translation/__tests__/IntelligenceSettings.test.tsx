@@ -69,7 +69,7 @@ it('shows ledger totals, offline recovery, safe updater status and the exported 
   vi.spyOn(api, 'watchScheduler').mockResolvedValue(vi.fn());
   vi.spyOn(api, 'schedulerStatus').mockResolvedValue({ paused: false, offline: true, queued: 1, running: 0 });
   const resume = vi.spyOn(api, 'schedulerResume').mockResolvedValue();
-  vi.spyOn(api, 'updaterCheck').mockResolvedValue({ status: 'not_configured', currentVersion: '0.1.0' });
+  vi.spyOn(api, 'updaterCheck').mockResolvedValue({ status: 'not_configured', currentVersion: '0.2.0' });
   vi.spyOn(api, 'exportDiagnostics').mockResolvedValue({ path: 'diagnostics/report.json', summary: {} });
   await act(async () => root.render(<IntelligenceSettings config={config} change={vi.fn()} />));
   expect(container.textContent).toContain('0.002000');

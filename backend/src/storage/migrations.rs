@@ -5,6 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 
 pub(super) fn initialize(conn: &mut Connection) -> BackendResult<()> {
+    check_version(conn)?;
     super::configure_connection(conn)?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
         .map_err(sqlite_io("configure database"))?;
@@ -14,6 +15,7 @@ pub(super) fn initialize(conn: &mut Connection) -> BackendResult<()> {
     let version: i64 = tx
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(sqlite_io("read schema version"))?;
+    check_version(&tx)?;
     for &(target, migrate) in MIGRATIONS {
         if version < target {
             migrate(&tx)?;
@@ -22,6 +24,16 @@ pub(super) fn initialize(conn: &mut Connection) -> BackendResult<()> {
         }
     }
     tx.commit().map_err(sqlite_io("commit migration"))
+}
+
+pub(crate) fn check_version(conn: &Connection) -> BackendResult<()> {
+    let version = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(sqlite_io("inspect schema version"))?;
+    if version > SCHEMA_VERSION {
+        return Err(crate::BackendError::SchemaTooNew(version));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -38,6 +50,9 @@ const MIGRATIONS: &[Migration] = &[
     (5, migrate_to_v5),
     (6, migrate_to_v6),
     (7, migrate_to_v7),
+    (8, |tx| {
+        tx.execute_batch("CREATE TABLE term_deletions(paper_hash TEXT NOT NULL, term TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(paper_hash,term)); CREATE TABLE translation_clears(paper_hash TEXT PRIMARY KEY, updated_at INTEGER NOT NULL);").map_err(sqlite_io("create sync deletion history"))
+    }),
 ];
 
 fn migrate_to_v7(tx: &Connection) -> BackendResult<()> {

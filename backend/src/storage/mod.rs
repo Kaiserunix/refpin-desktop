@@ -1,13 +1,14 @@
 mod timestamps;
+pub(crate) mod transfer;
 pub(crate) use timestamps::legacy_timestamps;
 mod canvas;
 mod layout_cache;
 pub(crate) mod migrations;
 pub use layout_cache::LayoutCacheKey;
-mod pages;
-mod papers;
 #[cfg(test)]
 mod canvas_pages_tests;
+mod pages;
+mod papers;
 use crate::schema::{FullTextSearchHitDto, PaperTermRecordDto};
 use crate::{BackendError, BackendResult};
 pub(crate) use canvas::merge_legacy_canvases;
@@ -116,10 +117,16 @@ impl PaperTermsStore for SqliteStorage {
         let transaction = connection
             .transaction()
             .map_err(sqlite_io("start paper term transaction"))?;
+        if !record.locked {
+            transaction.execute("INSERT INTO term_deletions(paper_hash,term,updated_at)
+                SELECT paper_hash,term,max(updated_at,?3) FROM paper_terms WHERE paper_hash=?1 AND term=?2 AND locked=1
+                ON CONFLICT(paper_hash,term) DO UPDATE SET updated_at=max(updated_at,excluded.updated_at)",
+                params![record.paper_hash, record.term,record.updated_at]).map_err(sqlite_io("record unlocked term"))?;
+        }
         transaction
             .execute(
                 "INSERT INTO paper_terms (paper_hash, term, translation, locked, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 VALUES (?1, ?2, ?3, ?4, max(?5,coalesce((SELECT updated_at+1 FROM term_deletions WHERE paper_hash=?1 AND term=?2),0)))
                  ON CONFLICT(paper_hash, term) DO UPDATE SET
                     translation = excluded.translation,
                     locked = excluded.locked,
@@ -146,6 +153,7 @@ impl PaperTermsStore for SqliteStorage {
         let transaction = connection
             .transaction()
             .map_err(sqlite_io("start paper term transaction"))?;
+        transaction.execute("INSERT INTO term_deletions SELECT paper_hash,term,max(?3,updated_at) FROM paper_terms WHERE paper_hash=?1 AND term=?2 AND locked=1 ON CONFLICT(paper_hash,term) DO UPDATE SET updated_at=max(updated_at,excluded.updated_at)",params![paper_hash,term,now_ms()]).map_err(sqlite_io("record deleted term"))?;
         transaction
             .execute(
                 "DELETE FROM paper_terms WHERE paper_hash = ?1 AND term = ?2",
@@ -667,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_newer_database_user_version() {
+    fn refuses_newer_database_user_version() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("newer.db");
         let connection = Connection::open(&path).unwrap();
@@ -676,8 +684,11 @@ mod tests {
             .unwrap();
         drop(connection);
 
-        let storage = SqliteStorage::open(&path).unwrap();
-        let connection = storage.lock_connection().unwrap();
+        assert!(matches!(
+            SqliteStorage::open(&path),
+            Err(BackendError::SchemaTooNew(99))
+        ));
+        let connection = Connection::open(&path).unwrap();
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();

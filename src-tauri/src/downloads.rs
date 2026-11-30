@@ -43,14 +43,12 @@ pub async fn http_set_proxy(
     let vault = Arc::clone(&vault);
     worker(move || {
         config.validate().map_err(|e| e.to_string())?;
-        http.configure(http::PdfRoute::configured(&config, vault.as_ref())?)?;
-        scholar
-            .configure_proxy(&config)
-            .map_err(|e| e.to_string())?;
         db.set_kv(
             "network.proxy",
             &serde_json::to_string(&config).map_err(|e| e.to_string())?,
-        )
+        )?;
+        http.configure(http::PdfRoute::configured(&config, vault.as_ref())?)?;
+        scholar.configure_proxy(&config).map_err(|e| e.to_string())
     })
     .await
 }
@@ -76,9 +74,16 @@ pub struct Probe {
 }
 #[tauri::command]
 pub async fn http_test_proxy(
+    db: State<'_, Arc<SqliteStorage>>,
     config: ProxyConfig,
     vault: State<'_, Arc<dyn CredentialVault>>,
 ) -> Result<Probe, String> {
+    let saved: ProxyConfig = crate::library::config(&db, "network.proxy")?;
+    if config.mode == refpin_backend::proxy::Mode::Manual
+        && (saved.mode != config.mode || saved.url != config.url)
+    {
+        return Err("Save the proxy destination before testing credentials".into());
+    }
     let client = client(config, Arc::clone(&vault)).await?;
     let start = Instant::now();
     let reachable = client

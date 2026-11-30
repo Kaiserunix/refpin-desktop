@@ -111,38 +111,31 @@ pub fn append_redacted_log(
     Ok(())
 }
 
-/// Best-effort pre-migration atomic SQLite snapshot when an existing database has
-/// `PRAGMA user_version < target_version`. Uses `VACUUM INTO` (never copies live WAL/SHM).
-pub fn backup_db_before_migration(db_path: &Path, backups_dir: &Path, target_version: i64) {
-    let Ok(meta) = fs::symlink_metadata(db_path) else {
-        return;
-    };
-    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() == 0 {
-        return;
+pub fn backup_db_before_migration(
+    db_path: &Path,
+    backups_dir: &Path,
+    target_version: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match fs::symlink_metadata(db_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if m.is_file() && m.len() == 0 => return Ok(()),
+        Ok(m) if !m.is_file() => return Err("Invalid migration source".into()),
+        result => {
+            result?;
+        }
     }
-
-    let Ok(conn) = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return;
-    };
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(3));
-    let current_version: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap_or(0);
-    if current_version >= target_version {
-        return;
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(std::time::Duration::from_secs(3))?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < target_version {
+        fs::create_dir_all(backups_dir)?;
+        let backup = backups_dir.join(format!(
+            "refpin-pre-v{target_version}-from-v{version}-{}.db",
+            now_epoch_ms()
+        ));
+        conn.execute("VACUUM INTO ?1", [backup.to_string_lossy().as_ref()])?;
     }
-
-    if fs::create_dir_all(backups_dir).is_err() {
-        return;
-    }
-    let backup_path = backups_dir.join(format!(
-        "refpin-pre-v{target_version}-from-v{current_version}-{}.db",
-        now_epoch_ms()
-    ));
-    let _ = conn.execute(
-        "VACUUM INTO ?1",
-        rusqlite::params![backup_path.to_string_lossy().as_ref()],
-    );
+    Ok(())
 }
 
 fn database_stats(path: &Path) -> Result<serde_json::Value, String> {
@@ -370,7 +363,7 @@ mod tests {
             .unwrap();
         }
 
-        backup_db_before_migration(&db_path, &backups_dir, 3);
+        backup_db_before_migration(&db_path, &backups_dir, 3).unwrap();
         let backups: Vec<_> = fs::read_dir(&backups_dir)
             .unwrap()
             .filter_map(Result::ok)
@@ -382,7 +375,7 @@ mod tests {
             let conn = Connection::open(&db_path).unwrap();
             conn.execute_batch("PRAGMA user_version = 3;").unwrap();
         }
-        backup_db_before_migration(&db_path, &backups_dir, 3);
+        backup_db_before_migration(&db_path, &backups_dir, 3).unwrap();
         let backups_after: Vec<_> = fs::read_dir(&backups_dir)
             .unwrap()
             .filter_map(Result::ok)

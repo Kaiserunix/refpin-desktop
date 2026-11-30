@@ -19,7 +19,10 @@ fn migration_backfills_read_pages_and_cascades_on_paper_deletion() {
     conn.execute("INSERT INTO paper_pages(paper_id,page_number,raw_text,text_hash,updated_at) VALUES('legacy',4,'spectral analysis','hash',1)",[]).unwrap();
     drop(conn);
     let db = SqliteStorage::open(file.path()).unwrap();
-    assert_eq!(db.pragma_i64("user_version").unwrap(), 7);
+    assert_eq!(
+        db.pragma_i64("user_version").unwrap(),
+        crate::storage::SCHEMA_VERSION
+    );
     assert!(db.usage_summary().unwrap().per_model.is_empty());
     let hits = db
         .retrieve("spectral", None, 5, &Default::default(), None)

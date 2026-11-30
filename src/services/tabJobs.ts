@@ -1,13 +1,10 @@
-const controllers = new Map<string, AbortController>();
+import { useTabsStore } from '../state/tabsStore';
 
-export function abortTabJob(tabId: string) {
-  controllers.get(tabId)?.abort();
-  controllers.delete(tabId);
+export function tabJobSignal(tabId: string): AbortSignal {
+  return useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.jobController?.signal
+    ?? AbortSignal.abort();
 }
 
-export function beginTabJob(tabId: string): AbortSignal {
-  abortTabJob(tabId);
-  const controller = new AbortController();
-  controllers.set(tabId, controller);
-  return controller.signal;
+export function abortTabJob(tabId: string) {
+  useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.jobController?.abort();
 }

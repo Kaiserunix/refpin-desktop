@@ -14,7 +14,7 @@ pub const SSE_CHUNK_EVENT: &str = "refpin://sse-chunk";
 pub const MAX_REMOTE_PDF_BYTES: usize = 80 * 1024 * 1024;
 const MAX_JSON_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 10;
-const USER_AGENT: &str = "RefPin-Desktop/0.1";
+const USER_AGENT: &str = concat!("RefPin-Desktop/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone)]
 pub enum PdfRoute {
@@ -466,10 +466,12 @@ pub async fn http_post_json(
     http: State<'_, HttpClient>,
     registry: State<'_, RequestRegistry>,
     vault: State<'_, Arc<dyn CredentialVault>>,
+    db: State<'_, Arc<crate::db::Database>>,
 ) -> Result<HttpJsonReply, String> {
     let parsed_url = validate_http_url(&url)?;
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000).clamp(100, 300_000));
 
+    crate::destinations::bearer(&db, auth_slot, &parsed_url)?;
     let explicit_auth = has_explicit_authorization(&headers);
     let bearer_token = resolve_bearer_from_slot(&vault, auth_slot, explicit_auth).await?;
 
@@ -537,11 +539,13 @@ pub async fn http_get_json(
     http: State<'_, HttpClient>,
     registry: State<'_, RequestRegistry>,
     vault: State<'_, Arc<dyn CredentialVault>>,
+    db: State<'_, Arc<crate::db::Database>>,
 ) -> Result<HttpJsonReply, String> {
     let parsed_url = validate_http_url(&url)?;
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(5_000).clamp(100, 120_000));
 
     let headers = headers.unwrap_or_default();
+    crate::destinations::bearer(&db, auth_slot, &parsed_url)?;
     let explicit_auth = has_explicit_authorization(&headers);
     let bearer_token = resolve_bearer_from_slot(&vault, auth_slot, explicit_auth).await?;
 
@@ -609,6 +613,7 @@ pub async fn http_post_sse(
     http: State<'_, HttpClient>,
     registry: State<'_, RequestRegistry>,
     vault: State<'_, Arc<dyn CredentialVault>>,
+    db: State<'_, Arc<crate::db::Database>>,
 ) -> Result<(), String> {
     let parsed_url = validate_http_url(&url)?;
     let req_id = request_id.trim().to_string();
@@ -632,6 +637,7 @@ pub async fn http_post_sse(
         Err(err_msg)
     };
 
+    crate::destinations::bearer(&db, auth_slot, &parsed_url)?;
     let explicit_auth = has_explicit_authorization(&headers);
     let bearer_token = match resolve_bearer_from_slot(&vault, auth_slot, explicit_auth).await {
         Ok(token) => token,

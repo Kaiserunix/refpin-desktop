@@ -39,7 +39,7 @@ function getPublicAssetUrl(subpath: string): string {
 type PdfSource = ArrayBuffer | Uint8Array | string;
 
 /** Hash the visible bytes of the input before pdf.js transfers them to its worker. */
-export async function computePdfFingerprint(source: PdfSource, _fileName?: string): Promise<string> {
+export async function computeLegacyFingerprint(source: PdfSource): Promise<string> {
   let bytes: Uint8Array;
   if (typeof source === 'string') {
     bytes = new TextEncoder().encode(`url:${source}`);
@@ -61,11 +61,19 @@ export async function computePdfFingerprint(source: PdfSource, _fileName?: strin
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function loadReaderPdf(source: PdfSource, fileName: string, signal?: AbortSignal, fingerprintSource = source) {
+export async function computePdfFingerprint(source: PdfSource, _fileName?: string): Promise<string> {
+  if (typeof source === 'string') return computeLegacyFingerprint(source);
+  const digest = await crypto.subtle.digest('SHA-256', source);
+  return 'v2-' + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function loadReaderPdf(source: PdfSource, fileName: string, signal?: AbortSignal, fingerprintSource = source, verifiedHash?: string) {
   signal?.throwIfAborted();
-  const paperHash = await computePdfFingerprint(fingerprintSource, fileName);
+  const paperHash = verifiedHash ?? await computePdfFingerprint(fingerprintSource, fileName);
+  const legacyHash = typeof fingerprintSource === 'string' ? paperHash :
+    fingerprintSource.byteLength <= 2 * 1024 * 1024 ? paperHash.slice(3) : await computeLegacyFingerprint(fingerprintSource);
   const doc = await loadPdfDocument(source, signal);
-  return { doc, paperHash };
+  return { doc, paperHash, legacyHash };
 }
 
 export async function loadPdfDocument(

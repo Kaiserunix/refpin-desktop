@@ -1,6 +1,6 @@
 [package]
 name = "refpin-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first Windows bilingual academic PDF reader"
 authors = ["RefPin Desktop"]
 edition = "2021"

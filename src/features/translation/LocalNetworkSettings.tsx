@@ -255,7 +255,7 @@ export function LocalNetworkSettings({ syncing }: { syncing: boolean }) {
                 onClick={() => {
                   if (window.confirm(t('sync.confirmRestore')))
                     void action(async () => {
-                      flushPendingCanvasStateSaves();
+                      await flushPendingCanvasStateSaves();
                       await desktopAdapter.restoreSnapshot(name);
                       window.location.reload();
                       return '';

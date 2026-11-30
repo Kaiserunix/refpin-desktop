@@ -55,14 +55,30 @@ pub fn save(db: &Path) -> BackendResult<()> {
     Ok(())
 }
 pub fn restore(db: &Path, name: &str) -> BackendResult<()> {
+    let storage = crate::storage::SqliteStorage::open(db)?;
+    restore_into(&storage, db, name)
+}
+
+pub fn restore_into(
+    storage: &crate::storage::SqliteStorage,
+    db: &Path,
+    name: &str,
+) -> BackendResult<()> {
     if !list(db)?.iter().any(|item| item == name) {
         return Err(BackendError::InvalidInput("unknown snapshot".into()));
     }
     let path = folder(db)?.join(name);
     let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(sqlite_error("open local snapshot"))?;
-    let mut dest = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(sqlite_error("open restore target"))?;
+    // Migrate a private working copy before replacing any live pages.
+    let temporary = TempRunDir::new()?;
+    let staged = temporary.path().join("restore.db");
+    source
+        .backup(rusqlite::DatabaseName::Main, &staged, None)
+        .map_err(sqlite_error("stage restore"))?;
+    let prepared = crate::storage::SqliteStorage::open(staged)?;
+    let source = prepared.lock_connection()?;
+    let mut dest = storage.lock_connection()?;
     let backup =
         rusqlite::backup::Backup::new(&source, &mut dest).map_err(sqlite_error("begin restore"))?;
     backup

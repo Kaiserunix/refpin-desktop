@@ -427,6 +427,7 @@ export interface PersistedTabDescriptor {
 }
 
 export interface PaperTabSession {
+  jobController?: AbortController;
   id: string;
   fileName: string;
   filePath: string | null;

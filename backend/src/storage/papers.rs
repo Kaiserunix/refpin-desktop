@@ -80,74 +80,110 @@ struct ArchiveBackupPayload {
     kv: Option<Map<String, Value>>,
 }
 
-fn is_always_stripped_secret_key(key: &str) -> bool {
-    matches!(
-        key,
-        "webdavPassword" | "webdav_password" | "syncE2ePassphrase" | "sync_e2e_passphrase"
-    )
-}
-
-fn is_api_secret_key(key: &str) -> bool {
-    matches!(
-        key,
-        "apiKey"
-            | "api_key"
-            | "externalApiKey"
-            | "external_api_key"
-            | "externalParserToken"
-            | "external_parser_token"
-    )
-}
-
-fn strip_secrets_recursive(value: &mut Value, strip_api_keys: bool) {
-    match value {
-        Value::Object(map) => {
-            for (k, v) in map.iter_mut() {
-                if is_always_stripped_secret_key(k) || (strip_api_keys && is_api_secret_key(k)) {
-                    *v = Value::String(String::new());
-                } else {
-                    strip_secrets_recursive(v, strip_api_keys);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                strip_secrets_recursive(item, strip_api_keys);
-            }
-        }
-        _ => {}
+fn remap_identity(conn: &mut rusqlite::Connection, old: &str, new: &str) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let exists = |hash: &str| {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM papers WHERE paper_hash=?)",
+            [hash],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    if old == new || !exists(old)? {
+        return Ok(());
     }
-}
-
-fn merge_preferences_preserving_local_api_key(existing: Option<Value>, incoming: Value) -> Value {
-    let existing_key = existing
-        .as_ref()
-        .and_then(|v| v.pointer("/translateProfile/apiKey"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let mut merged = incoming;
-    if let Some(local_key) = existing_key {
-        let incoming_key_empty = merged
-            .pointer("/translateProfile/apiKey")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().is_empty())
-            .unwrap_or(true);
-        if incoming_key_empty {
-            if let Some(tp) = merged
-                .as_object_mut()
-                .and_then(|obj| obj.get_mut("translateProfile"))
-                .and_then(|v| v.as_object_mut())
-            {
-                tp.insert("apiKey".to_string(), Value::String(local_key));
-            }
+    let already_synced = exists(new)?;
+    tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+    if !already_synced {
+        tx.execute(
+            "UPDATE papers SET paper_hash=?2 WHERE paper_hash=?1",
+            [old, new],
+        )?;
+    }
+    for (table, identity, rank) in [
+        ("pins", "id", "max(updated_at,coalesce(deleted_at,0))"),
+        ("highlights", "id", "max(updated_at,coalesce(deleted_at,0))"),
+        (
+            "canvas_edges",
+            "id",
+            "max(updated_at,coalesce(deleted_at,0))",
+        ),
+        (
+            "canvas_groups",
+            "id",
+            "max(updated_at,coalesce(deleted_at,0))",
+        ),
+        (
+            "translations",
+            "block_hash,provider_key,model,target_lang",
+            "updated_at",
+        ),
+        ("paper_terms", "term", "updated_at"),
+        ("term_deletions", "term", "updated_at"),
+        ("translation_clears", "", "updated_at"),
+    ] {
+        if already_synced {
+            let fields = identity
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|col| format!("AND src.{col}={table}.{col}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let source_rank = rank
+                .replace("updated_at", "src.updated_at")
+                .replace("deleted_at", "src.deleted_at");
+            let dest_rank = rank
+                .replace("updated_at", &format!("{table}.updated_at"))
+                .replace("deleted_at", &format!("{table}.deleted_at"));
+            tx.execute(&format!("DELETE FROM {table} WHERE paper_hash=?2 AND EXISTS(SELECT 1 FROM {table} src WHERE src.paper_hash=?1 {fields} AND {source_rank}>{dest_rank})"),[old,new])?;
+        }
+        tx.execute(
+            &format!("UPDATE OR IGNORE {table} SET paper_hash=?2 WHERE paper_hash=?1"),
+            [old, new],
+        )?;
+        if already_synced {
+            tx.execute(&format!("DELETE FROM {table} WHERE paper_hash=?1"), [old])?;
         }
     }
-    merged
+    for table in [
+        "layout_zone_cache",
+        "paper_chunks",
+        "llm_usage_ledger",
+        "library_fts",
+    ] {
+        tx.execute(
+            &format!("UPDATE OR IGNORE {table} SET paper_hash=?2 WHERE paper_hash=?1"),
+            [old, new],
+        )?;
+    }
+    tx.execute("UPDATE OR IGNORE explanations SET paper_hash=?2, cache_key=replace(cache_key,json_quote(?1),json_quote(?2)) WHERE paper_hash=?1",[old,new])?;
+    tx.execute(
+        "UPDATE OR IGNORE paper_pages SET paper_id=?2 WHERE paper_id=?1",
+        [old, new],
+    )?;
+    for table in ["pins", "cross_canvas_cards"] {
+        tx.execute(&format!("UPDATE {table} SET payload_json=json_set(payload_json,'$.paperHash',?2) WHERE json_valid(payload_json) AND json_extract(payload_json,'$.paperHash')=?1"),[old,new])?;
+    }
+    tx.execute("UPDATE cross_canvas_cards SET payload_json=json_set(payload_json,'$.sourcePaperHash',?2) WHERE source_paper_hash=?1",[old,new])?;
+    tx.execute(
+        "UPDATE OR IGNORE kv SET key='canvas.viewport.'||?2 WHERE key='canvas.viewport.'||?1",
+        [old, new],
+    )?;
+    if already_synced {
+        tx.execute("DELETE FROM papers WHERE paper_hash=?1", [old])?;
+        tx.execute("DELETE FROM kv WHERE key='canvas.viewport.'||?1", [old])?;
+        tx.execute("DELETE FROM explanations WHERE paper_hash=?1", [old])?;
+    }
+    tx.commit()
 }
 
 impl SqliteStorage {
+    pub fn remap_paper_identity(&self, old: &str, new: &str) -> Result<(), String> {
+        let mut connection = self.connection.lock().map_err(|e| e.to_string())?;
+        remap_identity(&mut connection, old, new)
+            .map_err(|e| format!("Migrate paper identity: {e}"))
+    }
+
     pub fn list_recent_papers(&self, limit: i64) -> Result<Vec<PaperRecord>, String> {
         let conn = self
             .connection
@@ -232,6 +268,12 @@ impl SqliteStorage {
         let tx = conn.transaction().map_err(|e| format!("begin tx: {e}"))?;
         tx.execute("UPDATE papers SET deleted_at=max(last_opened_at+1,?2) WHERE paper_hash=?1 AND deleted_at IS NULL",params![paper_hash,super::now_ms()])
             .map_err(|e| format!("delete paper: {e}"))?;
+        let deleted = super::now_ms();
+        tx.execute("INSERT INTO term_deletions(paper_hash,term,updated_at)
+            SELECT paper_hash,term,max(?2,updated_at) FROM paper_terms WHERE paper_hash=?1 AND locked=1
+            ON CONFLICT(paper_hash,term) DO UPDATE SET updated_at=max(updated_at,excluded.updated_at)",params![paper_hash,deleted]).map_err(|e|e.to_string())?;
+        tx.execute("INSERT INTO translation_clears VALUES(?1,max(?2,coalesce((SELECT max(updated_at) FROM translations WHERE paper_hash=?1),0)))
+            ON CONFLICT(paper_hash) DO UPDATE SET updated_at=max(updated_at,excluded.updated_at)",params![paper_hash,deleted]).map_err(|e|e.to_string())?;
         tx.execute(
             "DELETE FROM translations WHERE paper_hash = ?1",
             params![paper_hash],
@@ -393,7 +435,7 @@ impl SqliteStorage {
                 .prepare(
                     "
                     INSERT INTO translations (paper_hash, block_hash, provider_key, model, target_lang, translated_text, updated_at)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, max(?7, coalesce((SELECT max(updated_at)+1 FROM translation_clears WHERE paper_hash IN ('',?1)),0)))
                     ON CONFLICT(paper_hash, block_hash, provider_key, model, target_lang) DO UPDATE SET
                         translated_text = excluded.translated_text,
                         updated_at = excluded.updated_at
@@ -425,6 +467,7 @@ impl SqliteStorage {
             .lock()
             .map_err(|e| format!("lock db: {e}"))?;
         let conn = guard.transaction().map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO translation_clears VALUES(?1,max(?2,coalesce((SELECT max(updated_at) FROM translations WHERE ?1='' OR paper_hash=?1),0))) ON CONFLICT(paper_hash) DO UPDATE SET updated_at=max(updated_at,excluded.updated_at)",params![paper_hash.unwrap_or("").trim(), super::now_ms()]).map_err(|e|e.to_string())?;
         match paper_hash.map(str::trim).filter(|s| !s.is_empty()) {
             Some(hash) => {
                 conn.execute(
@@ -540,7 +583,7 @@ impl SqliteStorage {
         Ok(())
     }
 
-    pub fn export_archive(&self, include_api_key: bool, now_ms: i64) -> Result<String, String> {
+    pub fn export_archive(&self, _include_api_key: bool, now_ms: i64) -> Result<String, String> {
         let conn = self
             .connection
             .lock()
@@ -631,28 +674,21 @@ impl SqliteStorage {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("collect export translations: {e}"))?;
 
-        let mut kv_stmt = conn
-            .prepare("SELECT key, value_json FROM kv ORDER BY key ASC")
-            .map_err(|e| format!("prepare export kv: {e}"))?;
-        let kv_rows = kv_stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| format!("query export kv: {e}"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("collect export kv: {e}"))?;
-
         let mut kv_map = Map::new();
-        let mut preferences: Option<Value> = None;
-        for (k, raw_json) in kv_rows {
-            let mut val =
-                serde_json::from_str::<Value>(&raw_json).unwrap_or(Value::String(raw_json));
-            strip_secrets_recursive(&mut val, !include_api_key);
-            if k == PREFS_KV_KEY {
-                preferences = Some(val.clone());
-            }
-            kv_map.insert(k, val);
-        }
+        let preferences = conn
+            .query_row(
+                "SELECT value_json FROM kv WHERE key=?",
+                [PREFS_KV_KEY],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .map(|raw| {
+                serde_json::from_str(&raw)
+                    .map(|prefs| crate::credentials::preferences::portable(&prefs))
+            })
+            .transpose()
+            .map_err(|e| format!("Read preferences: {e}"))?;
 
         for scope in papers
             .iter()
@@ -666,8 +702,7 @@ impl SqliteStorage {
                 || !canvas.groups.is_empty()
                 || canvas.viewport.is_some()
             {
-                let mut value = serde_json::to_value(canvas).map_err(|e| e.to_string())?;
-                strip_secrets_recursive(&mut value, !include_api_key);
+                let value = serde_json::to_value(canvas).map_err(|e| e.to_string())?;
                 kv_map.insert(format!("canvas.state.{scope}"), value);
             }
         }
@@ -689,6 +724,15 @@ impl SqliteStorage {
     }
 
     pub fn import_archive(&self, json: &str, now_ms: i64) -> Result<ImportArchiveResult, String> {
+        self.import_archive_with_credentials(json, now_ms, None)
+    }
+
+    pub fn import_archive_with_credentials(
+        &self,
+        json: &str,
+        now_ms: i64,
+        vault: Option<&dyn crate::credentials::CredentialVault>,
+    ) -> Result<ImportArchiveResult, String> {
         if json.len() > MAX_ARCHIVE_IMPORT_BYTES {
             return Err("Archive backup exceeds 64 MiB safety limit.".to_string());
         }
@@ -815,7 +859,7 @@ impl SqliteStorage {
                 .prepare(
                     "
                     INSERT INTO translations (paper_hash, block_hash, provider_key, model, target_lang, translated_text, updated_at)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, max(?7, coalesce((SELECT max(updated_at)+1 FROM translation_clears WHERE paper_hash IN ('',?1)),0)))
                     ON CONFLICT(paper_hash, block_hash, provider_key, model, target_lang) DO UPDATE SET
                         translated_text = excluded.translated_text,
                         updated_at = excluded.updated_at
@@ -838,62 +882,69 @@ impl SqliteStorage {
             }
         }
 
-        let existing_prefs_val: Option<Value> = tx
-            .query_row(
-                "SELECT value_json FROM kv WHERE key = ?1",
-                params![PREFS_KV_KEY],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|e| format!("read existing prefs: {e}"))?
-            .and_then(|raw| serde_json::from_str(&raw).ok());
-
-        let mut handled_prefs = false;
-        if let Some(prefs) = obj.get("preferences").filter(|v| v.is_object()) {
-            let merged = merge_preferences_preserving_local_api_key(
-                existing_prefs_val.clone(),
-                prefs.clone(),
-            );
-            let raw = serde_json::to_string(&merged)
-                .map_err(|e| format!("serialize imported prefs: {e}"))?;
-            tx.execute(
-                "INSERT INTO kv (key, value_json) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-                params![PREFS_KV_KEY, raw],
-            )
-            .map_err(|e| format!("import prefs kv: {e}"))?;
-            handled_prefs = true;
-        }
-
-        if let Some(kv_obj) = obj.get("kv").and_then(|v| v.as_object()) {
-            let mut kv_stmt = tx
-                .prepare(
-                    "INSERT INTO kv (key, value_json) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        let kv = obj.get("kv").and_then(Value::as_object);
+        if let Some(incoming) = obj
+            .get("preferences")
+            .or_else(|| kv.and_then(|k| k.get(PREFS_KV_KEY)))
+        {
+            let safe = crate::credentials::preferences::portable(incoming);
+            // Merge portable fields while preserving this machine's saved service origins.
+            let raw = tx
+                .query_row(
+                    "SELECT value_json FROM kv WHERE key=?",
+                    [PREFS_KV_KEY],
+                    |r| r.get::<_, String>(0),
                 )
-                .map_err(|e| format!("prepare import kv: {e}"))?;
-            for (k, v) in kv_obj {
-                if k == PREFS_KV_KEY {
-                    if handled_prefs {
-                        continue;
-                    }
-                    let merged = merge_preferences_preserving_local_api_key(
-                        existing_prefs_val.clone(),
-                        v.clone(),
-                    );
-                    let raw = serde_json::to_string(&merged)
-                        .map_err(|e| format!("serialize kv prefs: {e}"))?;
-                    kv_stmt
-                        .execute(params![k, raw])
-                        .map_err(|e| format!("import kv prefs: {e}"))?;
+                .optional()
+                .map_err(|e| e.to_string())?
+                .unwrap_or_else(|| "{}".into());
+            let mut existing: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            for (k, v) in safe.as_object().unwrap() {
+                if let (Some(dst), Some(src)) = (existing[k].as_object_mut(), v.as_object()) {
+                    dst.extend(src.clone());
                 } else {
-                    let raw =
-                        serde_json::to_string(v).map_err(|e| format!("serialize kv entry: {e}"))?;
-                    kv_stmt
-                        .execute(params![k, raw])
-                        .map_err(|e| format!("import kv entry: {e}"))?;
+                    existing[k] = v.clone();
                 }
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO kv VALUES(?,?)",
+                params![PREFS_KV_KEY, existing.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(kv) = kv {
+            for (k, v) in kv.iter().filter(|(k, _)| k.starts_with("canvas.state.")) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO kv VALUES(?,?)",
+                    params![k, v.to_string()],
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
 
+        if let Some(vault) = vault {
+            for (section, raw) in obj
+                .get("preferences")
+                .map(|v| (PREFS_KV_KEY, v))
+                .into_iter()
+                .chain(
+                    kv.into_iter()
+                        .flat_map(|values| values.iter().map(|(k, v)| (k.as_str(), v)))
+                        .filter(|(key, _)| {
+                            matches!(*key, PREFS_KV_KEY | "network.proxy" | "llm.scheduler.v1")
+                        }),
+                )
+            {
+                let value = if let Some(json) = raw.as_str() {
+                    serde_json::from_str(json).map_err(|_| "Invalid legacy settings")?
+                } else {
+                    raw.clone()
+                };
+                let mut envelope = serde_json::json!({section:value});
+                crate::credentials::preferences::migrate(&mut envelope, vault)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         canvas::migrate_legacy(&tx, true).map_err(|e| e.to_string())?;
         let mut stmt=tx.prepare("SELECT paper_hash FROM papers UNION SELECT paper_hash FROM translations UNION SELECT ''").map_err(|e|e.to_string())?;
         let scopes = stmt
@@ -1042,6 +1093,46 @@ mod tests {
     }
 
     #[test]
+    fn remaps_legacy_paper_and_annotations_in_one_transaction() {
+        let db = SqliteStorage::open_in_memory().unwrap();
+        db.upsert_paper(&sample_paper("sampled", 1)).unwrap();
+        db.connection.lock().unwrap().execute_batch("INSERT INTO pins(paper_hash,id,payload_json) VALUES('sampled','pin','{}');
+        INSERT INTO highlights(paper_hash,id,payload_json) VALUES('sampled','highlight','{}');
+        INSERT INTO translations VALUES('sampled','block','provider','model','en','text',123);
+        INSERT INTO paper_terms VALUES('sampled','term','definition',1,123);
+        INSERT INTO explanations VALUES('cache','sampled','analysis',123);
+        INSERT INTO layout_zone_cache(paper_hash,page_number,parser_key,render_fingerprint,zones_json,parser_version,source) VALUES('sampled',1,'parser','render','[]','1','external');").unwrap();
+        db.upsert_paper(&sample_paper("v2-full", 2)).unwrap();
+        db.remap_paper_identity("sampled", "v2-full").unwrap();
+        db.remap_paper_identity("sampled", "v2-full").unwrap();
+        let conn = db.connection.lock().unwrap();
+        for table in [
+            "papers",
+            "pins",
+            "highlights",
+            "paper_terms",
+            "explanations",
+            "translations",
+            "layout_zone_cache",
+        ] {
+            assert_eq!(
+                conn.query_row(&format!("SELECT paper_hash FROM {table}"), [], |r| r
+                    .get::<_, String>(0))
+                    .unwrap(),
+                "v2-full"
+            );
+        }
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn exports_and_imports_archive_with_api_key_stripping_and_preservation() {
         let db = SqliteStorage::open_in_memory().unwrap();
         db.upsert_paper(&sample_paper("hash-1", 5000)).unwrap();
@@ -1083,9 +1174,9 @@ mod tests {
         let safe_json = db.export_archive(false, 9000).unwrap();
         assert!(!safe_json.contains("sk-secret-123"));
 
-        // Export with API key includes secret
+        // Legacy include flag cannot export credentials
         let full_json = db.export_archive(true, 9000).unwrap();
-        assert!(full_json.contains("sk-secret-123"));
+        assert!(!full_json.contains("sk-secret-123"));
 
         // Import into fresh DB with existing local API key preserves local key when backup stripped it
         let target = SqliteStorage::open_in_memory().unwrap();
@@ -1134,6 +1225,43 @@ mod tests {
     }
 
     #[test]
+    fn imports_all_legacy_credential_slots_into_vault() {
+        use crate::credentials::{CredentialSlot::*, CredentialVault, InMemoryCredentialVault};
+        let db = SqliteStorage::open_in_memory().unwrap();
+        let vault = InMemoryCredentialVault::new();
+        let cases = [
+            ("apiKey", LlmApiKey),
+            ("externalApiKey", ExternalParserToken),
+            ("semanticScholarApiKey", SemanticScholarApiKey),
+            ("embeddingApiKey", EmbeddingApiKey),
+            ("openAlexApiKey", OpenalexApiKey),
+            ("webdavPassword", WebdavPassword),
+            ("s3AccessKeyId", S3AccessKeyId),
+            ("s3SecretAccessKey", S3SecretAccessKey),
+            ("syncE2ePassphrase", SyncE2ePassphrase),
+            ("proxyUsername", ProxyUsername),
+            ("proxyPassword", ProxyPassword),
+        ];
+        let mut prefs = serde_json::json!({"theme":"dark"});
+        for (key, slot) in cases {
+            prefs[key] = Value::String(format!("fixture-{}", slot.account_name()));
+        }
+        let archive = serde_json::json!({"version":1,"papers":[],"preferences":prefs}).to_string();
+        db.import_archive_with_credentials(&archive, 123, Some(&vault))
+            .unwrap();
+        let stored = db.get_kv(PREFS_KV_KEY).unwrap().unwrap();
+        let exported = db.export_archive(true, 456).unwrap();
+        for (key, slot) in cases {
+            assert_eq!(
+                vault.get_secret(slot).unwrap().unwrap(),
+                format!("fixture-{}", slot.account_name())
+            );
+            assert!(!stored.contains(key) && !exported.contains(key));
+        }
+        assert!(!stored.contains("fixture-") && !exported.contains("fixture-"));
+    }
+
+    #[test]
     fn export_archive_scrubs_extended_secrets_and_never_exports_sync_credentials() {
         let db = SqliteStorage::open_in_memory().unwrap();
         db.set_kv(
@@ -1175,12 +1303,12 @@ mod tests {
                 "safe archive leaked secret: {secret}"
             );
         }
-        assert!(safe_json.contains("https://dav.example.com/"));
+        assert!(!safe_json.contains("webdavPassword"));
 
         let with_api_key_json = db.export_archive(true, 9000).unwrap();
-        assert!(with_api_key_json.contains("sk-llm-1"));
-        assert!(with_api_key_json.contains("ext-key-1"));
-        assert!(with_api_key_json.contains("ext-tok-1"));
+        assert!(!with_api_key_json.contains("sk-llm-1"));
+        assert!(!with_api_key_json.contains("ext-key-1"));
+        assert!(!with_api_key_json.contains("ext-tok-1"));
         for sync_secret in ["dav-pass-1", "dav-pass-2", "e2e-phrase-1", "e2e-phrase-2"] {
             assert!(
                 !with_api_key_json.contains(sync_secret),

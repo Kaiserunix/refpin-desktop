@@ -5,6 +5,15 @@ use tempfile::tempdir;
 
 #[test]
 fn version_zero_upgrade_preserves_rows_and_promotes_legacy_canvas_once() {
+    check_legacy_upgrade(0);
+}
+
+#[test]
+fn v010_schema_three_preserves_paper_data_across_upgrade_and_reopen() {
+    check_legacy_upgrade(3);
+}
+
+fn check_legacy_upgrade(version: i64) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("v010.sqlite");
     let conn = Connection::open(&path).unwrap();
@@ -20,7 +29,8 @@ fn version_zero_upgrade_preserves_rows_and_promotes_legacy_canvas_once() {
         INSERT INTO kv VALUES('canvas.state.p','{"edges":[{"id":"e","fromId":"n","toId":"a","label":"connection"}],"groups":[{"id":"g","title":"Frame"}],"viewport":{"scale":2}}');
         CREATE VIRTUAL TABLE library_fts USING fts5(paper_hash UNINDEXED,file_name UNINDEXED,source_kind UNINDEXED,page_number UNINDEXED,snippet);
         INSERT INTO library_fts VALUES('p','legacy.pdf','legacy','','archival');
-        PRAGMA user_version=0;"#).unwrap();
+        "#).unwrap();
+    conn.pragma_update(None, "user_version", version).unwrap();
     drop(conn);
     for _ in 0..2 {
         let db = SqliteStorage::open(&path).unwrap();

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { getDocument, type PDFPageProxy } from 'pdfjs-dist';
 import {
   computePdfFingerprint,
+  computeLegacyFingerprint,
   estimateGlyphWidthWeight,
   extractPageLines,
   loadPdfDocument,
@@ -252,8 +253,8 @@ describe('PDF fingerprint', () => {
     const view = storage.subarray(1, -1);
     view[400] = 123;
     const expected = '1b6fab299452f572dbdd8fcc652218045b4719522c0f86e128bd782250a8e671';
-    expect(await computePdfFingerprint(view, 'first.pdf')).toBe(expected);
-    expect(await computePdfFingerprint(view.slice().buffer, 'renamed.pdf')).toBe(expected);
+    expect(await computePdfFingerprint(view, 'first.pdf')).toBe("v2-" + expected);
+    expect(await computePdfFingerprint(view.slice().buffer, 'renamed.pdf')).toBe('v2-' + expected);
   });
 
   it('hashes the length and three 512 KiB samples of larger inputs', async () => {
@@ -265,9 +266,11 @@ describe('PDF fingerprint', () => {
     bytes[bytes.length - 1] = 33;
     // SHA-256 of the big-endian uint64 length followed by the three sample windows.
     const expected = '86528238c1c76b1e487bd86bce225f0cad2bef31386995d887d85d318c0b683d';
-    expect(await computePdfFingerprint(bytes)).toBe(expected);
+    expect(await computeLegacyFingerprint(bytes)).toBe(expected);
+    const first = await computePdfFingerprint(bytes);
     bytes[chunk] = 44; // Outside all three samples.
-    expect(await computePdfFingerprint(bytes)).toBe(expected);
+    expect(await computeLegacyFingerprint(bytes)).toBe(expected);
+    expect(await computePdfFingerprint(bytes)).not.toBe(first);
     expect(await computePdfFingerprint(bytes.subarray(1))).not.toBe(expected);
   });
 
@@ -285,7 +288,7 @@ describe('PDF fingerprint', () => {
       structuredClone(data, { transfer: [data.buffer] });
       return { promise: Promise.resolve(doc) } as ReturnType<typeof getDocument>;
     });
-    expect(await loadReaderPdf(source.buffer, 'test.pdf')).toEqual({ doc, paperHash: expected });
+    expect(await loadReaderPdf(source.buffer, 'test.pdf')).toEqual({ doc, paperHash: 'v2-' + expected, legacyHash: expected });
     expect(source.byteLength).toBe(0);
   });
 

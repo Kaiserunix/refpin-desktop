@@ -1,17 +1,20 @@
 mod commands;
 mod db;
+mod destinations;
 mod diagnostics;
 mod downloads;
 mod http;
-mod library;
 mod intelligence;
+mod library;
 mod updater;
 
 use commands::LaunchFiles;
 use db::Database;
 use http::{HttpClient, RequestRegistry};
 use refpin_backend::cache::DiskPdfCacheManager;
-use refpin_backend::credentials::{CredentialSlot, CredentialVault, OsKeyringVault};
+#[cfg(test)]
+use refpin_backend::credentials::CredentialSlot;
+use refpin_backend::credentials::{CredentialVault, OsKeyringVault};
 use refpin_backend::parser::{model_manager::ModelManager, queue::LayoutQueue};
 use refpin_backend::scholar::ScholarEngine;
 use refpin_backend::storage::SqliteStorage;
@@ -42,70 +45,27 @@ impl AppPaths {
     }
 }
 
+#[derive(Default)]
+pub struct IndexGate(pub Arc<tokio::sync::RwLock<()>>);
+
 pub struct SyncGuard(pub tokio::sync::Mutex<()>);
 
-/// Best-effort one-time migration of legacy plaintext secrets in `kv['preferences.v1']`
-/// into OS Keyring. Never fails startup and only scrubs a SQLite field when the secret
-/// is safely present in Keyring.
-pub fn migrate_legacy_kv_credentials(db: &Database, vault: &dyn CredentialVault) {
-    let Ok(Some(raw)) = db.get_kv(PREFS_KV_KEY) else {
-        return;
-    };
-    let Ok(mut root) = serde_json::from_str::<Value>(&raw) else {
-        return;
-    };
-
-    let migrations = [
-        ("translateProfile", "apiKey", CredentialSlot::LlmApiKey),
-        (
-            "layoutParserConfig",
-            "externalApiKey",
-            CredentialSlot::ExternalParserToken,
-        ),
-        (
-            "cloudSyncConfig",
-            "webdavPassword",
-            CredentialSlot::WebdavPassword,
-        ),
-    ];
-
-    let mut mutated = false;
-    for (section, field, slot) in migrations {
-        let legacy_value = root
-            .get(section)
-            .and_then(|s| s.get(field))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-
-        let Some(secret) = legacy_value else {
-            continue;
-        };
-
-        let existing = match vault.get_secret(slot) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-
-        let can_scrub = match existing {
-            Some(_) => true,
-            None => vault.set_secret(slot, &secret).is_ok(),
-        };
-
-        if can_scrub {
-            if let Some(obj) = root.get_mut(section).and_then(Value::as_object_mut) {
-                obj.insert(field.to_string(), Value::String(String::new()));
-                mutated = true;
+pub fn migrate_legacy_kv_credentials(
+    db: &Database,
+    vault: &dyn CredentialVault,
+) -> Result<(), String> {
+    for key in [PREFS_KV_KEY, "network.proxy", "llm.scheduler.v1"] {
+        if let Some(raw) = db.get_kv(key)? {
+            let mut val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let mut envelope = serde_json::json!({key:val.take()});
+            refpin_backend::credentials::preferences::migrate(&mut envelope, vault)
+                .map_err(|e| e.to_string())?;
+            if envelope[key] != serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string())? {
+                db.set_kv(key, &envelope[key].to_string())?;
             }
         }
     }
-
-    if mutated {
-        if let Ok(serialized) = serde_json::to_string(&root) {
-            let _ = db.set_kv(PREFS_KV_KEY, &serialized);
-        }
-    }
+    Ok(())
 }
 
 fn extract_pdf_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
@@ -126,7 +86,12 @@ pub fn run() {
 
     let context = tauri::generate_context!();
     let mut builder = tauri::Builder::default();
-    let public_key = context.config().plugins.0.get("updater").and_then(|v| v["pubkey"].as_str());
+    let public_key = context
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v["pubkey"].as_str());
     if updater::configured(public_key) {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
@@ -143,6 +108,7 @@ pub fn run() {
             }
         }))
         .manage(LaunchFiles(Mutex::new(initial_files)))
+        .manage(commands::ExportPaths::default())
         .manage(http_client)
         .manage(RequestRegistry::default())
         .setup(|app| {
@@ -156,7 +122,7 @@ pub fn run() {
                 &paths.db_path,
                 &paths.data_dir.join("backups"),
                 refpin_backend::storage::SCHEMA_VERSION,
-            );
+            )?;
             let _ = diagnostics::append_redacted_log(
                 &paths.data_dir.join("logs"),
                 "INFO",
@@ -169,7 +135,7 @@ pub fn run() {
                     .map_err(|e| format!("open backend storage: {e}"))?,
             );
             let vault: Arc<dyn CredentialVault> = Arc::new(OsKeyringVault::new());
-            migrate_legacy_kv_credentials(&storage, vault.as_ref());
+            migrate_legacy_kv_credentials(&storage, vault.as_ref())?;
 
             let pdf_cache = Arc::new(DiskPdfCacheManager::new());
             let sync_engine: Arc<dyn SyncEngine> = Arc::new(
@@ -184,16 +150,24 @@ pub fn run() {
                     .map_err(|e| format!("init scholar engine: {e}"))?,
             );
 
-            let scheduler_config = library::config::<refpin_backend::llm::Config>(&storage, intelligence::CONFIG_KEY)
-                .and_then(|config| { config.validate()?; Ok(config) })
-                .unwrap_or_else(|_| {
-                    diagnostics::event("invalid_scheduler_config");
-                    Default::default()
-                });
+            let scheduler_config =
+                library::config::<refpin_backend::llm::Config>(&storage, intelligence::CONFIG_KEY)
+                    .and_then(|config| {
+                        config.validate()?;
+                        Ok(config)
+                    })
+                    .unwrap_or_else(|_| {
+                        diagnostics::event("invalid_scheduler_config");
+                        Default::default()
+                    });
             let handle = app.handle().clone();
-            app.manage(refpin_backend::llm::Scheduler::new(scheduler_config, move |status| {
-                let _ = handle.emit("llm-scheduler-status", status);
-            }));
+            app.manage(refpin_backend::llm::Scheduler::new(
+                scheduler_config,
+                move |status| {
+                    let _ = handle.emit("llm-scheduler-status", status);
+                },
+            ));
+            app.manage(IndexGate::default());
             app.manage(storage);
             app.manage(vault);
             app.manage(pdf_cache);
@@ -221,6 +195,7 @@ pub fn run() {
             intelligence::llm_scheduler_resume,
             intelligence::llm_scheduler_cancel_paper,
             intelligence::llm_scheduler_get_config,
+            intelligence::llm_scheduler_validate_config,
             intelligence::llm_scheduler_set_config,
             intelligence::llm_usage_summary,
             intelligence::llm_usage_clear,
@@ -248,6 +223,7 @@ pub fn run() {
             downloads::http_set_proxy,
             commands::get_launch_files,
             commands::read_pdf_file,
+            commands::select_export_path,
             commands::write_export_file,
             commands::fetch_remote_pdf,
             commands::fetch_remote_pdf_cached,
@@ -258,6 +234,7 @@ pub fn run() {
             commands::db_list_recent_papers,
             commands::db_upsert_paper,
             commands::db_delete_paper,
+            commands::db_migrate_paper_identity,
             commands::db_load_paper_state,
             commands::db_save_pins,
             commands::db_save_highlights,
@@ -345,10 +322,13 @@ mod tests {
         )
         .unwrap();
 
-        migrate_legacy_kv_credentials(&db, &vault);
+        migrate_legacy_kv_credentials(&db, &vault).unwrap();
 
         assert_eq!(
-            vault.get_secret(CredentialSlot::LlmApiKey).unwrap().as_deref(),
+            vault
+                .get_secret(CredentialSlot::LlmApiKey)
+                .unwrap()
+                .as_deref(),
             Some("sk-legacy-123")
         );
         assert_eq!(
@@ -387,9 +367,12 @@ mod tests {
         )
         .unwrap();
 
-        migrate_legacy_kv_credentials(&db, &vault);
+        migrate_legacy_kv_credentials(&db, &vault).unwrap();
         assert_eq!(
-            vault.get_secret(CredentialSlot::LlmApiKey).unwrap().as_deref(),
+            vault
+                .get_secret(CredentialSlot::LlmApiKey)
+                .unwrap()
+                .as_deref(),
             Some("sk-already-in-keyring")
         );
         let scrubbed = db.get_kv(PREFS_KV_KEY).unwrap().unwrap();
@@ -398,18 +381,23 @@ mod tests {
         // Unavailable keyring must never scrub SQLite or fail
         let db_err = Database::open_in_memory().unwrap();
         db_err
-            .set_kv(PREFS_KV_KEY, r#"{"translateProfile":{"apiKey":"sk-keep-me"}}"#)
+            .set_kv(
+                PREFS_KV_KEY,
+                r#"{"translateProfile":{"apiKey":"sk-keep-me"}}"#,
+            )
             .unwrap();
-        migrate_legacy_kv_credentials(&db_err, &UnavailableVault);
-        assert!(db_err.get_kv(PREFS_KV_KEY).unwrap().unwrap().contains("sk-keep-me"));
+        assert!(migrate_legacy_kv_credentials(&db_err, &UnavailableVault).is_err());
+        assert!(db_err
+            .get_kv(PREFS_KV_KEY)
+            .unwrap()
+            .unwrap()
+            .contains("sk-keep-me"));
     }
 
     #[test]
     fn database_and_backend_storage_share_sqlite_file_and_purge_fts_on_delete() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "refpin_ipc_integration_{}",
-            std::process::id()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("refpin_ipc_integration_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         let paths = AppPaths::from_data_dir(tmp_dir.clone());
 

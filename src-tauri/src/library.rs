@@ -82,12 +82,14 @@ pub fn backend_scholar_cancel_hydration(request_id: String, jobs: State<'_, Arc<
 }
 #[tauri::command]
 pub async fn backend_scholar_hydrate_references(
+    gate: State<'_, crate::IndexGate>,
     request_id: String,
     references: Vec<Reference>,
     jobs: State<'_, Arc<Hydrations>>,
     db: State<'_, Arc<SqliteStorage>>,
     scholar: State<'_, Arc<ScholarEngine>>,
 ) -> Result<Vec<Hit>, String> {
+    let indexing = gate.0.clone().read_owned().await;
     let jobs = Arc::clone(&jobs);
     let db = Arc::clone(&db);
     let scholar = Arc::clone(&scholar);
@@ -118,6 +120,7 @@ pub async fn backend_scholar_hydrate_references(
     }
     tauri::async_runtime::spawn_blocking(move || {
         {
+            let _indexing = indexing;
             let _guard = jobs.gate.lock().unwrap();
             if !token.load(Ordering::Acquire) {
                 let _ = scholar.hydrate(&db, &misses, || token.load(Ordering::Acquire));
@@ -165,11 +168,34 @@ pub async fn sync_list_local_snapshots(paths: State<'_, AppPaths>) -> Result<Vec
 }
 #[tauri::command]
 pub async fn sync_restore_local_snapshot(
+    app: tauri::AppHandle,
+    storage: State<'_, Arc<SqliteStorage>>,
+    gate: State<'_, crate::IndexGate>,
     name: String,
     paths: State<'_, AppPaths>,
     guard: State<'_, SyncGuard>,
 ) -> Result<(), String> {
     let _guard = guard.0.try_lock().map_err(|_| "Sync in progress")?;
     let db = paths.db_path.clone();
-    worker(move || snapshots::restore(&db, &name)).await
+    let _quiescent = gate.0.write().await;
+    let storage = storage.inner().clone();
+    worker(move || {
+        use refpin_backend::credentials::CredentialVault;
+        use tauri::Manager;
+        snapshots::restore_into(&storage, &db, &name).map_err(|e| e.to_string())?;
+        let vault = app.state::<Arc<dyn CredentialVault>>();
+        crate::migrate_legacy_kv_credentials(&storage, vault.as_ref())?;
+        let scheduler: refpin_backend::llm::Config =
+            config(&storage, crate::intelligence::CONFIG_KEY)?;
+        scheduler.validate()?;
+        app.state::<refpin_backend::llm::Scheduler>()
+            .configure(scheduler);
+        let proxy = config(&storage, "network.proxy")?;
+        app.state::<crate::http::HttpClient>()
+            .configure(crate::http::PdfRoute::configured(&proxy, vault.as_ref())?)?;
+        let scholar = app.state::<Arc<ScholarEngine>>();
+        scholar.clear_cache();
+        scholar.configure_proxy(&proxy).map_err(|e| e.to_string())
+    })
+    .await
 }

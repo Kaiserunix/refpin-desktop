@@ -63,6 +63,36 @@ fn success() -> Value {
     json!({"choices":[{"message":{"content":"Answer"}}],"usage":{"prompt_tokens":8,"completion_tokens":3}})
 }
 #[tokio::test]
+async fn completed_response_survives_ledger_failure_and_unrelated_offline_origin() {
+    let db = SqliteStorage::open_in_memory().unwrap();
+    db.lock_connection()
+        .unwrap()
+        .execute_batch("DROP TABLE llm_usage_ledger")
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = serve(listener, vec![(200, success())]);
+    let scheduler = Scheduler::new(Config::default(), |_| {});
+    scheduler.change(|state| {
+        state.offline.insert("https://unavailable.example".into());
+    });
+    assert!(scheduler.status().offline);
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        scheduler.execute(
+            &db,
+            &client(),
+            None,
+            request(&url, TaskKind::BatchTranslate),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap(), "Answer");
+    assert_eq!(server.join().unwrap().len(), 1);
+    assert_eq!(scheduler.status().usage_write_failures, 1);
+}
+#[tokio::test]
 async fn retries_routes_and_records_actual_and_estimated_usage() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -137,6 +167,7 @@ async fn sliding_window_caps_requests_and_tokens_across_jobs() {
                 s.jobs.insert(
                     id,
                     Entry {
+                        origin: "test".into(),
                         paper: None,
                         running: false,
                         cancel: watch::channel(false).0,

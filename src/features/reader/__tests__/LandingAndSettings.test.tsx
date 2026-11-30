@@ -216,6 +216,11 @@ describe('LandingView & Unified Settings UI', () => {
       syncRadios[2].click();
     });
 
+    const dav = container.querySelector<HTMLInputElement>('input[placeholder^="https://dav."]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(dav,'https://dav.example.com/papers');
+      dav.dispatchEvent(new Event('input',{bubbles:true}));
+    });
     // Save form
     const form = container.querySelector('form')!;
     act(() => {

@@ -132,7 +132,7 @@ describe('archiveBackup service', () => {
     expect(serialized).not.toContain('sk-nested-kv-secret');
   });
 
-  it('includes API key only when explicitly requested and respects includeTranslations=false', async () => {
+  it('keeps API keys private with the legacy opt-in flag and respects includeTranslations=false', async () => {
     const rawWithSecrets: ArchiveBackupPayload = {
       version: 1,
       exportedAt: 1_700_000_200_000,
@@ -164,8 +164,8 @@ describe('archiveBackup service', () => {
       .mockResolvedValue(JSON.stringify(rawWithSecrets));
 
     const backup = await buildArchiveBackup({ includeApiKey: true, includeTranslations: false });
-    expect(exportSpy).toHaveBeenCalledWith(true);
-    expect(backup.preferences?.translateProfile?.apiKey).toBe('sk-explicit-opt-in');
+    expect(exportSpy).toHaveBeenCalledWith(false);
+    expect(backup.preferences?.translateProfile?.apiKey).toBeUndefined();
     expect(backup.translations).toBeUndefined();
   });
 

@@ -93,10 +93,12 @@ pub struct Message {
 pub struct Status {
     pub paused: bool,
     pub offline: bool,
+    pub usage_write_failures: u64,
     pub queued: usize,
     pub running: usize,
 }
 struct Entry {
+    origin: String,
     paper: Option<String>,
     running: bool,
     cancel: watch::Sender<bool>,
@@ -109,7 +111,8 @@ struct Reservation {
 struct State {
     config: Config,
     paused: bool,
-    offline: bool,
+    offline: std::collections::HashSet<String>,
+    usage_write_failures: u64,
     next: u64,
     jobs: BTreeMap<u64, Entry>,
     window: VecDeque<Reservation>,
@@ -135,7 +138,8 @@ impl State {
         let running = self.jobs.values().filter(|j| j.running).count();
         Status {
             paused: self.paused,
-            offline: self.offline,
+            offline: !self.offline.is_empty(),
+            usage_write_failures: self.usage_write_failures,
             queued: self.jobs.len() - running,
             running,
         }
@@ -155,7 +159,8 @@ impl Scheduler {
             state: Mutex::new(State {
                 config,
                 paused: false,
-                offline: false,
+                offline: Default::default(),
+                usage_write_failures: 0,
                 next: 0,
                 jobs: BTreeMap::new(),
                 window: VecDeque::new(),
@@ -186,7 +191,7 @@ impl Scheduler {
     pub fn resume(&self) {
         self.change(|s| {
             s.paused = false;
-            s.offline = false;
+            s.offline.clear();
         });
     }
     pub fn cancel_paper(&self, hash: &str) {
@@ -210,8 +215,12 @@ impl Scheduler {
                     return Err("Request exceeds scheduler TPM limit".into());
                 }
                 let estimate = estimate + output_limit(estimate, s.config.tpm);
-                let first = s.jobs.iter().find(|(_, j)| !j.running).map(|(id, _)| *id);
-                if s.paused || s.offline || first != Some(id) {
+                let first = s
+                    .jobs
+                    .iter()
+                    .find(|(_, j)| !j.running && !s.offline.contains(&j.origin))
+                    .map(|(id, _)| *id);
+                if s.paused || first != Some(id) {
                     None
                 } else if s.window.len() >= s.config.rpm as usize
                     || s.window.iter().map(|r| r.tokens).sum::<u64>() + estimate
@@ -273,6 +282,7 @@ impl Scheduler {
             s.jobs.insert(
                 id,
                 Entry {
+                    origin: endpoint.origin().ascii_serialization(),
                     paper: req.paper_hash.clone(),
                     running: false,
                     cancel,
@@ -334,7 +344,7 @@ impl Scheduler {
                         send("");
                     }
                     self.change(|s| {
-                        s.offline = true;
+                        s.offline.insert(s.jobs[&id].origin.clone());
                         s.window.retain(|r| r.id != reservation);
                         s.jobs.get_mut(&id).unwrap().running = false;
                     });
@@ -390,15 +400,20 @@ impl Scheduler {
                         (config.input_usd_per_million, config.output_usd_per_million)
                     };
                     let cost = (input as f64 * rates.0 + output as f64 * rates.1) / 1e6;
-                    db.record_usage(
-                        req,
-                        model,
-                        Usage {
-                            prompt_tokens: input,
-                            completion_tokens: output,
-                            estimated_cost_usd: cost,
-                        },
-                    )?;
+                    if db
+                        .record_usage(
+                            req,
+                            model,
+                            Usage {
+                                prompt_tokens: input,
+                                completion_tokens: output,
+                                estimated_cost_usd: cost,
+                            },
+                        )
+                        .is_err()
+                    {
+                        self.change(|s| s.usage_write_failures += 1);
+                    }
                     return Ok(content.to_string());
                 }
             }

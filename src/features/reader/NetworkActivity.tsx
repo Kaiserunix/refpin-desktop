@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { desktopAdapter } from '../../platform/desktopAdapter';
+import { desktopAdapter, flushOrderedWrites, hasFailedWrites } from '../../platform/desktopAdapter';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { flushPendingCanvasStateSaves, refreshSyncedAnnotations } from '../../state/tabsStore';
 import { hydrateCrossCanvas } from '../../state/crossCanvasStore';
@@ -9,6 +9,7 @@ import type { DownloadProgress } from '../../domain/desktop';
 export function NetworkActivity() {
   const { t } = useI18n();
   const [status, setStatus] = useState<'running' | 'retry' | null>(null);
+  const [unsaved, setUnsaved] = useState(hasFailedWrites);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgress>>({});
   useEffect(() => {
     if (!desktopAdapter.isDesktop()) return;
@@ -19,6 +20,16 @@ export function NetworkActivity() {
       dragging = false,
       lastScroll = 0,
       backoff = 30000;
+    const saveStatus = () => setUnsaved(hasFailedWrites());
+    window.addEventListener('refpin-save-status', saveStatus);
+    const closeListener = import('@tauri-apps/api/window').then(({getCurrentWindow}) => {
+      const win = getCurrentWindow();
+      return win.onCloseRequested(async event => {
+        event.preventDefault();
+        try { await flushPendingCanvasStateSaves(); await flushOrderedWrites(); await win.destroy(); }
+        catch { if (active) saveStatus(); }
+      });
+    }).catch(() => () => {});
     const cfg = () => usePreferencesStore.getState().cloudSyncConfig;
     const enabled = () => cfg().autoSync && cfg().mode !== 'off';
     function schedule(ms: number) {
@@ -35,7 +46,7 @@ export function NetworkActivity() {
       dirty = false;
       setStatus('running');
       try {
-        flushPendingCanvasStateSaves();
+        await flushPendingCanvasStateSaves();
         const report = await desktopAdapter.syncNow(cfg());
         if (cfg().syncNotes) await Promise.all([hydrateCrossCanvas(), refreshSyncedAnnotations()]);
         usePreferencesStore.getState().setCloudSyncConfig({ lastSyncedAt: report.syncedAt });
@@ -85,6 +96,8 @@ export function NetworkActivity() {
     window.addEventListener('wheel', scroll, { capture: true, passive: true });
     return () => {
       active = false;
+      window.removeEventListener('refpin-save-status', saveStatus);
+      void closeListener.then(stop => stop());
       window.clearTimeout(timer);
       void stop.then((fn) => fn());
       window.removeEventListener('refpin-sync-write', write);
@@ -96,9 +109,10 @@ export function NetworkActivity() {
       window.removeEventListener('wheel', scroll, true);
     };
   }, []);
-  if (!status && !Object.keys(downloads).length) return null;
+  if (!unsaved && !status && !Object.keys(downloads).length) return null;
   return (
     <aside className="absolute bottom-4 right-4 z-50 rounded-lg border bg-paper-card p-3 text-xs shadow-md">
+      {unsaved && <button onClick={() => void flushOrderedWrites().catch(() => {})}>{t('storage.retry')}</button>}
       {status && <p role="status">{t(status === 'running' ? 'sync.syncing' : 'sync.retry')}</p>}
       {Object.values(downloads).map((p) => (
         <div key={p.requestId} className="flex items-center gap-2">

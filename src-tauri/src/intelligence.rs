@@ -26,12 +26,21 @@ pub fn llm_scheduler_resume(s: State<'_, Scheduler>) {
     s.resume()
 }
 #[tauri::command]
-pub fn llm_scheduler_cancel_paper(s: State<'_, Scheduler>, paper_hash: String) {
+pub fn llm_scheduler_cancel_paper(
+    s: State<'_, Scheduler>,
+    registry: State<'_, RequestRegistry>,
+    paper_hash: String,
+) {
+    registry.cancel(&format!("rag-index:{paper_hash}"));
     s.cancel_paper(&paper_hash)
 }
 #[tauri::command]
 pub fn llm_scheduler_get_config(s: State<'_, Scheduler>) -> Config {
     s.config()
+}
+#[tauri::command]
+pub fn llm_scheduler_validate_config(config: Config) -> Result<(), String> {
+    config.validate()
 }
 #[tauri::command]
 pub fn llm_scheduler_set_config(
@@ -58,11 +67,16 @@ pub fn llm_usage_clear(db: State<'_, Arc<SqliteStorage>>) -> Result<(), String> 
 
 async fn execute(
     app: &AppHandle,
-    request: Request,
+    mut request: Request,
     channel: Option<tauri::ipc::Channel<String>>,
     draft_key: Option<String>,
 ) -> Result<String, String> {
     let vault = app.state::<Arc<dyn CredentialVault>>();
+    if draft_key.is_none() {
+        let prefs = crate::destinations::preferences(&app.state::<Arc<SqliteStorage>>())?;
+        request.endpoint =
+            crate::destinations::completion(&prefs, &request.provider, &request.endpoint)?;
+    }
     let key = if draft_key.is_some() {
         draft_key
     } else if request.provider == "openai_compat" {
@@ -121,6 +135,16 @@ pub async fn rag_index_paper(
     sources: Option<Vec<Source>>,
 ) -> Result<Stats, String> {
     let db = app.state::<Arc<SqliteStorage>>().inner().clone();
+    let gate = app.state::<crate::IndexGate>();
+    let registry = app.state::<RequestRegistry>();
+    let (_job, mut cancel) = paper_hash
+        .as_ref()
+        .map(|hash| registry.register(format!("rag-index:{hash}")))
+        .unzip();
+    let _indexing = gate.0.read().await;
+    if cancel.as_mut().is_some_and(|rx| rx.try_recv().is_ok()) {
+        return Err("Indexing cancelled".into());
+    }
     let storage = db.clone();
     let papers = worker(move || match (paper_hash, sources) {
         (Some(hash), sources) => {
@@ -138,11 +162,13 @@ pub async fn rag_index_paper(
     let key = embedding_key(&app, config.provider);
     // Keep the committed local index available when the embedding service is offline.
     for hash in papers {
-        if db
-            .embed_paper(&hash, &config, &client, key.as_deref())
-            .await
-            .is_err()
-        {
+        let indexing = db.embed_paper(&hash, &config, &client, key.as_deref());
+        let result = if let Some(rx) = cancel.as_mut() {
+            tokio::select! {biased; _ = rx => return Err("Indexing cancelled".into()), result = indexing => result}
+        } else {
+            indexing.await
+        };
+        if result.is_err() {
             crate::diagnostics::event("embedding_unavailable");
             break;
         }

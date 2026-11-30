@@ -5,6 +5,7 @@ use crate::credentials::{CredentialSlot, CredentialVault};
 use crate::parser::{validate_http_url, validate_response_peer, SsrfPolicy, ValidatedUrl};
 use crate::schema::{CloudSyncConfigDto, CloudSyncMode, SyncReportDto};
 use crate::storage::now_ms;
+use crate::storage::transfer::{self, MergeCounts};
 use crate::{BackendError, BackendResult};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -13,8 +14,9 @@ use rand::{rngs::OsRng, RngCore};
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 use reqwest::{Method, StatusCode};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde_json::Value;
+#[cfg(test)]
+use rusqlite::params;
+use rusqlite::{Connection, OpenFlags};
 use sha2::Sha256;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -137,8 +139,39 @@ impl LocalFirstSyncEngine {
     ) -> BackendResult<SyncReportDto> {
         validate_regular_file(db_path, "SQLite database")?;
         let directory = prepare_folder_path(config)?;
+        let target = directory
+            .canonicalize()
+            .map_err(|e| BackendError::Io(e.to_string()))?;
+        let database = db_path
+            .canonicalize()
+            .map_err(|e| BackendError::Io(e.to_string()))?;
+        let local = database
+            .parent()
+            .ok_or_else(|| BackendError::InvalidInput("Invalid database location".into()))?;
+        if database.starts_with(&target)
+            || ["backups", "pdf_cache"]
+                .iter()
+                .any(|dir| target.starts_with(local.join(dir)))
+        {
+            return Err(BackendError::InvalidInput(
+                "Sync folder overlaps private application storage".into(),
+            ));
+        }
         let remote_path = directory.join(SNAPSHOT_FILE_NAME);
-        let temporary = TempRunDir::new()?;
+        let lock_path = directory.join(".refpin.lock");
+        validate_destination(&lock_path, "folder lock")?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .map_err(|e| BackendError::Io(format!("open folder lock: {e}")))?;
+        lock.try_lock().map_err(|_| {
+            BackendError::Conflict("Folder sync is active; retry synchronization".into())
+        })?;
+        let mut expected_version = None;
+        let temporary = TempRunDir::new_in(local)?;
         let mut counts = MergeCounts::default();
         if let Some(metadata) = optional_regular_file(&remote_path, "folder snapshot")? {
             if metadata.len() > MAX_REMOTE_BYTES as u64 {
@@ -147,6 +180,7 @@ impl LocalFirstSyncEngine {
                 ));
             }
             let payload = read_file_limited(&remote_path, MAX_REMOTE_BYTES)?;
+            expected_version = Some(<Sha256 as sha2::Digest>::digest(&payload));
             let decrypted = self.decrypt_payload(config, &payload)?;
             let remote_db = temporary.path().join("remote.db");
             write_new_file(&remote_db, &decrypted)?;
@@ -156,12 +190,29 @@ impl LocalFirstSyncEngine {
             snapshots::save(db_path)?;
         }
         let safe_snapshot = temporary.path().join("local.db");
-        self.export_atomic_snapshot(db_path, &safe_snapshot)?;
+        build_transfer(
+            db_path,
+            &temporary.path().join("remote.db"),
+            &safe_snapshot,
+            config.sync_notes,
+            config.sync_translations,
+        )?;
         let plaintext = read_file_limited(&safe_snapshot, MAX_REMOTE_BYTES)?;
         let payload = self.encrypt_payload(config, &plaintext)?;
+        let current_version = optional_regular_file(&remote_path, "folder snapshot")?
+            .map(|_| {
+                read_file_limited(&remote_path, MAX_REMOTE_BYTES)
+                    .map(<Sha256 as sha2::Digest>::digest)
+            })
+            .transpose()?;
+        if current_version != expected_version {
+            return Err(BackendError::Conflict(
+                "Folder snapshot changed; retry synchronization".into(),
+            ));
+        }
         atomic_write(&remote_path, &payload)?;
         if config.sync_pdf_cache {
-            sync_folder_pdf_cache(db_path, &directory)?;
+            sync_folder_pdf_cache(self, config, db_path, &directory)?;
         }
         Ok(counts.report(CloudSyncMode::Folder))
     }
@@ -206,12 +257,17 @@ impl LocalFirstSyncEngine {
             .map_err(|error| network_error("download remote snapshot", error))?;
         validate_response_peer(&url, get_response.remote_addr(), policy)?;
         reject_redirect(&get_response)?;
-        let mut etag = get_response
+        let etag = get_response
             .headers()
             .get(ETAG)
             .and_then(|value| value.to_str().ok())
             .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
+            .filter(|value| {
+                value
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .is_some_and(|s| !s.contains('"'))
+            });
         let mut counts = MergeCounts::default();
         let remote_exists = get_response.status() != StatusCode::NOT_FOUND;
         let temporary = TempRunDir::new()?;
@@ -222,34 +278,29 @@ impl LocalFirstSyncEngine {
                     get_response.status(),
                 ));
             }
+            if etag.is_none() {
+                return Err(BackendError::Conflict(
+                    "GET returned no strong ETag; retry synchronization".into(),
+                ));
+            }
             let payload = read_limited(&mut get_response, MAX_REMOTE_BYTES)?;
             let decrypted = self.decrypt_payload(config, &payload)?;
             let remote_db = temporary.path().join("remote.db");
             write_new_file(&remote_db, &decrypted)?;
             snapshots::save(db_path)?;
             counts = merge_snapshot(&remote_db, db_path, config)?;
-            if etag.is_none() {
-                let head = request(Method::HEAD, &[])?
-                    .send()
-                    .map_err(|error| network_error("read remote ETag", error))?;
-                validate_response_peer(&url, head.remote_addr(), policy)?;
-                reject_redirect(&head)?;
-                if !head.status().is_success() {
-                    return Err(http_error("read remote ETag", head.status()));
-                }
-                etag = head
-                    .headers()
-                    .get(ETAG)
-                    .and_then(|value| value.to_str().ok())
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty());
-            }
         } else {
             snapshots::save(db_path)?;
         }
 
         let snapshot = temporary.path().join("upload.db");
-        self.export_atomic_snapshot(db_path, &snapshot)?;
+        build_transfer(
+            db_path,
+            &temporary.path().join("remote.db"),
+            &snapshot,
+            config.sync_notes,
+            config.sync_translations,
+        )?;
         let plaintext = read_file_limited(&snapshot, MAX_REMOTE_BYTES)?;
         let payload = self.encrypt_payload(config, &plaintext)?;
         let mut request = request(Method::PUT, &payload)?.body(payload);
@@ -266,7 +317,10 @@ impl LocalFirstSyncEngine {
             .map_err(|error| network_error("upload remote snapshot", error))?;
         validate_response_peer(&url, response.remote_addr(), policy)?;
         reject_redirect(&response)?;
-        if response.status() == StatusCode::PRECONDITION_FAILED {
+        if matches!(
+            response.status(),
+            StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT
+        ) {
             return Err(BackendError::Conflict(
                 "Remote snapshot changed during synchronization".to_string(),
             ));
@@ -290,17 +344,13 @@ impl SyncEngine for LocalFirstSyncEngine {
         prepare_parent_directory(out_path)?;
         let temporary_dir = TempRunDir::new()?;
         let temporary = temporary_dir.path().join("vacuum.db");
-        let connection = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|error| BackendError::Io(format!("open live SQLite database: {error}")))?;
-        configure_sync_connection(&connection, false)?;
-        connection
-            .execute(
-                "VACUUM INTO ?1",
-                params![temporary.to_string_lossy().as_ref()],
-            )
-            .map_err(|error| BackendError::Io(format!("create SQLite snapshot: {error}")))?;
-        drop(connection);
-        strip_snapshot_secrets(&temporary)?;
+        build_transfer(
+            db_path,
+            &temporary_dir.path().join("absent"),
+            &temporary,
+            true,
+            true,
+        )?;
         let bytes = read_file_limited(&temporary, MAX_REMOTE_BYTES)?;
         atomic_write(out_path, &bytes)
     }
@@ -391,14 +441,6 @@ impl SyncEngine for LocalFirstSyncEngine {
     }
 }
 
-#[derive(Default)]
-struct MergeCounts {
-    papers: usize,
-    terms: usize,
-    translations: usize,
-    conflicts: usize,
-}
-
 impl MergeCounts {
     fn report(self, mode: CloudSyncMode) -> SyncReportDto {
         SyncReportDto {
@@ -412,594 +454,33 @@ impl MergeCounts {
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct PaperRow {
-    paper_hash: String,
-    file_path: Option<String>,
-    file_name: String,
-    sample_id: Option<String>,
-    num_pages: i64,
-    last_page: i64,
-    last_scroll_top: f64,
-    scale: f64,
-    last_opened_at: i64,
-    deleted_at: Option<i64>,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct TranslationRow {
-    paper_hash: String,
-    block_hash: String,
-    provider_key: String,
-    model: String,
-    target_lang: String,
-    translated_text: String,
-    updated_at: i64,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct TermRow {
-    paper_hash: String,
-    term: String,
-    translation: String,
-    locked: bool,
-    updated_at: i64,
-}
-
 fn merge_snapshot(
-    source_path: &Path,
-    target_path: &Path,
+    source: &Path,
+    target: &Path,
     config: &CloudSyncConfigDto,
 ) -> BackendResult<MergeCounts> {
-    validate_regular_file(source_path, "remote snapshot")?;
-    validate_regular_file(target_path, "local database")?;
-    let source = Connection::open_with_flags(source_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| BackendError::Io(format!("open remote snapshot: {error}")))?;
-    configure_sync_connection(&source, true)?;
-    let mut target = Connection::open_with_flags(target_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|error| BackendError::Io(format!("open local database: {error}")))?;
-    configure_sync_connection(&target, false)?;
-    let transaction = target
-        .transaction()
-        .map_err(sqlite_error("begin snapshot merge"))?;
-    let mut counts = MergeCounts::default();
-    let mut changed_papers = HashSet::new();
-    merge_papers(&source, &transaction, &mut counts, &mut changed_papers)?;
-    if config.sync_notes {
-        if !has_column(&source, "canvas_edges", "updated_at")? {
-            changed_papers.extend(crate::storage::merge_legacy_canvases(
-                &source,
-                &transaction,
-            )?);
-        }
-        for table in [
-            "pins",
-            "highlights",
-            "canvas_edges",
-            "canvas_groups",
-            "cross_canvas_cards",
-            "cross_canvas_edges",
-        ] {
-            merge_entities(
-                &source,
-                &transaction,
-                table,
-                &mut counts,
-                &mut changed_papers,
-            )?;
-        }
-    }
-    if config.sync_translations {
-        merge_translations(&source, &transaction, &mut counts, &mut changed_papers)?;
-        merge_terms(&source, &transaction, &mut counts, &mut changed_papers)?;
-    }
-    for paper_hash in changed_papers {
-        crate::storage::reindex_paper_connection(&transaction, &paper_hash)?;
-    }
-    transaction
-        .commit()
-        .map_err(sqlite_error("commit snapshot merge"))?;
-    Ok(counts)
+    transfer::merge_snapshot(
+        source,
+        target,
+        config.sync_notes,
+        config.sync_translations,
+        true,
+    )
 }
 
-fn merge_papers(
-    source: &Connection,
-    target: &Connection,
-    counts: &mut MergeCounts,
-    changed_papers: &mut HashSet<String>,
+fn build_transfer(
+    local: &Path,
+    remote: &Path,
+    target: &Path,
+    notes: bool,
+    translations: bool,
 ) -> BackendResult<()> {
-    let deleted = if has_column(source, "papers", "deleted_at")? {
-        "deleted_at"
-    } else {
-        "NULL"
-    };
-    let mut statement = source
-        .prepare(&format!(
-            "SELECT paper_hash, file_path, file_name, sample_id, num_pages, last_page,
-                    last_scroll_top, scale, last_opened_at, {deleted} FROM papers"
-        ))
-        .map_err(sqlite_error("prepare source papers"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(PaperRow {
-                paper_hash: row.get(0)?,
-                file_path: row.get(1)?,
-                file_name: row.get(2)?,
-                sample_id: row.get(3)?,
-                num_pages: row.get(4)?,
-                last_page: row.get(5)?,
-                last_scroll_top: row.get(6)?,
-                scale: row.get(7)?,
-                last_opened_at: row.get(8)?,
-                deleted_at: row.get(9)?,
-            })
-        })
-        .map_err(sqlite_error("query source papers"))?;
-    for row in rows {
-        let mut incoming = row.map_err(sqlite_error("read source paper"))?;
-        let existing = target
-            .query_row(
-                "SELECT paper_hash, file_path, file_name, sample_id, num_pages, last_page,
-                        last_scroll_top, scale, last_opened_at, deleted_at FROM papers WHERE paper_hash = ?1",
-                params![incoming.paper_hash],
-                |row| {
-                    Ok(PaperRow {
-                        paper_hash: row.get(0)?,
-                        file_path: row.get(1)?,
-                        file_name: row.get(2)?,
-                        sample_id: row.get(3)?,
-                        num_pages: row.get(4)?,
-                        last_page: row.get(5)?,
-                        last_scroll_top: row.get(6)?,
-                        scale: row.get(7)?,
-                        last_opened_at: row.get(8)?, deleted_at: row.get(9)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(sqlite_error("read target paper"))?;
-        if let Some(current) = &existing {
-            incoming.file_path = current.file_path.clone().or(incoming.file_path);
-        }
-        let should_apply = existing.as_ref().is_none_or(|current| {
-            let version = |p: &PaperRow| {
-                (
-                    p.last_opened_at.max(p.deleted_at.unwrap_or(0)),
-                    p.deleted_at.is_some(),
-                )
-            };
-            (version(&incoming), &incoming.file_name) > (version(current), &current.file_name)
-        });
-        if existing
-            .as_ref()
-            .is_some_and(|current| current != &incoming)
-        {
-            counts.conflicts += 1;
-        }
-        if should_apply && existing.as_ref() != Some(&incoming) {
-            target
-                .execute(
-                    "INSERT INTO papers
-                        (paper_hash, file_path, file_name, sample_id, num_pages, last_page,
-                         last_scroll_top, scale, last_opened_at,deleted_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(paper_hash) DO UPDATE SET
-                        file_path = COALESCE(papers.file_path, excluded.file_path),
-                        file_name = excluded.file_name,
-                        sample_id = excluded.sample_id, num_pages = excluded.num_pages,
-                        last_page = excluded.last_page, last_scroll_top = excluded.last_scroll_top,
-                        scale = excluded.scale, last_opened_at = excluded.last_opened_at, deleted_at=excluded.deleted_at",
-                    params![
-                        incoming.paper_hash,
-                        incoming.file_path,
-                        incoming.file_name,
-                        incoming.sample_id,
-                        incoming.num_pages,
-                        incoming.last_page,
-                        incoming.last_scroll_top,
-                        incoming.scale,
-                        incoming.last_opened_at, incoming.deleted_at
-                    ],
-                )
-                .map_err(sqlite_error("merge paper"))?;
-            changed_papers.insert(incoming.paper_hash.clone());
-            counts.papers += 1;
-        }
+    drop(crate::storage::SqliteStorage::open(target)?);
+    if remote.exists() {
+        transfer::merge_snapshot(remote, target, true, true, false)?;
     }
-    Ok(())
-}
-
-#[derive(PartialEq)]
-struct EntityRow {
-    payload: String,
-    order: i64,
-    created: i64,
-    updated: i64,
-    deleted: Option<i64>,
-}
-
-impl EntityRow {
-    fn read(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<Self> {
-        Ok(Self {
-            payload: row.get(offset)?,
-            order: row.get(offset + 1)?,
-            created: row.get(offset + 2)?,
-            updated: row.get(offset + 3)?,
-            deleted: row.get(offset + 4)?,
-        })
-    }
-    fn version(&self) -> (i64, bool, Option<i64>, &str, i64, i64) {
-        let updated = if self.updated == 0 {
-            crate::storage::legacy_timestamps(&self.payload).1
-        } else {
-            self.updated
-        };
-        (
-            updated.max(self.deleted.unwrap_or(i64::MIN)),
-            self.deleted.is_some(),
-            self.deleted,
-            &self.payload,
-            self.order,
-            self.created,
-        )
-    }
-}
-
-fn has_column(connection: &Connection, table: &str, column: &str) -> BackendResult<bool> {
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-            [table, column],
-            |r| r.get(0),
-        )
-        .map_err(sqlite_error("inspect snapshot schema"))
-}
-
-fn merge_entities(
-    source: &Connection,
-    target: &Connection,
-    table: &str,
-    counts: &mut MergeCounts,
-    changed: &mut HashSet<String>,
-) -> BackendResult<()> {
-    let modern = has_column(source, table, "updated_at")?;
-    let fields = if modern {
-        "sort_order,created_at,updated_at,deleted_at"
-    } else {
-        match table {
-            "pins" => "sort_order,0,0,NULL",
-            "highlights" => "0,0,0,NULL",
-            _ => return Ok(()),
-        }
-    };
-    let mut stmt = source
-        .prepare(&format!(
-            "SELECT paper_hash,id,payload_json,{fields} FROM {table}"
-        ))
-        .map_err(sqlite_error("prepare entity merge"))?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                EntityRow::read(r, 2)?,
-            ))
-        })
-        .map_err(sqlite_error("query snapshot entities"))?;
-    let mut current=target.prepare(&format!("SELECT payload_json,sort_order,created_at,updated_at,deleted_at FROM {table} WHERE paper_hash=? AND id=?")).map_err(sqlite_error("prepare local entities"))?;
-    let mut put=target.prepare(&format!("INSERT INTO {table}(paper_hash,id,payload_json,sort_order,created_at,updated_at,deleted_at)
-        VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(paper_hash,id) DO UPDATE SET payload_json=excluded.payload_json,
-        sort_order=excluded.sort_order,created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at")).map_err(sqlite_error("prepare entity upsert"))?;
-    for row in rows {
-        let (scope, id, incoming) = row.map_err(sqlite_error("read snapshot entity"))?;
-        let old = current
-            .query_row(params![scope, id], |r| EntityRow::read(r, 0))
-            .optional()
-            .map_err(sqlite_error("read local entity"))?;
-        if let Some(old) = old {
-            if old.version() == incoming.version() {
-                continue;
-            }
-            counts.conflicts += 1;
-            if old.version() > incoming.version() {
-                continue;
-            }
-        }
-        put.execute(params![
-            scope,
-            id,
-            incoming.payload,
-            incoming.order,
-            incoming.created,
-            incoming.updated,
-            incoming.deleted
-        ])
-        .map_err(sqlite_error("merge entity"))?;
-        changed.insert(scope);
-    }
-    Ok(())
-}
-
-fn merge_translations(
-    source: &Connection,
-    target: &Connection,
-    counts: &mut MergeCounts,
-    changed_papers: &mut HashSet<String>,
-) -> BackendResult<()> {
-    let mut statement = source
-        .prepare(
-            "SELECT paper_hash, block_hash, provider_key, model, target_lang,
-                    translated_text, updated_at FROM translations",
-        )
-        .map_err(sqlite_error("prepare translation merge"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(TranslationRow {
-                paper_hash: row.get(0)?,
-                block_hash: row.get(1)?,
-                provider_key: row.get(2)?,
-                model: row.get(3)?,
-                target_lang: row.get(4)?,
-                translated_text: row.get(5)?,
-                updated_at: row.get(6)?,
-            })
-        })
-        .map_err(sqlite_error("query translations for merge"))?;
-    for row in rows {
-        let incoming = row.map_err(sqlite_error("read translation"))?;
-        let existing = target
-            .query_row(
-                "SELECT paper_hash, block_hash, provider_key, model, target_lang,
-                        translated_text, updated_at FROM translations
-                 WHERE paper_hash = ?1 AND block_hash = ?2 AND provider_key = ?3
-                   AND model = ?4 AND target_lang = ?5",
-                params![
-                    incoming.paper_hash,
-                    incoming.block_hash,
-                    incoming.provider_key,
-                    incoming.model,
-                    incoming.target_lang
-                ],
-                |row| {
-                    Ok(TranslationRow {
-                        paper_hash: row.get(0)?,
-                        block_hash: row.get(1)?,
-                        provider_key: row.get(2)?,
-                        model: row.get(3)?,
-                        target_lang: row.get(4)?,
-                        translated_text: row.get(5)?,
-                        updated_at: row.get(6)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(sqlite_error("read existing translation"))?;
-        let should_apply = existing.as_ref().is_none_or(|current| {
-            incoming.updated_at > current.updated_at
-                || (incoming.updated_at == current.updated_at
-                    && incoming.translated_text > current.translated_text)
-        });
-        if existing
-            .as_ref()
-            .is_some_and(|current| current != &incoming)
-        {
-            counts.conflicts += 1;
-        }
-        if should_apply && existing.as_ref() != Some(&incoming) {
-            target
-                .execute(
-                    "INSERT INTO translations
-                        (paper_hash, block_hash, provider_key, model, target_lang,
-                         translated_text, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     ON CONFLICT(paper_hash, block_hash, provider_key, model, target_lang)
-                     DO UPDATE SET translated_text = excluded.translated_text,
-                                   updated_at = excluded.updated_at",
-                    params![
-                        incoming.paper_hash,
-                        incoming.block_hash,
-                        incoming.provider_key,
-                        incoming.model,
-                        incoming.target_lang,
-                        incoming.translated_text,
-                        incoming.updated_at
-                    ],
-                )
-                .map_err(sqlite_error("merge translation"))?;
-            changed_papers.insert(incoming.paper_hash.clone());
-            counts.translations += 1;
-        }
-    }
-    Ok(())
-}
-
-fn merge_terms(
-    source: &Connection,
-    target: &Connection,
-    counts: &mut MergeCounts,
-    changed_papers: &mut HashSet<String>,
-) -> BackendResult<()> {
-    let fields = if has_column(source, "paper_terms", "updated_at")? {
-        "locked,updated_at"
-    } else {
-        "0,0"
-    };
-    let mut statement = source
-        .prepare(&format!(
-            "SELECT paper_hash, term, translation, {fields} FROM paper_terms"
-        ))
-        .map_err(sqlite_error("prepare term merge"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(TermRow {
-                paper_hash: row.get(0)?,
-                term: row.get(1)?,
-                translation: row.get(2)?,
-                locked: row.get::<_, i64>(3)? != 0,
-                updated_at: row.get(4)?,
-            })
-        })
-        .map_err(sqlite_error("query terms for merge"))?;
-    for row in rows {
-        let incoming = row.map_err(sqlite_error("read term"))?;
-        let existing = target
-            .query_row(
-                "SELECT paper_hash, term, translation, locked, updated_at
-                 FROM paper_terms WHERE paper_hash = ?1 AND term = ?2",
-                params![incoming.paper_hash, incoming.term],
-                |row| {
-                    Ok(TermRow {
-                        paper_hash: row.get(0)?,
-                        term: row.get(1)?,
-                        translation: row.get(2)?,
-                        locked: row.get::<_, i64>(3)? != 0,
-                        updated_at: row.get(4)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(sqlite_error("read existing term"))?;
-        let should_apply = existing.as_ref().is_none_or(|current| {
-            (incoming.locked && !current.locked)
-                || (incoming.locked == current.locked
-                    && (incoming.updated_at > current.updated_at
-                        || (incoming.updated_at == current.updated_at
-                            && incoming.translation > current.translation)))
-        });
-        if existing
-            .as_ref()
-            .is_some_and(|current| current != &incoming)
-        {
-            counts.conflicts += 1;
-        }
-        if should_apply && existing.as_ref() != Some(&incoming) {
-            target
-                .execute(
-                    "INSERT INTO paper_terms (paper_hash, term, translation, locked, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(paper_hash, term) DO UPDATE SET
-                        translation = excluded.translation,
-                        locked = excluded.locked,
-                        updated_at = excluded.updated_at",
-                    params![
-                        incoming.paper_hash,
-                        incoming.term,
-                        incoming.translation,
-                        i64::from(incoming.locked),
-                        incoming.updated_at
-                    ],
-                )
-                .map_err(sqlite_error("merge term"))?;
-            changed_papers.insert(incoming.paper_hash.clone());
-            counts.terms += 1;
-        }
-    }
-    Ok(())
-}
-
-fn strip_snapshot_secrets(path: &Path) -> BackendResult<()> {
-    validate_regular_file(path, "snapshot")?;
-    let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|error| BackendError::Io(format!("open snapshot for redaction: {error}")))?;
-    configure_sync_connection(&connection, false)?;
-    let transaction = connection
-        .transaction()
-        .map_err(sqlite_error("begin snapshot redaction"))?;
-    // Page text is a local, rebuildable index. Compact the redacted copy before encryption.
-    if transaction
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='paper_pages')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(sqlite_error("inspect page cache"))?
-    {
-        transaction
-            .execute_batch("DELETE FROM paper_pages;")
-            .map_err(sqlite_error("remove local page cache"))?;
-    }
-    transaction
-        .execute(
-            "DELETE FROM kv WHERE key IN ('library.bridge','network.proxy')",
-            [],
-        )
-        .map_err(sqlite_error("remove local configuration"))?;
-    for table in ["scholar_reference_cache", "scholar_graph_cache"] {
-        let exists = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
-                [table],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(sqlite_error("inspect scholar cache"))?;
-        if exists {
-            transaction
-                .execute(&format!("DELETE FROM {table}"), [])
-                .map_err(sqlite_error("remove local scholar cache"))?;
-        }
-    }
-    let rows = {
-        let mut statement = transaction
-            .prepare("SELECT key, value_json FROM kv")
-            .map_err(sqlite_error("prepare snapshot values"))?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(sqlite_error("query snapshot values"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sqlite_error("read snapshot values"))?;
-        rows
-    };
-    for (key, raw) in rows {
-        let mut value: Value = serde_json::from_str(&raw)
-            .map_err(|error| BackendError::Io(format!("parse snapshot value: {error}")))?;
-        strip_secret_keys(&mut value);
-        let sanitized = serde_json::to_string(&value)
-            .map_err(|error| BackendError::Io(format!("serialize snapshot value: {error}")))?;
-        transaction
-            .execute(
-                "UPDATE kv SET value_json = ?1 WHERE key = ?2",
-                params![sanitized, key],
-            )
-            .map_err(sqlite_error("redact snapshot value"))?;
-    }
-    transaction
-        .commit()
-        .map_err(sqlite_error("commit snapshot redaction"))?;
-    connection
-        .execute_batch("VACUUM;")
-        .map_err(sqlite_error("compact redacted snapshot"))
-}
-
-fn strip_secret_keys(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for key in [
-                "apiKey",
-                "api_key",
-                "externalApiKey",
-                "external_api_key",
-                "externalParserToken",
-                "external_parser_token",
-                "webdavPassword",
-                "webdav_password",
-                "syncE2ePassphrase",
-                "sync_e2e_passphrase",
-            ] {
-                map.remove(key);
-            }
-            for child in map.values_mut() {
-                strip_secret_keys(child);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                strip_secret_keys(item);
-            }
-        }
-        _ => {}
-    }
+    transfer::merge_snapshot(local, target, notes, translations, false)?;
+    transfer::finish_transfer(target)
 }
 
 fn derive_key(passphrase: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
@@ -1109,16 +590,6 @@ fn prepare_parent_directory(path: &Path) -> BackendResult<()> {
     Ok(())
 }
 
-fn configure_sync_connection(connection: &Connection, read_only: bool) -> BackendResult<()> {
-    crate::storage::configure_connection(connection)?;
-    if read_only {
-        connection
-            .execute_batch("PRAGMA trusted_schema=OFF;")
-            .map_err(sqlite_error("open untrusted snapshot"))?;
-    }
-    Ok(())
-}
-
 fn webdav_policy() -> SsrfPolicy {
     SsrfPolicy::WebdavRemote {
         allow_direct_loopback: true,
@@ -1168,6 +639,10 @@ struct TempRunDir {
 
 impl TempRunDir {
     fn new() -> BackendResult<Self> {
+        Self::new_in(&std::env::temp_dir())
+    }
+
+    fn new_in(parent: &Path) -> BackendResult<Self> {
         for _ in 0..32 {
             let mut random = [0_u8; 16];
             OsRng.fill_bytes(&mut random);
@@ -1175,7 +650,7 @@ impl TempRunDir {
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>();
-            let path = std::env::temp_dir().join(format!("refpin-sync-{suffix}"));
+            let path = parent.join(format!("refpin-sync-{suffix}"));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1202,7 +677,12 @@ impl Drop for TempRunDir {
     }
 }
 
-fn sync_folder_pdf_cache(db_path: &Path, sync_folder: &Path) -> BackendResult<()> {
+fn sync_folder_pdf_cache(
+    engine: &LocalFirstSyncEngine,
+    config: &CloudSyncConfigDto,
+    db_path: &Path,
+    sync_folder: &Path,
+) -> BackendResult<()> {
     const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
     let local_parent = db_path.parent().ok_or_else(|| {
         BackendError::InvalidInput("database path has no parent directory".to_string())
@@ -1213,6 +693,16 @@ fn sync_folder_pdf_cache(db_path: &Path, sync_folder: &Path) -> BackendResult<()
     prepare_cache_directory(&remote)?;
     let local_files = scan_pdf_cache_for_sync(&local, MAX_PDF_BYTES)?;
     let remote_files = scan_pdf_cache_for_sync(&remote, MAX_PDF_BYTES)?;
+    if config.encrypt_e2e {
+        sync_encrypted_pdfs(engine, config, &local, &remote, &local_files, &remote_files)?;
+        DiskPdfCacheManager::new().enforce_lru_limit(&local, DEFAULT_MAX_PDF_CACHE_BYTES)?;
+        return Ok(());
+    }
+    if remote.join("manifest.e2e").exists() {
+        return Err(BackendError::Security(
+            "Encrypted PDF cache requires E2E encryption".into(),
+        ));
+    }
     let names = local_files
         .keys()
         .chain(remote_files.keys())
@@ -1237,6 +727,95 @@ fn sync_folder_pdf_cache(db_path: &Path, sync_folder: &Path) -> BackendResult<()
         }
     }
     DiskPdfCacheManager::new().enforce_lru_limit(&local, DEFAULT_MAX_PDF_CACHE_BYTES)?;
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PdfObject {
+    digest: String,
+    object: String,
+    modified: SystemTime,
+}
+
+fn sync_encrypted_pdfs(
+    engine: &LocalFirstSyncEngine,
+    config: &CloudSyncConfigDto,
+    local: &Path,
+    remote: &Path,
+    local_files: &std::collections::HashMap<String, SyncPdfEntry>,
+    legacy: &std::collections::HashMap<String, SyncPdfEntry>,
+) -> BackendResult<()> {
+    use sha2::Digest;
+    use std::collections::BTreeMap;
+    let manifest = remote.join("manifest.e2e");
+    let mut entries: BTreeMap<String, PdfObject> =
+        if optional_regular_file(&manifest, "PDF manifest")?.is_some() {
+            serde_json::from_slice(
+                &engine
+                    .decrypt_payload(config, &read_file_limited(&manifest, MAX_REMOTE_BYTES)?)?,
+            )
+            .map_err(|_| BackendError::Security("Invalid PDF manifest".into()))?
+        } else {
+            BTreeMap::new()
+        };
+    for (name, file) in legacy.iter().chain(local_files) {
+        let bytes = read_file_limited(&file.path, MAX_REMOTE_BYTES)?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if entries.get(name).is_some_and(|o| {
+            o.digest == digest || (o.modified, &o.digest) > (file.modified, &digest)
+        }) {
+            continue;
+        }
+        let ciphertext = engine.encrypt_payload(config, &bytes)?;
+        let object = format!("{:x}", Sha256::digest(&ciphertext));
+        atomic_write(&remote.join(&object), &ciphertext)?;
+        entries.insert(
+            name.clone(),
+            PdfObject {
+                digest,
+                object,
+                modified: file.modified,
+            },
+        );
+    }
+    for (name, entry) in &entries {
+        if !valid_pdf_cache_name(name)
+            || entry.object.len() != 64
+            || !entry.object.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(BackendError::Security("Invalid PDF object name".into()));
+        }
+        let object = remote.join(&entry.object);
+        validate_regular_file(&object, "PDF object")?;
+        let encrypted = read_file_limited(&object, MAX_REMOTE_BYTES + 56)?;
+        if format!("{:x}", Sha256::digest(&encrypted)) != entry.object {
+            return Err(BackendError::Security(
+                "PDF object authentication failed".into(),
+            ));
+        }
+        if let Some(file) = local_files.get(name) {
+            if format!(
+                "{:x}",
+                Sha256::digest(read_file_limited(&file.path, MAX_REMOTE_BYTES)?)
+            ) == entry.digest
+            {
+                continue;
+            }
+        }
+        let bytes = engine.decrypt_payload(config, &encrypted)?;
+        if !bytes.starts_with(b"%PDF-") || format!("{:x}", Sha256::digest(&bytes)) != entry.digest {
+            return Err(BackendError::Security(
+                "Invalid encrypted PDF contents".into(),
+            ));
+        }
+        atomic_write(&local.join(name), &bytes)?;
+    }
+    let encoded = serde_json::to_vec(&entries).map_err(|e| BackendError::Io(e.to_string()))?;
+    atomic_write(&manifest, &engine.encrypt_payload(config, &encoded)?)?;
+    for file in legacy.values() {
+        std::fs::remove_file(&file.path)
+            .map_err(|e| BackendError::Io(format!("remove migrated cache file: {e}")))?;
+    }
     Ok(())
 }
 
@@ -1379,23 +958,9 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> BackendResult<()> {
 
 fn replace_file(temporary: &Path, destination: &Path) -> BackendResult<()> {
     validate_regular_file(temporary, "temporary file")?;
-    if optional_regular_file(destination, "destination")?.is_none() {
-        return std::fs::rename(temporary, destination)
-            .map_err(|error| BackendError::Io(format!("install snapshot: {error}")));
-    }
-    let backup = unique_sibling_path(destination, "backup");
-    std::fs::rename(destination, &backup)
-        .map_err(|error| BackendError::Io(format!("stage previous snapshot: {error}")))?;
-    match std::fs::rename(temporary, destination) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(backup);
-            Ok(())
-        }
-        Err(error) => {
-            let _ = std::fs::rename(&backup, destination);
-            Err(BackendError::Io(format!("install snapshot: {error}")))
-        }
-    }
+    validate_destination(destination, "snapshot")?;
+    std::fs::rename(temporary, destination)
+        .map_err(|e| BackendError::Io(format!("replace snapshot: {e}")))
 }
 
 fn paths_refer_to_same_file(left: &Path, right: &Path) -> bool {
@@ -1610,7 +1175,7 @@ mod tests {
         connection
             .execute(
                 "INSERT INTO kv (key, value_json) VALUES ('preferences.v1', ?1)",
-                params![r#"{"apiKey":"a","nested":{"externalApiKey":"b","webdavPassword":"c","theme":"dark"}}"#],
+                params![r#"{"theme":"dark","apiKey":"a","nested":{"externalApiKey":"b","webdavPassword":"c","theme":"dark"}}"#],
             )
             .unwrap();
         connection
@@ -1634,25 +1199,17 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM papers", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 2);
+        let kv: i64 = snapshot_connection
+            .query_row("SELECT COUNT(*) FROM kv", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kv, 1);
         let prefs: String = snapshot_connection
-            .query_row(
-                "SELECT value_json FROM kv WHERE key = 'preferences.v1'",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT value_json FROM kv", [], |r| r.get(0))
             .unwrap();
-        assert!(!prefs.contains("apiKey"));
-        assert!(!prefs.contains("webdavPassword"));
-        assert!(prefs.contains("dark"));
-        let other: String = snapshot_connection
-            .query_row("SELECT value_json FROM kv WHERE key = 'other'", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert!(!other.contains("api_key"));
-        assert!(!other.contains("external_parser_token"));
-        assert!(!other.contains("syncE2ePassphrase"));
-        assert!(other.contains("keep"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&prefs).unwrap(),
+            serde_json::json!({"theme":"dark"})
+        );
     }
 
     #[test]
@@ -1887,7 +1444,11 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        assert_eq!(entries, vec![SNAPSHOT_FILE_NAME.to_string()]);
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries.contains(&SNAPSHOT_FILE_NAME.to_string())
+                && entries.contains(&".refpin.lock".to_string())
+        );
         let raw = std::fs::read(sync_folder.join(SNAPSHOT_FILE_NAME)).unwrap();
         assert!(raw.starts_with(ENCRYPTION_MAGIC));
     }
@@ -1984,21 +1545,12 @@ mod tests {
             )
             .unwrap();
             get_stream.write_all(&remote_payload).unwrap();
-
-            let (mut head_stream, _) = head_listener.accept().unwrap();
-            let req = read_http_request(&mut head_stream);
-            assert!(req.starts_with("HEAD "));
-            write!(
-                head_stream,
-                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            )
-            .unwrap();
         });
         let mut head_cfg = config(CloudSyncMode::Webdav);
         head_cfg.webdav_url = format!("http://{head_addr}/snapshot");
         let head_result = engine.sync_now(&db, &head_cfg);
         head_server.join().unwrap();
-        assert!(matches!(head_result, Err(BackendError::Security(_))));
+        assert!(matches!(head_result, Err(BackendError::Conflict(_))));
     }
 
     #[test]
@@ -2111,6 +1663,363 @@ mod tests {
             )
             .unwrap();
         assert_eq!(path, "C:/local/paper.pdf");
+    }
+
+    #[test]
+    fn concurrent_http_devices_retry_and_converge() {
+        use std::io::BufRead;
+        fn request(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+            let mut reader = std::io::BufReader::new(stream);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line);
+            }
+            let size = headers
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .map(|n| n.parse().unwrap())
+                .unwrap_or(0);
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            (headers, body)
+        }
+        fn reply(stream: &mut std::net::TcpStream, status: &str, version: u32, body: &[u8]) {
+            write!(stream,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"{version}\"\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+            stream.write_all(body).unwrap();
+        }
+        for mode in [CloudSyncMode::Webdav, CloudSyncMode::S3] {
+            let tmp = tempdir().unwrap();
+            let a = tmp.path().join("a/db");
+            let b = tmp.path().join("b/db");
+            let seed = tmp.path().join("seed");
+            for db in [&a, &b, &seed] {
+                create_db(db, "p", 1);
+            }
+            for (db, id) in [(&a, "a"), (&b, "b")] {
+                Connection::open(db)
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO pins(paper_hash,id,payload_json) VALUES('p',?,'{}')",
+                        [id],
+                    )
+                    .unwrap();
+            }
+            let (engine, vault) = engine();
+            for slot in [
+                CredentialSlot::WebdavPassword,
+                CredentialSlot::S3AccessKeyId,
+                CredentialSlot::S3SecretAccessKey,
+            ] {
+                vault.set_secret(slot, "fixture").unwrap();
+            }
+            let start = tmp.path().join("base");
+            engine.export_atomic_snapshot(&seed, &start).unwrap();
+            let mut object = std::fs::read(start).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut cfg = config(mode);
+            cfg.s3.endpoint = format!("http://{}", listener.local_addr().unwrap());
+            cfg.s3.bucket = "bucket".into();
+            cfg.webdav_url = format!("{}/snapshot", cfg.s3.endpoint);
+            let server = thread::spawn(move || {
+                let mut initial = Vec::new();
+                for _ in 0..2 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    assert!(request(&mut stream).0.starts_with("GET "));
+                    initial.push(stream);
+                }
+                for mut stream in initial {
+                    reply(&mut stream, "200 OK", 0, &object);
+                }
+                let mut version = 0;
+                for _ in 0..6 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let (headers, bytes) = request(&mut stream);
+                    if headers.starts_with("GET ") {
+                        reply(&mut stream, "200 OK", version, &object);
+                    } else if headers.contains(&format!("if-match: \"{version}\"")) {
+                        version += 1;
+                        object = bytes;
+                        reply(&mut stream, "200 OK", version, &[]);
+                    } else {
+                        reply(&mut stream, "412 Precondition Failed", version, &[]);
+                    }
+                }
+            });
+            let (first, second) = thread::scope(|scope| {
+                let x = scope.spawn(|| engine.sync_now(&a, &cfg));
+                let y = scope.spawn(|| engine.sync_now(&b, &cfg));
+                (x.join().unwrap(), y.join().unwrap())
+            });
+            let (retry, pull) = match (first, second) {
+                (Err(BackendError::Conflict(_)), Ok(_)) => (&a, &b),
+                (Ok(_), Err(BackendError::Conflict(_))) => (&b, &a),
+                result => panic!("expected exactly one conflicting upload: {result:?}"),
+            };
+            engine.sync_now(retry, &cfg).unwrap();
+            engine.sync_now(pull, &cfg).unwrap();
+            server.join().unwrap();
+            for db in [&a, &b] {
+                assert_eq!(
+                    Connection::open(db)
+                        .unwrap()
+                        .query_row("SELECT count(*) FROM pins", [], |r| r.get::<_, usize>(0))
+                        .unwrap(),
+                    2
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn actual_upload_excludes_local_indexes_and_preserves_disabled_scopes() {
+        let tmp = tempdir().unwrap();
+        let a = tmp.path().join("a.db");
+        let b = tmp.path().join("b.db");
+        let c = tmp.path().join("c.db");
+        for path in [&a, &b, &c] {
+            create_db(path, "p", 1);
+        }
+        let local = Connection::open(&a).unwrap();
+        local.execute("INSERT INTO kv VALUES('preferences.v1',?)", [r#"{"theme":"dark","folderPath":"C:/private-location","translateProfile":{"targetLang":"en","apiKey":"private-location"}}"#]).unwrap();
+        local.execute_batch("UPDATE papers SET file_path='C:/private-location/doc.pdf';
+        INSERT INTO pins(paper_hash,id,payload_json) VALUES('p','remote-note','{\"source\":{\"filePath\":\"C:/private-location/draft.pdf\"}}');
+        INSERT INTO paper_terms VALUES('p','locked','term',1,123),('p','unlocked','private',0,123);
+        INSERT INTO translations VALUES('p','block','provider','model','en','answer',123);
+        INSERT INTO explanations VALUES('key','p','explanation',123);
+        INSERT INTO paper_pages VALUES('p',1,'private-page-text','hash',1);
+        INSERT INTO paper_pages_fts VALUES('private-page-text');
+        INSERT INTO paper_chunks(id,paper_hash,page_number,chunk_index,chunk_text,text_hash) VALUES(1,'p',1,0,'private-chunk','hash');
+        INSERT INTO paper_chunks_fts VALUES('private-chunk');
+        INSERT INTO paper_chunk_embeddings(chunk_id,embedding_model,embedding_dim,embedding_blob) VALUES(1,'model',1,zeroblob(4));
+        INSERT INTO llm_usage_ledger(task_kind,model,provider,prompt_tokens,completion_tokens,estimated_cost_usd) VALUES('deep','model','provider',1,1,1)").unwrap();
+        let mut cfg = config(CloudSyncMode::Folder);
+        let target = tmp.path().join("sync");
+        cfg.folder_path = target.to_string_lossy().into_owned();
+        let (engine, _) = engine();
+        engine.sync_now(&a, &cfg).unwrap();
+        let path = target.join(SNAPSHOT_FILE_NAME);
+        let uploaded =
+            Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let prefs: String = uploaded
+            .query_row(
+                "SELECT value_json FROM kv WHERE key='preferences.v1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&prefs).unwrap(),
+            serde_json::json!({"theme":"dark","translateProfile":{"targetLang":"en"}})
+        );
+        for table in [
+            "paper_pages",
+            "paper_pages_fts",
+            "paper_chunks",
+            "paper_chunks_fts",
+            "paper_chunk_embeddings",
+            "llm_usage_ledger",
+            "layout_zone_cache",
+            "scholar_graph_cache",
+            "scholar_reference_cache",
+            "library_fts",
+        ] {
+            assert_eq!(
+                uploaded
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0,
+                "{table}"
+            );
+        }
+        assert!(
+            !String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("private-location")
+        );
+        drop(uploaded);
+        Connection::open(&b).unwrap().execute_batch("INSERT INTO pins(paper_hash,id,payload_json) VALUES('p','private-note','{}'); INSERT INTO explanations VALUES('private','p','private',456);").unwrap();
+        cfg.sync_notes = false;
+        cfg.sync_translations = false;
+        engine.sync_now(&b, &cfg).unwrap();
+        cfg.sync_notes = true;
+        cfg.sync_translations = true;
+        engine.sync_now(&c, &cfg).unwrap();
+        let restored = Connection::open(&c).unwrap();
+        for (sql, want) in [
+            ("SELECT id FROM pins", "remote-note"),
+            ("SELECT translated_text FROM translations", "answer"),
+            ("SELECT markdown FROM explanations", "explanation"),
+            ("SELECT term FROM paper_terms", "locked"),
+        ] {
+            let values = restored
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(values, vec![want]);
+        }
+        let storage = SqliteStorage::open(&c).unwrap();
+        let mut term = storage
+            .list_paper_terms("p")
+            .unwrap()
+            .into_iter()
+            .find(|t| t.term == "locked")
+            .unwrap();
+        term.locked = false;
+        storage.upsert_paper_term(&term).unwrap();
+        engine.sync_now(&c, &cfg).unwrap();
+        assert!(storage
+            .list_paper_terms("p")
+            .unwrap()
+            .iter()
+            .any(|t| t.term == "locked" && !t.locked));
+        term.locked = true;
+        storage.upsert_paper_term(&term).unwrap();
+        engine.sync_now(&c, &cfg).unwrap();
+        storage.delete_paper_term("p", "locked").unwrap();
+        storage.clear_translations(Some("p")).unwrap();
+        engine.sync_now(&c, &cfg).unwrap();
+        engine.sync_now(&a, &cfg).unwrap();
+        assert_eq!(
+            local
+                .query_row("SELECT count(*) FROM paper_terms WHERE locked", [], |r| r
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            local
+                .query_row("SELECT count(*) FROM translations", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn encrypted_pdf_manifest_restores_exact_bytes_on_another_device() {
+        let tmp = tempdir().unwrap();
+        let a = tmp.path().join("first/device.db");
+        let b = tmp.path().join("second/device.db");
+        create_db(&a, "p", 1);
+        create_db(&b, "p", 1);
+        let local = a.parent().unwrap().join("pdf_cache");
+        std::fs::create_dir(&local).unwrap();
+        let pdf = b"%PDF-test document";
+        std::fs::write(local.join("paper.pdf"), pdf).unwrap();
+        let (engine, vault) = engine();
+        vault
+            .set_secret(CredentialSlot::SyncE2ePassphrase, "test passphrase")
+            .unwrap();
+        let mut cfg = config(CloudSyncMode::Folder);
+        let target = tmp.path().join("sync");
+        cfg.folder_path = target.to_string_lossy().into_owned();
+        cfg.encrypt_e2e = true;
+        cfg.sync_pdf_cache = true;
+        engine.sync_now(&a, &cfg).unwrap();
+        fn inspect(path: &Path) {
+            for file in std::fs::read_dir(path).unwrap() {
+                let path = file.unwrap().path();
+                if path.is_dir() {
+                    inspect(&path);
+                } else {
+                    assert!(!std::fs::read(path)
+                        .unwrap()
+                        .windows(5)
+                        .any(|b| b == b"%PDF-"));
+                }
+            }
+        }
+        inspect(&target);
+        engine.sync_now(&b, &cfg).unwrap();
+        assert_eq!(
+            &std::fs::read(b.parent().unwrap().join("pdf_cache/paper.pdf")).unwrap(),
+            pdf
+        );
+    }
+
+    #[test]
+    fn folder_snapshot_survives_interrupted_staging_and_rejects_concurrent_writer() {
+        let tmp = tempdir().unwrap();
+        let db = tmp.path().join("device.db");
+        create_db(&db, "p", 1);
+        let target = tmp.path().join("target");
+        let mut cfg = config(CloudSyncMode::Folder);
+        cfg.folder_path = target.to_string_lossy().into_owned();
+        let (engine, _) = engine();
+        engine.sync_now(&db, &cfg).unwrap();
+        let path = target.join(SNAPSHOT_FILE_NAME);
+        let first = std::fs::read(&path).unwrap();
+        write_new_file(&unique_sibling_path(&path, "write"), b"partial").unwrap();
+        let lock = File::open(target.join(".refpin.lock")).unwrap();
+        lock.lock().unwrap();
+        assert!(matches!(
+            engine.sync_now(&db, &cfg),
+            Err(BackendError::Conflict(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), first);
+        drop(lock);
+        engine.sync_now(&db, &cfg).unwrap();
+    }
+
+    #[test]
+    fn competing_folder_devices_converge_after_retry() {
+        let tmp = tempdir().unwrap();
+        let devices = [tmp.path().join("a/db"), tmp.path().join("b/db")];
+        let (engine, _) = engine();
+        let mut cfg = config(CloudSyncMode::Folder);
+        cfg.folder_path = tmp.path().join("target").to_string_lossy().into_owned();
+        for (id, db) in devices.iter().enumerate() {
+            create_db(db, "paper", 1);
+            Connection::open(db)
+                .unwrap()
+                .execute(
+                    "INSERT INTO pins(paper_hash,id,payload_json) VALUES('paper',?,'{}')",
+                    [id.to_string()],
+                )
+                .unwrap();
+        }
+        let barrier = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            let jobs = devices.each_ref().map(|db| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    engine.sync_now(db, &cfg)
+                })
+            });
+            for (db, job) in devices.iter().zip(jobs) {
+                match job.join().unwrap() {
+                    Ok(_) | Err(BackendError::Conflict(_)) => {}
+                    Err(e) => panic!("sync {db:?}: {e}"),
+                }
+            }
+        });
+        for db in [&devices[0], &devices[1], &devices[0]] {
+            engine.sync_now(db, &cfg).unwrap();
+        }
+        for db in devices.iter().chain(std::iter::once(
+            &Path::new(&cfg.folder_path).join(SNAPSHOT_FILE_NAME),
+        )) {
+            assert_eq!(
+                Connection::open(db)
+                    .unwrap()
+                    .query_row(
+                        "SELECT count(*) FROM pins WHERE deleted_at IS NULL",
+                        [],
+                        |row| row.get::<_, usize>(0)
+                    )
+                    .unwrap(),
+                2
+            );
+        }
     }
 
     #[test]

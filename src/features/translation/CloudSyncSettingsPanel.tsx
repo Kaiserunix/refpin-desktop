@@ -20,6 +20,7 @@ import type {
 } from '../../domain/desktop';
 import { hydrateCrossCanvas } from '../../state/crossCanvasStore';
 import { flushPendingCanvasStateSaves, refreshSyncedAnnotations } from '../../state/tabsStore';
+import { usePreferencesStore } from '../../state/preferencesStore';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
 
@@ -91,6 +92,9 @@ export function CloudSyncSettingsPanel({
 
   const persistDraftSyncSecrets = async () => {
     if (!isDesktop) return;
+    const saved = usePreferencesStore.getState().cloudSyncConfig;
+    const destination = (c: CloudSyncConfig) => [c.mode,c.webdavUrl,c.webdavUsername,c.folderPath,c.s3,c.encryptE2e,c.syncNotes,c.syncTranslations,c.syncPdfCache];
+    if (JSON.stringify(destination(saved)) !== JSON.stringify(destination(draft))) throw new Error(t('sync.saveFirst'));
     let touched = false;
     if (draft.webdavPassword.trim()) {
       await desktopAdapter.setCredential('webdav_password', draft.webdavPassword.trim());
@@ -133,7 +137,7 @@ export function CloudSyncSettingsPanel({
     setSyncNotice(null);
     try {
       await persistDraftSyncSecrets();
-      flushPendingCanvasStateSaves();
+      await flushPendingCanvasStateSaves();
       const report = await desktopAdapter.syncNow(draft);
       if (draft.syncNotes) await Promise.all([hydrateCrossCanvas(), refreshSyncedAnnotations()]);
       onChange({ ...draft, lastSyncedAt: report.syncedAt });

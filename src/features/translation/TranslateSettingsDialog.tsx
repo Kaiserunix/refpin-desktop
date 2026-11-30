@@ -35,7 +35,7 @@ import {
   type TranslateProviderKind,
 } from '../../domain/desktop';
 import { useI18n } from '../../i18n';
-import { desktopAdapter } from '../../platform/desktopAdapter';
+import { desktopAdapter, flushOrderedWrites } from '../../platform/desktopAdapter';
 import { isValidEzproxyPrefix } from '../../services/academicSearchUtils';
 import { testDesktopTranslation } from '../../services/desktopTranslator';
 import { resolveTermDisplayStyle } from '../../services/termDefinitions';
@@ -117,7 +117,7 @@ function isValidHttpUrl(raw: string): boolean {
   if (!trimmed) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    return !parsed.username && !parsed.password && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
   } catch {
     return false;
   }
@@ -331,6 +331,15 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
       return;
     }
 
+    const invalidLayout = layoutDraft.engine === 'external_api' && !isValidHttpUrl(layoutDraft.externalEndpoint);
+    const invalidSync = (syncDraft.mode === 'folder' && !syncDraft.folderPath.trim()) ||
+      (syncDraft.mode === 'webdav' && !isValidHttpUrl(syncDraft.webdavUrl)) ||
+      (syncDraft.mode === 's3' && (!syncDraft.s3?.bucket.trim() || !isValidHttpUrl(syncDraft.s3.endpoint)));
+    if (invalidLayout || invalidSync) {
+      setSectionTab(invalidLayout ? 'layout' : 'sync');
+      setValidationError(t('intelligence.invalid'));
+      return;
+    }
     setValidationError(null);
     setSearchEzproxyError(null);
     const rubyTermMode: RubyTermMode = draft.rubyTermMode ?? 'smart';
@@ -344,32 +353,30 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     if (isDesktop) {
       if (schedulerDraft) {
         try {
-          await desktopAdapter.setSchedulerConfig(schedulerDraft);
-          usePreferencesStore.setState({schedulerConfig: schedulerDraft});
+          await desktopAdapter.validateSchedulerConfig(schedulerDraft);
         } catch { setValidationError(t('intelligence.invalid')); return; }
       }
-      const writes: Array<Promise<void>> = [];
-      if (llmSecret) writes.push(desktopAdapter.setCredential('llm_api_key', llmSecret));
-      if (parserSecret) {
-        writes.push(desktopAdapter.setCredential('external_parser_token', parserSecret));
-      }
-      if (s2Secret) {
-        writes.push(desktopAdapter.setCredential('semantic_scholar_api_key', s2Secret));
-      }
-      if (webdavSecret) {
-        writes.push(desktopAdapter.setCredential('webdav_password', webdavSecret));
-      }
-      if (e2eSecret) {
-        writes.push(desktopAdapter.setCredential('sync_e2e_passphrase', e2eSecret));
-      }
-      if (writes.length > 0) {
-        const results = await Promise.allSettled(writes);
+      const secrets = [
+        ['llm_api_key', llmSecret], ['external_parser_token', parserSecret],
+        ['semantic_scholar_api_key', s2Secret], ['webdav_password', webdavSecret],
+        ['sync_e2e_passphrase', e2eSecret],
+      ] as const;
+      const writes = secrets.filter(([, secret]) => secret.length > 0);
+      if (writes.length) {
+        const results = await Promise.allSettled(writes.map(([slot, secret]) => desktopAdapter.setCredential(slot, secret)));
         await refreshCredentialStatus();
-        if (results.some(result => result.status === 'rejected')) {
-          setValidationError(t('intelligence.keyringFailed'));
+        const failed = writes.filter((_, i) => results[i].status === 'rejected');
+        if (failed.length) {
+          setValidationError([t('intelligence.keyringFailed'), ...failed.map(([slot]) => slot)].join(' · '));
           setSectionTab('translation');
           return;
         }
+      }
+      if (schedulerDraft) {
+        try {
+          await desktopAdapter.setSchedulerConfig(schedulerDraft);
+          usePreferencesStore.setState({schedulerConfig: schedulerDraft});
+        } catch { setValidationError(t('intelligence.failed')); return; }
       }
     }
 
@@ -401,6 +408,7 @@ export function TranslateSettingsDialog({ open, onClose, initialTab = 'translati
     setCloudSyncConfig(
       isDesktop ? { ...syncDraft, webdavPassword: '' } : syncDraft,
     );
+    try { if (isDesktop) await flushOrderedWrites(); } catch { setValidationError(t('storage.retry')); return; }
     setE2ePassphrase('');
     showToast(t('settings.saved'));
     onClose();

@@ -1,6 +1,8 @@
-# RefPin Desktop · 浮页（Windows v0.1.0）
+# RefPin Desktop · 浮页（Windows v0.2.0）
 
-面向 Windows 的**极简光学双语学术阅读与无限画布工作台**，基于开源项目 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证）以 **Tauri v2 + Rust + SQLite + WebView2** 深度重构为原生桌面端（NSIS 安装包仅 **7.84 MiB**，零 Electron 冗余）。
+版本约定：`0.x.0` 为稳定版，`0.x.y`（`y > 0`）为功能尝鲜版。
+
+面向 Windows 的**极简光学双语学术阅读与无限画布工作台**，基于开源项目 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证）以 **Tauri v2 + Rust + SQLite + WebView2** 深度重构为原生桌面端（Windows 安装包均小于 **10 MiB**，零 Electron 冗余）。
 
 > A local-first, minimalist Windows desktop academic PDF reader and infinite pin canvas built on **Tauri v2 + Rust + SQLite**, ported and expanded from [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin) (MIT).
 

@@ -1,3 +1,4 @@
+pub mod preferences;
 use crate::{BackendError, BackendResult};
 use std::collections::HashMap;
 use std::sync::Mutex;
