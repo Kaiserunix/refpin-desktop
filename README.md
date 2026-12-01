@@ -2,9 +2,9 @@
 
 版本约定：`0.x.0` 为稳定版，`0.x.y`（`y > 0`）为功能尝鲜版。
 
-面向 Windows 的**极简光学双语学术阅读与无限画布工作台**，基于开源项目 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证）以 **Tauri v2 + Rust + SQLite + WebView2** 深度重构为原生桌面端（Windows 安装包均小于 **10 MiB**，零 Electron 冗余）。
+面向 Windows 的**极简光学双语学术阅读与无限画布工作台**，最初衍生自开源项目 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证），现独立演进并以 **Tauri v2 + Rust + SQLite + WebView2** 深度重构为原生桌面端（Windows 安装包均小于 **10 MiB**，零 Electron 冗余）。
 
-> A local-first, minimalist Windows desktop academic PDF reader and infinite pin canvas built on **Tauri v2 + Rust + SQLite**, ported and expanded from [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin) (MIT).
+> A local-first, minimalist Windows desktop academic PDF reader and infinite pin canvas built on **Tauri v2 + Rust + SQLite**. Originally derived from [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin) under the MIT License and independently developed for native Windows desktop workflows.
 
 ---
 
@@ -97,22 +97,22 @@ pnpm tauri build
 ## 目录结构 · Project Layout
 
 ```text
-desktop/
-├── backend/                 # Rust 核心库：SQLite v2/FTS5、OS Keyring、五源学术聚合引擎、ONNX 版面解析、WebDAV 同步
-├── src-tauri/               # Tauri v2 桌面宿主：IPC 命令、单实例多标签、无 CORS HTTP、安全外部链接白名单
+refpin-desktop/
+├── backend/                 # Rust 核心库：SQLite WAL/FTS5、OS Keyring、五源学术聚合、ONNX 版面解析、S3/R2 & WebDAV 同步、577 词术语库
+├── src-tauri/               # Tauri v2 桌面宿主：IPC 命令、单实例多标签、无边框尖角 DWM 顶栏、安全外部链接白名单
 ├── src/
 │   ├── domain/              # 桌面端领域类型与配置契约
-│   ├── engine/              # PDF 解析、双通道引用识别、术语抽取、回链、自动裁图引擎
+│   ├── engine/              # PDF 解析、首页扉页识别、双通道引用识别、术语抽取、回链、自动裁图引擎
 │   ├── platform/            # Tauri / Web 统一宿主适配层（desktopAdapter）
 │   ├── state/               # 按更新频率拆分的 Zustand Stores（多标签严格隔离）
 │   ├── services/            # 论文会话、SQLite 持久化翻译、学术检索辅助、笔记/ZIP 导出
 │   ├── ui/                  # 原生 <dialog> ModalDialog、ToastViewport 等基础原语
 │   └── features/            # reader / pinboard / peek / translation / terms / overlays / paper-index / tabs / annotations
 ├── eval/                    # 可复现引用识别与沉浸排版评测集
-├── docs/screenshots/        # v0.2.1 全功能前端视觉截图（01–09）
+├── docs/screenshots/        # 全功能前端视觉截图（01–09）
 └── public/                  # PDF.js CMap、标准字体与中英内置试读样张
 ```
 
 ## License
 
-MIT — 继承自 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)。
+MIT — 详见 [LICENSE](./LICENSE)。最初衍生自 [xxxpixel-x/RefPin](https://github.com/xxxpixel-x/RefPin)（MIT 许可证）。
