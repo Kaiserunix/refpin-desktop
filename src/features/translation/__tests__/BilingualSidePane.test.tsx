@@ -69,7 +69,7 @@ afterEach(() => {
 });
 
 describe('BilingualSidePane deduplication, AA contrast, and intra-page scroll sync', () => {
-  it('suppresses duplicate original passages and per-card Original flip buttons for Chinese-source blocks while keeping them for EN->ZH blocks and using AA muted card indices', () => {
+  it('defaults to clean translation-only mode beside the PDF, streamlines header to 2 modes, reveals per-card original on demand, and suppresses duplicate originals for Chinese-source blocks', () => {
     const zhBlock: TranslatedBlock = {
       id: 'zh-p1-1',
       pageNumber: 1,
@@ -102,15 +102,46 @@ describe('BilingualSidePane deduplication, AA contrast, and intra-page scroll sy
       />,
     );
 
-    // Chinese block must NOT duplicate original passage or render per-card Original flip button
+    // Header exposes only the 2 streamlined modes ('only' active by default, 'bilingual' opt-in)
+    const modeBtns = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-bilingual-mode-btn]'),
+    );
+    expect(modeBtns.map((b) => b.dataset.bilingualModeBtn)).toEqual(['only', 'bilingual']);
+    expect(modeBtns[0].getAttribute('aria-pressed')).toBe('true');
+    expect(modeBtns[1].getAttribute('aria-pressed')).toBe('false');
+
+    // Chinese block never renders duplicate original passage or per-card Original button
     expect(container.querySelector('[data-bilingual-original-text="zh-p1-1"]')).toBeNull();
     expect(container.querySelector('[data-bilingual-flip-btn="zh-p1-1"]')).toBeNull();
 
-    // Genuine EN -> ZH block DOES show original passage and per-card Original flip button
+    // Default clean translation-only mode hides duplicate English beside the left PDF
+    expect(container.querySelector('[data-bilingual-original-text="en-p1-2"]')).toBeNull();
+    const flipBtn = container.querySelector<HTMLButtonElement>('[data-bilingual-flip-btn="en-p1-2"]');
+    expect(flipBtn).not.toBeNull();
+    expect(flipBtn?.getAttribute('aria-pressed')).toBe('false');
+
+    // Clicking per-card Original button reveals source text on demand and collapses on second click
+    act(() => {
+      flipBtn?.click();
+    });
     expect(container.querySelector('[data-bilingual-original-text="en-p1-2"]')?.textContent).toContain(
       'Transformer relies entirely',
     );
-    expect(container.querySelector('[data-bilingual-flip-btn="en-p1-2"]')).not.toBeNull();
+    expect(flipBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    act(() => {
+      flipBtn?.click();
+    });
+    expect(container.querySelector('[data-bilingual-original-text="en-p1-2"]')).toBeNull();
+
+    // Switching global mode to 'bilingual' shows original on EN->ZH while keeping ZH-source deduped
+    act(() => {
+      modeBtns[1].click();
+    });
+    expect(container.querySelector('[data-bilingual-original-text="zh-p1-1"]')).toBeNull();
+    expect(container.querySelector('[data-bilingual-original-text="en-p1-2"]')?.textContent).toContain(
+      'Transformer relies entirely',
+    );
 
     // Card footer #1 / #2 index uses WCAG AA text-paper-muted (not sub-AA --paper-faint)
     const card1 = container.querySelector<HTMLElement>('[data-bilingual-block-id="zh-p1-1"]')!;
