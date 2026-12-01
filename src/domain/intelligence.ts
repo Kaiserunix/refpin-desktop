@@ -23,8 +23,18 @@ export interface ModelProfile {
 }
 export interface SchedulerRequest extends ModelProfile {
   paperHash?: string;
-  taskKind: 'batch_translate' | 'deep_explain';
+  taskKind: 'batch_translate' | 'deep_explain' | 'term_extract' | 'section_polish';
+  priority?: number;
+  polishMode?: 'off' | 'fast' | 'strong';
+  stream?: boolean;
+  generation?: number;
   messages: Array<{ role: string; content: string }>;
+}
+export interface LlmStreamDelta {
+  requestId: string;
+  paperHash: string | null;
+  generation: number;
+  delta: string;
 }
 export interface TokenUsage {
   promptTokens: number;

@@ -1,3 +1,4 @@
+import { pageFrontMatter } from './frontMatter';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type {
   NormalizedRect,
@@ -26,6 +27,7 @@ export interface PdfParagraphBlock {
   text: string;
   rect: NormalizedRect;
   lineCount: number;
+  blockRole?: 'title' | 'author' | 'heading' | 'footnote' | 'body' | 'caption';
   isHeading: boolean;
   isCaption: boolean;
   safeSlotRect?: NormalizedRect;
@@ -33,6 +35,7 @@ export interface PdfParagraphBlock {
 }
 
 export interface TranslatedBlock extends PdfParagraphBlock {
+  blockHash?: string;
   translated?: string;
   segments?: RichSegment[];
   error?: string;
@@ -175,7 +178,7 @@ function horizontalOverlap(a: NormalizedRect, b: NormalizedRect): number {
   return Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
 }
 
-function mergeLinesToText(lines: ParagraphLine[]): string {
+export function mergeLinesToText(lines: ParagraphLine[]): string {
   let acc = '';
   for (const line of lines) {
     const t = formatLineWithGlyphMetrics(line);
@@ -184,7 +187,7 @@ function mergeLinesToText(lines: ParagraphLine[]): string {
       acc = t;
     } else if (/[A-Za-z]-$/.test(acc) && /^[a-z]/.test(t)) {
       const compound = /(?:\bself|\bwell|\bcross|\bstate-of-the|\b\w+-[a-z]+)-$/i.test(acc);
-      acc = (compound ? acc : acc.slice(0, -1)) + t;
+      acc = (compound || /^[a-z]+-[A-Za-z]/.test(t) ? acc : acc.slice(0, -1)) + t;
     } else if (/[\u4e00-\u9fa5]$/.test(acc) && /^[\u4e00-\u9fa5]/.test(t)) {
       acc += t;
     } else {
@@ -423,7 +426,7 @@ export function groupParagraphBlocks(
     const heading =
       !caption &&
       !insideProtectedZone &&
-      (isHeadingText(text) || (pageNumber === 1 && idx === 0 && rect.y < 0.18 && lineCount <= 3));
+      isHeadingText(text);
 
     if (
       !forExplanation &&
@@ -443,6 +446,7 @@ export function groupParagraphBlocks(
       text,
       rect,
       lineCount,
+      blockRole: caption ? 'caption' : heading ? 'heading' : 'body',
       isHeading: heading,
       isCaption: caption,
       ...(columnTag ? { column: columnTag } : {}),
@@ -745,7 +749,10 @@ export async function extractPdfPageBlocks(
   const captionLineSet = new Set<ParagraphLine>(captions.flatMap((c) => c.lines));
 
   // 过滤参考文献区间（含紧贴文献区上方的独立 References 标题）+ 图表/表格/公式/页眉页脚保护区（图注行强制保留）
+  const frontMatter = pageFrontMatter(lines, pageNumber);
+  const frontLines = new Set(frontMatter.flatMap(group => group.lines));
   const activeLines = lines.filter((line) => {
+    if (frontLines.has(line)) return false;
     const cy = line.rect.y + line.rect.height / 2;
     if (isInsideRefRange(pageNumber, cy, effectiveRefRange ?? undefined)) return false;
     if (
@@ -760,7 +767,7 @@ export async function extractPdfPageBlocks(
     return !isLineInProtectedZone(line, skipZones);
   });
 
-  if (activeLines.length === 0) return [];
+  if (!activeLines.length && !frontMatter.length) return [];
 
   const commonOpts: GroupInternalOptions = {
     hasProtectedZones: true,
@@ -851,6 +858,12 @@ export async function extractPdfPageBlocks(
       emitCols(cursorY, Infinity, bandIdx === 0 ? '' : `-${bandIdx}`);
     }
   }
+
+  blocks.unshift(...frontMatter.map(({ role, lines: group }, index) => ({
+    id: 'p' + pageNumber + '-front-' + index,
+    pageNumber, text: mergeLinesToText(group), rect: unionRects(group), lineCount: group.length,
+    blockRole: role, isHeading: role === 'title', isCaption: false,
+  })));
 
   const uncoveredLines = activeLines.filter(
     (line) =>

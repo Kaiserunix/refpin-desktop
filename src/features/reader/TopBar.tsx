@@ -17,6 +17,7 @@ export interface TopBarProps {
   pinCount?: number;
   translating?: boolean;
   translatedPages?: number;
+  pipelinePhase?: 'idle' | 'terms' | 'streaming' | 'polishing' | 'done';
   translateError?: string | null;
   canJumpBack?: boolean;
   jumpBackPage?: number | null;
@@ -28,6 +29,8 @@ export interface TopBarProps {
   onToggleSearch?: () => void;
   onOpenCommandPalette?: () => void;
   onOpenTranslateSettings?: () => void;
+  onPauseTranslate?: () => void;
+  onResumeTranslate?: () => void;
   onOpenBackup?: () => void;
   onOpenShortcuts?: () => void;
   onExportMarkdown?: () => void;
@@ -76,6 +79,7 @@ export function TopBar({
   assetCount = 0,
   translating = false,
   translatedPages = 0,
+  pipelinePhase = 'idle',
   translateError = null,
   canJumpBack = false,
   jumpBackPage = null,
@@ -85,6 +89,8 @@ export function TopBar({
   onFitWidth,
   onChangeTranslateMode,
   onOpenTranslateSettings,
+  onPauseTranslate,
+  onResumeTranslate,
 }: TopBarProps) {
   const { t } = useI18n();
   const drawerOpen = useLayoutStore((s) => s.drawerOpen);
@@ -424,17 +430,81 @@ export function TopBar({
             {rubyActive && <ActiveMicroDot />}
           </button>
 
-          {translating && (
-            <span
-              data-translate-progress="true"
-              title={t('translate.done', { done: translatedPages, total: numPages })}
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-[10.5px] text-paper-goldtext"
-            >
-              <Loader2 className="h-2.5 w-2.5 animate-spin text-paper-gold" />
-              <span>
-                {translatedPages}/{numPages}
+          {translating ? (
+            onPauseTranslate ? (
+              <button
+                type="button"
+                data-translate-progress="true"
+                data-pipeline-phase={pipelinePhase}
+                onClick={(e) => {
+                  onPauseTranslate();
+                  if (e.detail > 0) e.currentTarget.blur();
+                }}
+                title={`${t('translate.done', { done: translatedPages, total: numPages })} · ${t('translate.pauseHint')}`}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 font-mono text-[10.5px] text-paper-goldtext transition-colors hover:bg-[var(--hover-wash)]"
+              >
+                <Loader2 className="h-2.5 w-2.5 animate-spin text-paper-gold" />
+                <span>
+                  {pipelinePhase === 'terms'
+                    ? t('translate.phaseTerms')
+                    : pipelinePhase === 'polishing'
+                      ? t('translate.phasePolishing')
+                      : pipelinePhase === 'streaming'
+                        ? `${t('translate.phaseStreaming')} ${translatedPages}/${numPages}`
+                        : `${translatedPages}/${numPages}`}
+                </span>
+              </button>
+            ) : (
+              <span
+                data-translate-progress="true"
+                data-pipeline-phase={pipelinePhase}
+                title={t('translate.done', { done: translatedPages, total: numPages })}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-[10.5px] text-paper-goldtext"
+              >
+                <Loader2 className="h-2.5 w-2.5 animate-spin text-paper-gold" />
+                <span>
+                  {pipelinePhase === 'terms'
+                    ? t('translate.phaseTerms')
+                    : pipelinePhase === 'polishing'
+                      ? t('translate.phasePolishing')
+                      : pipelinePhase === 'streaming'
+                        ? `${t('translate.phaseStreaming')} ${translatedPages}/${numPages}`
+                        : `${translatedPages}/${numPages}`}
+                </span>
               </span>
-            </span>
+            )
+          ) : translateError && translateMode !== 'off' ? (
+            <button
+              type="button"
+              data-translate-error-chip="true"
+              onClick={(e) => {
+                if (onResumeTranslate) onResumeTranslate();
+                else onOpenTranslateSettings?.();
+                if (e.detail > 0) e.currentTarget.blur();
+              }}
+              title={`${translateError} · ${t('translate.errorRetry')}`}
+              className="inline-flex max-w-[140px] shrink-0 items-center gap-1 truncate rounded border border-[var(--amber-line)] bg-[var(--amber-soft)] px-1.5 py-0.5 font-sans text-[10.5px] font-medium text-paper-goldtext transition-colors hover:border-paper-gold"
+            >
+              <span className="truncate">{t('translate.blockError')}</span>
+            </button>
+          ) : (
+            translateMode !== 'off' &&
+            onResumeTranslate &&
+            numPages > 0 &&
+            translatedPages < numPages && (
+              <button
+                type="button"
+                data-translate-resume-btn="true"
+                onClick={(e) => {
+                  onResumeTranslate();
+                  if (e.detail > 0) e.currentTarget.blur();
+                }}
+                title={t('translate.resumeHint')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 font-mono text-[10.5px] text-paper-muted transition-colors hover:bg-[var(--hover-wash)] hover:text-paper-ink"
+              >
+                <span>{translatedPages}/{numPages}</span>
+              </button>
+            )
           )}
 
           {translateMode !== 'reader' ? (

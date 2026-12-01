@@ -1,7 +1,15 @@
 import { create } from 'zustand';
 import type { TranslatedBlock } from '../engine/pdfParagraphs';
 
-export interface TabTranslationState {
+export interface TranslationProgress {
+  pipelinePhase: 'idle' | 'terms' | 'streaming' | 'polishing' | 'done';
+  activeDomains: import('../domain/desktop').DomainCandidate[];
+  streamingBlocks: Record<string, string>;
+  polishedCount: number;
+  draftCount: number;
+}
+
+export interface TabTranslationState extends TranslationProgress {
   blocksByPage: Record<number, TranslatedBlock[]>;
   donePages: number;
   donePageNumbers: number[];
@@ -12,6 +20,11 @@ export interface TabTranslationState {
 }
 
 export const EMPTY_TAB_TRANSLATION_STATE: TabTranslationState = {
+  pipelinePhase: 'idle',
+  activeDomains: [],
+  streamingBlocks: {},
+  polishedCount: 0,
+  draftCount: 0,
   blocksByPage: {},
   donePages: 0,
   donePageNumbers: [],
@@ -128,16 +141,7 @@ export const useTranslationStore = create<TranslationStoreState>((set, get) => (
       if (patch.donePageNumbers && patch.donePages === undefined) {
         next.donePages = patch.donePageNumbers.length;
       }
-      if (
-        hasEntry &&
-        prev.blocksByPage === next.blocksByPage &&
-        prev.donePages === next.donePages &&
-        prev.donePageNumbers === next.donePageNumbers &&
-        prev.running === next.running &&
-        prev.error === next.error &&
-        prev.profileSig === next.profileSig &&
-        prev.activePage === next.activePage
-      ) {
+      if (hasEntry && (Object.keys(next) as (keyof TabTranslationState)[]).every(key => prev[key] === next[key])) {
         return state;
       }
       return {
@@ -155,6 +159,7 @@ export const useTranslationStore = create<TranslationStoreState>((set, get) => (
         byTab: {
           ...state.byTab,
           [tabId]: {
+            ...EMPTY_TAB_TRANSLATION_STATE,
             blocksByPage: {},
             donePages: 0,
             donePageNumbers: [],

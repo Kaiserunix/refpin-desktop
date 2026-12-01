@@ -1,0 +1,577 @@
+nlp	Transformer	Transformer
+nlp	Transformer encoder	Transformer 编码器
+nlp	attention	注意力
+nlp	self-attention	自注意力
+nlp	multi-head attention	多头注意力
+nlp	token	词元
+nlp	embedding	嵌入表示
+nlp	token embedding	词元嵌入
+nlp	layer	网络层
+nlp	residual	残差
+nlp	residual connection	残差连接
+nlp	latent	潜在的
+nlp	ablation	消融实验
+nlp	quantization	量化
+nlp	language model	语言模型
+nlp	large language model	大语言模型
+nlp	gradient	梯度
+nlp	tokenization	分词
+nlp	tokenizer	分词器
+nlp	subword	子词
+nlp	vocabulary	词表
+nlp	byte pair encoding	字节对编码
+nlp	out-of-vocabulary word	未登录词
+nlp	word sense	词义
+nlp	word sense disambiguation	词义消歧
+nlp	coreference resolution	共指消解
+nlp	named entity recognition	命名实体识别
+nlp	dependency parsing	依存句法分析
+nlp	constituency parsing	成分句法分析
+nlp	part-of-speech tagging	词性标注
+nlp	semantic role labeling	语义角色标注
+nlp	natural language inference	自然语言推理
+nlp	entailment	蕴含
+nlp	paraphrase	释义改写
+nlp	alignment	对齐
+nlp	parallel corpus	平行语料库
+nlp	source language	源语言
+nlp	target language	目标语言
+nlp	sequence transduction	序列转换
+nlp	encoder	编码器
+nlp	decoder	解码器
+nlp	beam search	束搜索
+nlp	beam width	束宽
+nlp	greedy decoding	贪心解码
+nlp	teacher forcing	教师强制
+nlp	exposure bias	暴露偏差
+nlp	length penalty	长度惩罚
+nlp	perplexity	困惑度
+nlp	cross-entropy	交叉熵
+nlp	label smoothing	标签平滑
+nlp	masked language modeling	掩码语言建模
+nlp	causal language model	因果语言模型
+nlp	attention mask	注意力掩码
+nlp	padding mask	填充掩码
+nlp	positional encoding	位置编码
+nlp	position embedding	位置嵌入
+nlp	query vector	查询向量
+nlp	key vector	键向量
+nlp	value vector	值向量
+nlp	cross-attention	交叉注意力
+nlp	attention head	注意力头
+nlp	hidden state	隐状态
+nlp	context window	上下文窗口
+nlp	contextual embedding	上下文化嵌入
+nlp	feed-forward network	前馈网络
+nlp	layer normalization	层归一化
+nlp	weight tying	权重共享
+nlp	regularization	正则化
+nlp	dropout	随机失活
+nlp	pretraining	预训练
+nlp	fine-tuning	微调
+nlp	instruction tuning	指令微调
+nlp	in-context learning	上下文学习
+nlp	few-shot learning	少样本学习
+nlp	zero-shot learning	零样本学习
+nlp	distillation	蒸馏
+nlp	prompt tuning	提示微调
+nlp	retrieval-augmented generation	检索增强生成
+nlp	temperature sampling	温度采样
+nlp	nucleus sampling	核采样
+cv	channel	通道
+cv	kernel	卷积核
+cv	convolutional kernel	卷积核
+cv	layer	网络层
+cv	feature map	特征图
+cv	receptive field	感受野
+cv	optical flow	光流
+cv	image segmentation	图像分割
+cv	ablation	消融实验
+cv	latent space	潜在空间
+cv	image gradient	图像梯度
+cv	attention	注意力机制
+cv	manifold	流形
+cv	gradient	梯度
+cv	quantization	量化
+cv	stride	步幅
+cv	padding	填充
+cv	dilated convolution	空洞卷积
+cv	depthwise convolution	逐通道卷积
+cv	pointwise convolution	逐点卷积
+cv	transposed convolution	转置卷积
+cv	grouped convolution	分组卷积
+cv	max pooling	最大池化
+cv	average pooling	平均池化
+cv	global average pooling	全局平均池化
+cv	upsampling	上采样
+cv	downsampling	下采样
+cv	feature pyramid	特征金字塔
+cv	skip connection	跳跃连接
+cv	backbone	骨干网络
+cv	bottleneck layer	瓶颈层
+cv	batch normalization	批归一化
+cv	object detection	目标检测
+cv	bounding box	边界框
+cv	anchor box	锚框
+cv	region proposal	候选区域
+cv	region of interest	感兴趣区域
+cv	intersection over union	交并比
+cv	non-maximum suppression	非极大值抑制
+cv	instance segmentation	实例分割
+cv	semantic segmentation	语义分割
+cv	panoptic segmentation	全景分割
+cv	foreground	前景
+cv	background subtraction	背景减除
+cv	saliency map	显著图
+cv	keypoint	关键点
+cv	pose estimation	姿态估计
+cv	depth map	深度图
+cv	disparity	视差
+cv	stereo matching	立体匹配
+cv	epipolar constraint	对极约束
+cv	homography	单应性
+cv	camera intrinsics	相机内参
+cv	camera extrinsics	相机外参
+cv	principal point	主点
+cv	focal length	焦距
+cv	radial distortion	径向畸变
+cv	vanishing point	消失点
+cv	occlusion	遮挡
+cv	point cloud	点云
+cv	voxel	体素
+cv	surface normal	表面法向量
+cv	view synthesis	视图合成
+cv	radiance field	辐射场
+cv	image registration	图像配准
+cv	image matting	图像抠像
+cv	super-resolution	超分辨率
+cv	denoising	去噪
+cv	deblurring	去模糊
+cv	motion blur	运动模糊
+cv	image inpainting	图像修复
+cv	contrastive learning	对比学习
+cv	positive pair	正样本对
+cv	hard negative	困难负样本
+cv	data augmentation	数据增强
+cv	random crop	随机裁剪
+cv	color jitter	颜色抖动
+cv	texture descriptor	纹理描述子
+cv	edge detector	边缘检测器
+physics	field	场
+physics	magnetic field	磁场
+physics	flux	通量
+physics	magnetic flux	磁通量
+physics	quantization	量子化
+physics	ground state	基态
+physics	bond	化学键
+physics	band gap	带隙
+physics	phase transition	相变
+physics	energy level	能级
+physics	manifold	流形
+physics	latent heat	潜热
+physics	electric field	电场
+physics	gauge field	规范场
+physics	order parameter	序参量
+physics	critical point	临界点
+physics	critical exponent	临界指数
+physics	symmetry breaking	对称性破缺
+physics	spontaneous emission	自发辐射
+physics	stimulated emission	受激辐射
+physics	degeneracy	简并度
+physics	degenerate state	简并态
+physics	excited state	激发态
+physics	stationary state	定态
+physics	bound state	束缚态
+physics	density of states	态密度
+physics	wave function	波函数
+physics	wave packet	波包
+physics	wave vector	波矢
+physics	momentum	动量
+physics	angular momentum	角动量
+physics	spin	自旋
+physics	helicity	螺旋度
+physics	parity	宇称
+physics	coupling constant	耦合常数
+physics	scattering cross section	散射截面
+physics	mean free path	平均自由程
+physics	dispersion relation	色散关系
+physics	group velocity	群速度
+physics	phase velocity	相速度
+physics	polarization	偏振
+physics	susceptibility	极化率
+physics	magnetic susceptibility	磁化率
+physics	permittivity	介电常数
+physics	permeability	磁导率
+physics	lattice constant	晶格常数
+physics	reciprocal lattice	倒易晶格
+physics	Brillouin zone	布里渊区
+physics	phonon	声子
+physics	exciton	激子
+physics	quasiparticle	准粒子
+physics	Fermi level	费米能级
+physics	Fermi surface	费米面
+physics	conduction band	导带
+physics	valence band	价带
+physics	effective mass	有效质量
+physics	charge carrier	载流子
+physics	hole	空穴
+physics	tunneling	隧穿
+physics	entanglement	纠缠
+physics	coherence	相干性
+physics	decoherence	退相干
+physics	density matrix	密度矩阵
+physics	Hamiltonian	哈密顿量
+physics	Lagrangian	拉格朗日量
+physics	action	作用量
+physics	partition function	配分函数
+physics	ensemble	系综
+physics	chemical potential	化学势
+physics	free energy	自由能
+physics	heat capacity	热容
+physics	thermal conductivity	热导率
+physics	entropy	熵
+physics	vacuum fluctuation	真空涨落
+physics	zero-point energy	零点能
+physics	rest frame	静止参考系
+physics	proper time	固有时
+physics	linewidth	线宽
+ee_power	transformer	变压器
+ee_power	transformer winding	变压器绕组
+ee_power	bus	母线
+ee_power	inverter	逆变器
+ee_power	substation	变电站
+ee_power	microgrid	微电网
+ee_power	reactive power	无功功率
+ee_power	active power	有功功率
+ee_power	power grid	电网
+ee_power	load flow	潮流
+ee_power	magnetic flux	磁通量
+ee_power	flux linkage	磁链
+ee_power	power factor	功率因数
+ee_power	load	负荷
+ee_power	feeder	馈线
+ee_power	slack bus	平衡节点
+ee_power	bus voltage	节点电压
+ee_power	transmission line	输电线路
+ee_power	distribution network	配电网
+ee_power	optimal power flow	最优潮流
+ee_power	unit commitment	机组组合
+ee_power	economic dispatch	经济调度
+ee_power	spinning reserve	旋转备用
+ee_power	frequency regulation	调频
+ee_power	load shedding	切负荷
+ee_power	demand response	需求响应
+ee_power	peak shaving	削峰
+ee_power	distributed generation	分布式发电
+ee_power	grid-connected mode	并网模式
+ee_power	islanding	孤岛运行
+ee_power	black start	黑启动
+ee_power	synchronous generator	同步发电机
+ee_power	synchronous condenser	同步调相机
+ee_power	rotor angle	转子角
+ee_power	excitation current	励磁电流
+ee_power	field winding	励磁绕组
+ee_power	armature	电枢
+ee_power	induction motor	感应电动机
+ee_power	slip	转差率
+ee_power	rated power	额定功率
+ee_power	apparent power	视在功率
+ee_power	power angle	功角
+ee_power	power loss	功率损耗
+ee_power	impedance	阻抗
+ee_power	admittance	导纳
+ee_power	reactance	电抗
+ee_power	susceptance	电纳
+ee_power	neutral point	中性点
+ee_power	ground fault	接地故障
+ee_power	short circuit	短路
+ee_power	fault current	故障电流
+ee_power	circuit breaker	断路器
+ee_power	protective relay	保护继电器
+ee_power	differential protection	差动保护
+ee_power	distance protection	距离保护
+ee_power	overcurrent protection	过电流保护
+ee_power	surge arrester	避雷器
+ee_power	insulation coordination	绝缘配合
+ee_power	tap changer	分接开关
+ee_power	turns ratio	匝数比
+ee_power	leakage inductance	漏感
+ee_power	inrush current	涌流
+ee_power	core loss	铁损
+ee_power	copper loss	铜损
+ee_power	rectifier	整流器
+ee_power	converter	变流器
+ee_power	duty cycle	占空比
+ee_power	switching frequency	开关频率
+ee_power	harmonic distortion	谐波畸变
+ee_power	voltage sag	电压暂降
+ee_power	voltage swell	电压暂升
+ee_power	transient stability	暂态稳定性
+ee_power	stability margin	稳定裕度
+ee_power	droop control	下垂控制
+ee_power	per-unit value	标幺值
+ee_power	state of charge	荷电状态
+ee_power	power quality	电能质量
+ee_power	phase-locked loop	锁相环
+econ_finance	bond	债券
+econ_finance	yield	收益率
+econ_finance	bond yield	债券收益率
+econ_finance	channel	传导渠道
+econ_finance	interest rate	利率
+econ_finance	discount rate	贴现率
+econ_finance	risk premium	风险溢价
+econ_finance	equity	股权
+econ_finance	capital market	资本市场
+econ_finance	investor attention	投资者关注度
+econ_finance	token	代币
+econ_finance	yield curve	收益率曲线
+econ_finance	margin	保证金
+econ_finance	profit margin	利润率
+econ_finance	marginal cost	边际成本
+econ_finance	marginal utility	边际效用
+econ_finance	extensive margin	广延边际
+econ_finance	intensive margin	集约边际
+econ_finance	leverage	杠杆
+econ_finance	liquidity	流动性
+econ_finance	solvency	偿付能力
+econ_finance	default risk	违约风险
+econ_finance	credit spread	信用利差
+econ_finance	term premium	期限溢价
+econ_finance	coupon rate	票面利率
+econ_finance	maturity	到期日
+econ_finance	duration	久期
+econ_finance	convexity	凸性
+econ_finance	par value	面值
+econ_finance	principal	本金
+econ_finance	collateral	抵押品
+econ_finance	haircut	抵押品折扣率
+econ_finance	margin call	追加保证金通知
+econ_finance	hedging	套期保值
+econ_finance	arbitrage	套利
+econ_finance	spot price	现货价格
+econ_finance	forward price	远期价格
+econ_finance	strike price	行权价
+econ_finance	call option	看涨期权
+econ_finance	put option	看跌期权
+econ_finance	volatility	波动率
+econ_finance	implied volatility	隐含波动率
+econ_finance	risk aversion	风险厌恶
+econ_finance	portfolio	投资组合
+econ_finance	asset pricing	资产定价
+econ_finance	market clearing	市场出清
+econ_finance	market power	市场势力
+econ_finance	price elasticity	价格弹性
+econ_finance	opportunity cost	机会成本
+econ_finance	sunk cost	沉没成本
+econ_finance	externality	外部性
+econ_finance	adverse selection	逆向选择
+econ_finance	moral hazard	道德风险
+econ_finance	asymmetric information	信息不对称
+econ_finance	equilibrium	均衡
+econ_finance	welfare loss	福利损失
+econ_finance	deadweight loss	无谓损失
+econ_finance	consumer surplus	消费者剩余
+econ_finance	producer surplus	生产者剩余
+econ_finance	discount factor	贴现因子
+econ_finance	net present value	净现值
+econ_finance	cash flow	现金流
+econ_finance	balance sheet	资产负债表
+econ_finance	endogeneity	内生性
+econ_finance	instrumental variable	工具变量
+econ_finance	fixed effects	固定效应
+econ_finance	random effects	随机效应
+econ_finance	panel data	面板数据
+econ_finance	difference-in-differences	双重差分
+econ_finance	regression discontinuity	断点回归
+econ_finance	counterfactual	反事实
+econ_finance	monetary policy	货币政策
+econ_finance	fiscal multiplier	财政乘数
+econ_finance	output gap	产出缺口
+econ_finance	real interest rate	实际利率
+econ_finance	nominal interest rate	名义利率
+econ_finance	purchasing power parity	购买力平价
+bio_pharma	yield	产率
+bio_pharma	channel	通道
+bio_pharma	ion channel	离子通道
+bio_pharma	bond	化学键
+bio_pharma	peptide bond	肽键
+bio_pharma	ablation	消融
+bio_pharma	bioavailability	生物利用度
+bio_pharma	receptor	受体
+bio_pharma	half-life	半衰期
+bio_pharma	metabolic flux	代谢通量
+bio_pharma	affinity	亲和力
+bio_pharma	avidity	亲合力
+bio_pharma	binding site	结合位点
+bio_pharma	active site	活性位点
+bio_pharma	ligand	配体
+bio_pharma	substrate	底物
+bio_pharma	agonist	激动剂
+bio_pharma	antagonist	拮抗剂
+bio_pharma	partial agonist	部分激动剂
+bio_pharma	inhibitor	抑制剂
+bio_pharma	competitive inhibition	竞争性抑制
+bio_pharma	allosteric regulation	变构调节
+bio_pharma	enzyme kinetics	酶动力学
+bio_pharma	turnover number	转换数
+bio_pharma	dissociation constant	解离常数
+bio_pharma	binding energy	结合能
+bio_pharma	hydrogen bond	氢键
+bio_pharma	disulfide bond	二硫键
+bio_pharma	residue	残基
+bio_pharma	backbone	主链
+bio_pharma	side chain	侧链
+bio_pharma	conformation	构象
+bio_pharma	protein folding	蛋白质折叠
+bio_pharma	protein domain	蛋白质结构域
+bio_pharma	motif	基序
+bio_pharma	isoform	异构体
+bio_pharma	transcription	转录
+bio_pharma	translation	翻译
+bio_pharma	expression level	表达水平
+bio_pharma	signaling pathway	信号通路
+bio_pharma	cell lineage	细胞谱系
+bio_pharma	cell differentiation	细胞分化
+bio_pharma	apoptosis	细胞凋亡
+bio_pharma	phenotype	表型
+bio_pharma	genotype	基因型
+bio_pharma	allele	等位基因
+bio_pharma	locus	基因座
+bio_pharma	trait	性状
+bio_pharma	heritability	遗传力
+bio_pharma	biomarker	生物标志物
+bio_pharma	pharmacokinetics	药代动力学
+bio_pharma	pharmacodynamics	药效动力学
+bio_pharma	clearance	清除率
+bio_pharma	volume of distribution	表观分布容积
+bio_pharma	first-pass effect	首过效应
+bio_pharma	steady-state concentration	稳态浓度
+bio_pharma	peak concentration	峰浓度
+bio_pharma	area under the curve	曲线下面积
+bio_pharma	therapeutic window	治疗窗
+bio_pharma	efficacy	效能
+bio_pharma	potency	效价强度
+bio_pharma	dose-response curve	剂量反应曲线
+bio_pharma	tolerability	耐受性
+bio_pharma	adverse event	不良事件
+bio_pharma	adverse reaction	不良反应
+bio_pharma	placebo	安慰剂
+bio_pharma	clinical endpoint	临床终点
+bio_pharma	surrogate endpoint	替代终点
+bio_pharma	cohort	队列
+bio_pharma	incidence	发病率
+bio_pharma	prevalence	患病率
+bio_pharma	odds ratio	比值比
+bio_pharma	hazard ratio	风险比
+bio_pharma	progression-free survival	无进展生存期
+bio_pharma	overall survival	总生存期
+bio_pharma	remission	缓解
+bio_pharma	relapse	复发
+math	kernel	核
+math	manifold	流形
+math	field	域
+math	finite field	有限域
+math	embedding	嵌入
+math	residual	残差
+math	gradient	梯度
+math	gradient descent	梯度下降
+math	eigenvalue	特征值
+math	eigenvector	特征向量
+math	null space	零空间
+math	latent variable	潜变量
+math	ring	环
+math	ideal	理想
+math	group	群
+math	subgroup	子群
+math	quotient group	商群
+math	algebra	代数
+math	module	模
+math	homomorphism	同态
+math	isomorphism	同构
+math	endomorphism	自同态
+math	automorphism	自同构
+math	image	像
+math	preimage	原像
+math	rank	秩
+math	nullity	零度
+math	trace	迹
+math	determinant	行列式
+math	spectrum	谱
+math	spectral radius	谱半径
+math	basis	基
+math	span	线性张成空间
+math	inner product	内积
+math	norm	范数
+math	metric	度量
+math	measure	测度
+math	support	支集
+math	compactness	紧致性
+math	connectedness	连通性
+math	closure	闭包
+math	boundary	边界
+math	interior	内部
+math	neighborhood	邻域
+math	open set	开集
+math	closed set	闭集
+math	tangent space	切空间
+math	cotangent space	余切空间
+math	curvature	曲率
+math	geodesic	测地线
+math	bundle	丛
+math	fiber	纤维
+math	chart	坐标卡
+math	atlas	图册
+math	functional	泛函
+math	operator	算子
+math	adjoint	伴随
+math	projection	投影
+math	orthogonality	正交性
+math	positive definite	正定
+math	singular value	奇异值
+math	condition number	条件数
+math	fixed point	不动点
+math	contraction mapping	压缩映射
+math	convergence	收敛
+math	weak convergence	弱收敛
+math	almost surely	几乎必然
+math	expectation	期望
+math	variance	方差
+math	covariance	协方差
+math	martingale	鞅
+math	filtration	滤过
+math	likelihood	似然
+math	regularization	正则化
+math	convex hull	凸包
+math	subgradient	次梯度
+math	stationary point	驻点
+math	infimum	下确界
+general	baseline	基线
+general	confidence interval	置信区间
+general	standard deviation	标准差
+general	sample size	样本量
+general	control group	对照组
+general	measurement error	测量误差
+general	standard error	标准误
+general	effect size	效应量
+general	statistical power	统计功效
+general	null hypothesis	原假设
+general	alternative hypothesis	备择假设
+general	significance level	显著性水平
+general	selection bias	选择偏倚
+general	sampling bias	抽样偏倚
+general	confounding variable	混杂变量
+general	randomization	随机化
+general	replication	重复验证
+general	sensitivity analysis	敏感性分析
+general	robustness check	稳健性检验
+general	systematic error	系统误差
+general	random error	随机误差
+general	uncertainty	不确定性
+general	sampling frame	抽样框
+general	point estimate	点估计
+general	missing data	缺失数据
+general	outlier	离群值
+general	interquartile range	四分位距
+general	weighted mean	加权平均值
+general	correlation coefficient	相关系数
+general	degrees of freedom	自由度

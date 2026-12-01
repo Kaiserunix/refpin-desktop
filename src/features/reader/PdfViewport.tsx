@@ -39,6 +39,7 @@ export interface PdfViewportHandle {
     flashHighlight?: boolean,
     flashRect?: NormalizedRect,
   ) => { scrollTop: number; scrollLeft: number } | undefined;
+  syncToRectPassive?: (pageNumber: number, rect: NormalizedRect, blockOffset?: number) => void;
   getScrollTop: () => number;
   getFitWidthScale: () => number | undefined;
   getContainerElement?: () => HTMLDivElement | null;
@@ -57,6 +58,7 @@ export interface PdfViewportProps {
   activeMatch?: SearchMatch;
   showTranslationOverlay: boolean;
   translatedBlocksByPage?: Record<number, TranslatedBlock[]>;
+  streamingBlocks?: Record<string, string>;
   zonesByPage?: Record<number, PageLayoutZones>;
   assetsByPage?: Record<number, PaperAsset[]>;
   pinnedAssetKeys?: Set<string>;
@@ -97,6 +99,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     activeMatch,
     showTranslationOverlay,
     translatedBlocksByPage,
+    streamingBlocks,
     zonesByPage,
     assetsByPage,
     pinnedAssetKeys,
@@ -352,6 +355,40 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     [],
   );
 
+  const programmaticSyncUntilRef = useRef<number>(0);
+
+  const syncToRectPassive = useCallback(
+    (pageNumber: number, rect: NormalizedRect, blockOffset = 0) => {
+      const container = scrollRef.current;
+      if (!container) return;
+      const pageEl = container.querySelector<HTMLElement>(`[data-page="${pageNumber}"]`);
+      if (!pageEl) return;
+      const pageHeight = pageEl.offsetHeight || pageEl.getBoundingClientRect().height;
+      if (pageHeight <= 0) return;
+
+      const cRect = container.getBoundingClientRect();
+      const pRect = pageEl.getBoundingClientRect();
+      const pageOffset = pRect.top - cRect.top + container.scrollTop;
+      const clampedOffset = Math.max(0, Math.min(1, blockOffset));
+      const targetY = rect.y + clampedOffset * Math.max(0, rect.height);
+      const rawTop = pageOffset + targetY * pageHeight - 96;
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const nextTop = Math.max(0, Math.min(maxScroll, Math.round(rawTop)));
+
+      programmaticSyncUntilRef.current = performance.now() + 220;
+      lastScrollTopRef.current = nextTop;
+      zoomAnchorRef.current = null;
+      if (Math.abs(container.scrollTop - nextTop) >= 1) {
+        container.scrollTop = nextTop;
+      }
+      if (pageNumber !== lastPageRef.current) {
+        lastPageRef.current = pageNumber;
+        onPageChange(pageNumber);
+      }
+    },
+    [onPageChange],
+  );
+
   useEffect(() => {
     if (activeMatch && dims?.length) {
       scrollToPosition(activeMatch.pageNumber, activeMatch.rect);
@@ -362,6 +399,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
     ref,
     () => ({
       scrollToPosition,
+      syncToRectPassive,
       getScrollTop: () => scrollRef.current?.scrollTop ?? 0,
       getContainerElement: () => scrollRef.current,
       captureScrollAnchor,
@@ -373,7 +411,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
         return clampScale(Math.floor(((w - horizontalGutter) / widest) * 100) / 100);
       },
     }),
-    [scrollToPosition, dims, captureScrollAnchor],
+    [scrollToPosition, syncToRectPassive, dims, captureScrollAnchor],
   );
 
   const detectCurrentPage = useCallback(() => {
@@ -472,9 +510,13 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
         zoomAnchorRef.current = null;
       }
     }
+    if (performance.now() < programmaticSyncUntilRef.current) {
+      return;
+    }
     if (rafRef.current !== null) return;
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = null;
+      if (performance.now() < programmaticSyncUntilRef.current) return;
       detectCurrentPage();
       if (didInitialScroll.current && scrollRef.current) {
         onScrollTopChangeRef.current(scrollRef.current.scrollTop);
@@ -497,6 +539,15 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
       <div
         ref={scrollRef}
         data-pdf-viewer
+        onWheel={() => {
+          programmaticSyncUntilRef.current = 0;
+        }}
+        onPointerDown={() => {
+          programmaticSyncUntilRef.current = 0;
+        }}
+        onTouchStart={() => {
+          programmaticSyncUntilRef.current = 0;
+        }}
         onScroll={handleScroll}
         className="relative h-full w-full overflow-auto bg-paper-bg"
       >
@@ -525,6 +576,7 @@ export const PdfViewport = forwardRef<PdfViewportHandle, PdfViewportProps>(funct
                   flash={flash?.pageNumber === pageNumber ? flash : null}
                   showTranslationOverlay={showTranslationOverlay}
                   translatedBlocks={translatedBlocksByPage?.[pageNumber]}
+                  streamingBlocks={streamingBlocks}
                   figureRects={zonesByPage?.[pageNumber]?.figureRects}
                   pageAssets={assetsByPage?.[pageNumber]}
                   pinnedAssetKeys={pinnedAssetKeys}

@@ -31,7 +31,14 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type { ExplainTargetRequest, PaperTermRecord, TermLookupPayload } from '../../domain/desktop';
+import type {
+  AcademicDomain,
+  DomainCandidate,
+  ExplainTargetRequest,
+  PaperTermRecord,
+  TermLookupPayload,
+} from '../../domain/desktop';
+import { desktopAdapter } from '../../platform/desktopAdapter';
 import { glossaryPinId } from '../../engine/backlinks';
 import { getCachedPageLines, type CompactTextLine } from '../../engine/pageLinesCache';
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
@@ -69,6 +76,8 @@ export interface TermInspectorPaneProps {
   >;
   paperHash?: string | null;
   paperTitle?: string;
+  activeDomains?: DomainCandidate[];
+  onRetranslateTerm?: (term: string) => void;
   onJump: (pageNumber: number, rect?: NormalizedRect) => void;
   onPinGlossary?: (entry: GlossaryEntry) => void;
   onPinTerm?: (entry: GlossaryEntry) => void;
@@ -83,6 +92,17 @@ export interface TermMentionItem {
   snippet: string;
   source: 'glossary' | 'backlink' | 'translation' | 'lines';
 }
+
+const DOMAIN_LABEL_KEYS = {
+  nlp: 'terms.domain.nlp',
+  cv: 'terms.domain.cv',
+  physics: 'terms.domain.physics',
+  ee_power: 'terms.domain.ee_power',
+  econ_finance: 'terms.domain.econ_finance',
+  bio_pharma: 'terms.domain.bio_pharma',
+  math: 'terms.domain.math',
+  general: 'terms.domain.general',
+} as const satisfies Record<AcademicDomain, `terms.domain.${AcademicDomain}`>;
 
 const DEFAULT_PIN_RECT: NormalizedRect = { x: 0.08, y: 0.1, width: 0.24, height: 0.03 };
 const EMPTY_GLOSSARY_MAP: Record<string, GlossaryEntry> = {};
@@ -802,6 +822,8 @@ export function TermInspectorPane({
   backlinksMap,
   paperHash,
   paperTitle,
+  activeDomains,
+  onRetranslateTerm,
   onJump,
   onPinGlossary,
   onPinTerm,
@@ -956,6 +978,10 @@ export function TermInspectorPane({
     setLockEditorOpen(false);
   }, [activeTerm?.key, existingLockedTerm?.translation, activeTerm?.zh, offlineDef?.zh]);
 
+  const [saveToDomainMemory, setSaveToDomainMemory] = useState(true);
+  const activeDomain: AcademicDomain = activeDomains?.[0]?.domain ?? 'general';
+  const activeDomainLabel = t(DOMAIN_LABEL_KEYS[activeDomain]);
+
   const handleSaveLockedTerm = useCallback(() => {
     if (!resolvedTabId || !canonicalLockTerm) return;
     const trimmed = lockDraft.trim();
@@ -967,9 +993,42 @@ export function TermInspectorPane({
       locked: true,
       updatedAt: Date.now(),
     });
+    if (desktopAdapter.isDesktop() && saveToDomainMemory) {
+      void desktopAdapter
+        .upsertDomainTerm({
+          domain: activeDomain,
+          srcLang: 'en',
+          dstLang: profile.targetLang,
+          term: canonicalLockTerm,
+          translation: trimmed,
+          locked: true,
+        })
+        .catch(() => {});
+    }
     setLockEditorOpen(false);
-    showToast(t('terms.lockSaved', { term: canonicalLockTerm, translation: trimmed }));
-  }, [resolvedTabId, canonicalLockTerm, lockDraft, effectivePaperHash, showToast, t]);
+    showToast(
+      desktopAdapter.isDesktop() && saveToDomainMemory
+        ? t('terms.domainMemorySaved', {
+            term: canonicalLockTerm,
+            translation: trimmed,
+            domain: activeDomainLabel,
+          })
+        : t('terms.lockSaved', { term: canonicalLockTerm, translation: trimmed }),
+    );
+    onRetranslateTerm?.(canonicalLockTerm);
+  }, [
+    resolvedTabId,
+    canonicalLockTerm,
+    lockDraft,
+    effectivePaperHash,
+    saveToDomainMemory,
+    activeDomain,
+    activeDomainLabel,
+    profile.targetLang,
+    showToast,
+    t,
+    onRetranslateTerm,
+  ]);
 
   const handleUnlockTerm = useCallback(() => {
     if (!resolvedTabId || !canonicalLockTerm) return;
@@ -1732,6 +1791,17 @@ export function TermInspectorPane({
                         {t('common.save')}
                       </button>
                     </div>
+                    {desktopAdapter.isDesktop() && (
+                      <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px] text-[var(--paper-ink-2)]">
+                        <input
+                          type="checkbox"
+                          checked={saveToDomainMemory}
+                          onChange={(e) => setSaveToDomainMemory(e.target.checked)}
+                          className="h-3 w-3 accent-paper-gold"
+                        />
+                        <span>{t('terms.saveToDomainMemory', { domain: activeDomainLabel })}</span>
+                      </label>
+                    )}
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-[10.5px] leading-relaxed text-paper-muted">
                         {t('terms.lockHint')}

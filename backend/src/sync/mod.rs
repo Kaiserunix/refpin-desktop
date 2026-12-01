@@ -475,7 +475,7 @@ fn build_transfer(
     notes: bool,
     translations: bool,
 ) -> BackendResult<()> {
-    drop(crate::storage::SqliteStorage::open(target)?);
+    transfer::initialize_projection(target)?;
     if remote.exists() {
         transfer::merge_snapshot(remote, target, true, true, false)?;
     }
@@ -1387,6 +1387,7 @@ mod tests {
                     translation: translation.into(),
                     locked,
                     updated_at: updated,
+                    origin: None,
                 })
                 .unwrap();
         }
@@ -1776,6 +1777,81 @@ mod tests {
     }
 
     #[test]
+    fn domain_memory_notes_scope_preserves_deletions_and_excludes_standard_packs() {
+        let tmp = tempdir().unwrap();
+        let a = tmp.path().join("a.db");
+        let b = tmp.path().join("b.db");
+        create_db(&a, "paper", 1);
+        create_db(&b, "paper", 1);
+        let first = Connection::open(&a).unwrap();
+        let second = Connection::open(&b).unwrap();
+        first.execute_batch("INSERT INTO domain_terms(domain,src_lang,dst_lang,norm,term,translation,layer,locked,source_id,updated_at)
+            VALUES ('nlp','en','zh','custom','custom','my term','user',1,'private-source',100)").unwrap();
+        let target = tmp.path().join("folder");
+        let mut cfg = config(CloudSyncMode::Folder);
+        cfg.folder_path = target.to_string_lossy().into_owned();
+        let (engine, _) = engine();
+        cfg.sync_notes = false;
+        engine.sync_now(&a, &cfg).unwrap();
+        let count = |db: &Connection, table: &str, condition: &str| {
+            db.query_row(
+                &format!("SELECT count(*) FROM {table} WHERE {condition}"),
+                [],
+                |r| r.get::<_, usize>(0),
+            )
+            .unwrap()
+        };
+        let projection = || Connection::open(target.join(SNAPSHOT_FILE_NAME)).unwrap();
+        assert_eq!(count(&projection(), "domain_terms", "1"), 0);
+        cfg.sync_notes = true;
+        engine.sync_now(&a, &cfg).unwrap();
+        engine.sync_now(&b, &cfg).unwrap();
+        assert_eq!(
+            count(
+                &projection(),
+                "domain_terms",
+                "layer='user' AND source_id IS NULL"
+            ),
+            1
+        );
+        assert_eq!(count(&projection(), "domain_terms", "layer='standard'"), 0);
+        assert_eq!(count(&projection(), "glossary_packs", "1"), 0);
+        assert_eq!(
+            count(
+                &second,
+                "domain_terms",
+                "layer='user' AND translation='my term' AND locked"
+            ),
+            1
+        );
+        // Equal logical clocks converge on the deletion.
+        second
+            .execute_batch("UPDATE domain_terms SET deleted_at=100 WHERE layer='user'")
+            .unwrap();
+        engine.sync_now(&b, &cfg).unwrap();
+        engine.sync_now(&a, &cfg).unwrap();
+        assert_eq!(
+            count(&first, "domain_terms", "layer='user' AND deleted_at=100"),
+            1
+        );
+        first
+            .execute_batch(
+                "UPDATE domain_terms SET updated_at=101,deleted_at=NULL WHERE layer='user'",
+            )
+            .unwrap();
+        engine.sync_now(&a, &cfg).unwrap();
+        engine.sync_now(&b, &cfg).unwrap();
+        assert_eq!(
+            count(
+                &second,
+                "domain_terms",
+                "layer='user' AND deleted_at IS NULL"
+            ),
+            1
+        );
+    }
+
+    #[test]
     fn actual_upload_excludes_local_indexes_and_preserves_disabled_scopes() {
         let tmp = tempdir().unwrap();
         let a = tmp.path().join("a.db");
@@ -1788,8 +1864,8 @@ mod tests {
         local.execute("INSERT INTO kv VALUES('preferences.v1',?)", [r#"{"theme":"dark","folderPath":"C:/private-location","translateProfile":{"targetLang":"en","apiKey":"private-location"}}"#]).unwrap();
         local.execute_batch("UPDATE papers SET file_path='C:/private-location/doc.pdf';
         INSERT INTO pins(paper_hash,id,payload_json) VALUES('p','remote-note','{\"source\":{\"filePath\":\"C:/private-location/draft.pdf\"}}');
-        INSERT INTO paper_terms VALUES('p','locked','term',1,123),('p','unlocked','private',0,123);
-        INSERT INTO translations VALUES('p','block','provider','model','en','answer',123);
+        INSERT INTO paper_terms(paper_hash,term,translation,locked,updated_at) VALUES('p','locked','term',1,123),('p','unlocked','private',0,123);
+        INSERT INTO translations(paper_hash,block_hash,provider_key,model,target_lang,translated_text,updated_at) VALUES('p','block','provider','model','en','answer',123);
         INSERT INTO explanations VALUES('key','p','explanation',123);
         INSERT INTO paper_pages VALUES('p',1,'private-page-text','hash',1);
         INSERT INTO paper_pages_fts VALUES('private-page-text');

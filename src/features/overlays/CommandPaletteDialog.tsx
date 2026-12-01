@@ -794,11 +794,14 @@ export function CommandPaletteDialog({
 
   useEffect(() => {
     if (clampedIndex >= 0) {
-      itemRefs.current[clampedIndex]?.scrollIntoView({ block: 'nearest' });
+      itemRefs.current[clampedIndex]?.scrollIntoView?.({ block: 'nearest' });
     }
   }, [clampedIndex]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

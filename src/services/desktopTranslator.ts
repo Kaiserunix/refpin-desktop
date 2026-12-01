@@ -1,3 +1,10 @@
+import { partitionSections, translateSections } from '../engine/sectionPartition';
+import { glossaryCoverage, matchGlossary, paperMetadata, preparePolishEntries, uncoveredTerms, type SectionTranslationBlock } from '../engine/sectionGlossary';
+export { matchesTranslationTerm, type SectionTranslationBlock } from '../engine/sectionGlossary';
+import type { OutlineItem, RichSegment } from '../types/paper';
+import type { SchedulerRequest } from '../domain/intelligence';
+import type { DomainCandidate, TranslationCacheKey, TranslationRecord } from '../domain/desktop';
+import { extractSafeStreamingPrefix, hasExactAnchors } from './translationTokens';
 import type { GlossaryEntry } from '../types/paper';
 import type {
   OllamaModelInfo,
@@ -2370,7 +2377,7 @@ async function requestLlmTranslationContent(
     ? [
         'You are a publication-grade academic paper translator. Translate each value in the input JSON object into fluent, natural, scholarly Simplified Chinese.',
         'STRICT ZERO-ENGLISH-RESIDUE RULE: Translate ALL English prose words — including function words, determiners, connectives, prepositions, adjectives, verbs, nouns, section headings, hyphenated compounds, and caption tags like (left)/(right) — completely into Simplified Chinese. NEVER leave untranslated English words such as "the", "and", "two", "our", "while", "we", "it", "has", "for", "with", "from", "instead", "additive", "dot-product", or "gradients" inside Chinese sentences.',
-        'Keep ONLY the following tokens verbatim: placeholder anchors [[C0]], [[G0]], [[M0]] (never translate, rename, reorder, drop, or alter their brackets), citation markers like [14] / (Vaswani et al., 2017) / Fig. 2 / Table 1 / Eq. (3), mathematical symbols/variables/formulas, proper nouns and model/dataset/institution names (e.g. Transformer, BERT, ResNet, VGG, ImageNet, LIGO, ERCOT, Hanford, Livingston, Adam, ReLU, Softmax, NVIDIA), uppercase acronyms (BLEU, SGD, SNR, LMP), and scientific units (Hz, GW, MW, MWh, km, ms, Mpc, kg).',
+        'Keep ONLY the following tokens verbatim: placeholder anchors [[C0]], [[G0]], [[M0]] (never translate, rename, reorder, drop, or alter their brackets), citation markers like [14] / (Vaswani et al., 2017) / Fig. 2 / Table 1 / Eq. (3), mathematical symbols/variables/formulas, proper nouns and model/dataset/institution names (e.g. BERT, ResNet, VGG, ImageNet, LIGO, ERCOT, Hanford, Livingston, Adam, ReLU, Softmax, NVIDIA), uppercase acronyms (BLEU, SGD, SNR, LMP), and scientific units (Hz, GW, MW, MWh, km, ms, Mpc, kg).',
         'TYPOGRAPHY & COMPLETENESS: Use standard full-width Chinese punctuation (，。；：（）) in Chinese prose while preserving ASCII inside decimals (0.5), section numbers (3.2.1), formulas, and citations. Complete every sentence faithfully — NEVER truncate mid-sentence and NEVER repeat noun phrases.',
         'Return ONLY a valid JSON object with the exact same string keys ("0", "1", ...). Escape backslashes inside JSON strings. No markdown fences or commentary.',
       ]
@@ -2600,4 +2607,179 @@ export async function testDesktopTranslation(profile: TranslateProfile): Promise
       : ['We propose a simple network architecture based solely on attention mechanisms.'];
   const [out] = await translateBatchViaLlm(probe, profile);
   return out;
+}
+
+interface SectionTranslationRun {
+  profile: TranslateProfile;
+  paperHash: string;
+  title: string;
+  arxivCategory?: string;
+  abstractText?: string;
+  outline: OutlineItem[];
+  blocks: SectionTranslationBlock[];
+  generation: number;
+  signal: AbortSignal;
+  currentPage: () => number;
+  force?: (block: SectionTranslationBlock) => boolean;
+  trackRequest: (requestId: string, pages: ReadonlySet<number>) => () => void;
+  restore: (block: SectionTranslationBlock, encoded: string) => { text: string; segments: RichSegment[] };
+  onDomains: (domains: DomainCandidate[]) => void;
+  onPhase: (phase: 'terms' | 'streaming' | 'polishing') => void;
+  onPreview: (blockHash: string, text: string | null) => void;
+  onCommit: (block: SectionTranslationBlock, record: TranslationRecord) => void;
+}
+
+function readJsonList(value: string): unknown[] {
+  const parsed: unknown = JSON.parse(stripCodeFences(value));
+  if (!Array.isArray(parsed)) throw new Error('Expected a JSON array from the translation provider.');
+  return parsed;
+}
+
+type ScheduledChat = (taskKind: SchedulerRequest['taskKind'], system: string, payload: unknown,
+  options?: { priority?: number; onDelta?: (s: string) => void; requestId?: string }) => Promise<string>;
+
+async function freezeGlossary(run: SectionTranslationRun, chat: ScheduledChat) {
+  const metadataFields = paperMetadata(run);
+  const { title, abstractText, headings } = metadataFields;
+  const domains = await desktopAdapter.classifyPaperDomains(metadataFields);
+  run.signal.throwIfAborted();
+  run.onDomains(domains);
+  const toEnglish = run.profile.targetLang === 'en';
+  const key = { paperHash: run.paperHash, domains: domains.map(d => d.domain), srcLang: toEnglish ? 'zh' : 'en', dstLang: toEnglish ? 'en' : 'zh' };
+  let terms = await desktopAdapter.resolveGlossary(key);
+  const metadata = [title, abstractText, ...headings].join('\n').slice(0, 6000);
+  const { covered, needsExtraction } = glossaryCoverage(metadata, terms);
+  if (needsExtraction) {
+    const response = await chat('term_extract',
+      'Extract only uncovered technical terms that occur verbatim in the metadata. Exclude the supplied covered terms. Return a JSON array of up to 24 {term,translation} objects in the target language, or [].',
+      { metadata, covered: covered.slice(0, 100), targetLanguage: run.profile.targetLang }, { priority: 200 });
+    let changed = false;
+    for (const { term, translation } of uncoveredTerms(readJsonList(response), metadata, terms)) {
+      run.signal.throwIfAborted();
+      await desktopAdapter.upsertPaperTerm({ paperHash: run.paperHash, term, translation, locked: false, origin: 'llm', updatedAt: Date.now() });
+      changed = true;
+    }
+    if (changed) terms = await desktopAdapter.resolveGlossary(key);
+  }
+  const fingerprint = hashBlockText(JSON.stringify([key.domains, key.srcLang, key.dstLang,
+    [...terms].sort((a,b) => a.term.localeCompare(b.term, 'en'))]));
+  return { terms, fingerprint };
+}
+
+export async function runSectionTranslation(run: SectionTranslationRun) {
+  const { profile, signal } = run;
+  const cacheKey: TranslationCacheKey = { paperHash: run.paperHash, providerKey: providerCacheKey(profile),
+    model: profile.model, targetLang: profile.targetLang };
+  const chat: ScheduledChat = async (taskKind, system, payload, options = {}) => {
+    signal.throwIfAborted();
+    return desktopAdapter.schedulerExecute({
+      taskKind, endpoint: buildCompletionsEndpoint(profile.apiBaseUrl.trim() || DEFAULT_OLLAMA_BASE_URL),
+      provider: resolveProviderKind(profile), model: profile.model, paperHash: run.paperHash, generation: run.generation,
+      priority: options.priority ?? 5, stream: !!options.onDelta, polishMode: profile.polishMode ?? 'fast',
+      messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(payload) }],
+    }, signal, options.onDelta, profile.apiKey.trim() || undefined, options.requestId);
+  };
+  run.onPhase('terms');
+  const cache = await desktopAdapter.getTranslationRecords(cacheKey);
+  const { terms, fingerprint } = await freezeGlossary(run, chat);
+  signal.throwIfAborted();
+  run.onPhase('streaming');
+  const sections = partitionSections(run.blocks, run.outline);
+  let pending = run.blocks.length;
+
+  async function polishWindow(title: string, blocks: SectionTranslationBlock[]) {
+    const drafts = blocks.map(b => ({ blockHash: b.blockHash, source: b.tokenized.tokenizedText,
+      text: cache[b.blockHash].encodedText!, terms: matchGlossary(terms, b.text) }));
+    const response = await chat('section_polish',
+      'Review the drafts for terminology drift, awkward literal phrasing and coherence between paragraphs. Keep every anchor and locked term. Return only a minimal JSON patch array [{ "blockHash": "...", "text": "..." }] for changed blocks. Return [] if clean.',
+      { title, targetLanguage: profile.targetLang, drafts });
+    signal.throwIfAborted();
+    const entries = preparePolishEntries(readJsonList(response), blocks, cache, terms, run.restore);
+    const applied = await desktopAdapter.polishTranslations(cacheKey, fingerprint, entries);
+    signal.throwIfAborted();
+    const latest = applied ? undefined : await desktopAdapter.getTranslationRecords(cacheKey);
+    signal.throwIfAborted();
+    entries.forEach((entry, i) => {
+      const record = latest ? latest[entry.blockHash] : { ...cache[entry.blockHash], ...entry, stage: 'polished' as const };
+      if (record) {
+        cache[entry.blockHash] = record;
+        run.onCommit(blocks[i], record);
+      }
+    });
+  }
+
+  await translateSections(sections, {
+    currentPage: run.currentPage, concurrency: profile.concurrency, signal,
+    async translate(section, block, context, visible) {
+      const source = block.tokenized.tokenizedText;
+      let record = cache[block.blockHash];
+      const forced = run.force?.(block) === true;
+      const hit = record && (record.glossaryFingerprint === fingerprint || run.force && !forced)
+        && hasExactAnchors(source, record.encodedText ?? record.translatedText);
+      if (run.force && !forced && !hit) {
+        pending--;
+        return null;
+      }
+      if (!hit || forced) {
+        const legacy = cache[hashBlockText(source)] ?? cache[hashBlockText(block.text)];
+        let encoded = !forced && !record && legacy?.glossaryFingerprint === '' ? legacy.encodedText ?? legacy.translatedText : '';
+        if (!encoded || !hasExactAnchors(source, encoded)) {
+          let raw = '';
+          const requestId = crypto.randomUUID();
+          const release = run.trackRequest(requestId, new Set(section.blocks.map(b => b.pageNumber)));
+          try {
+            encoded = await chat('batch_translate',
+              'Translate the source paragraph faithfully into the target language. Return plain translated text only. Preserve every [[C#]], [[G#]], [[M#]] in order, exactly once, and use the supplied terminology. The previous pairs are context only.',
+              { source, targetLanguage: profile.targetLang, section: section.title, context,
+                terms: matchGlossary(terms, block.text, context.at(-1)?.source ?? '') }, {
+                priority: visible ? 220 : 80, requestId,
+                onDelta: profile.streamingTranslationEnabled === false ? undefined : delta => {
+                  if (signal.aborted) return;
+                  raw = delta ? raw + delta : '';
+                  const safe = extractSafeStreamingPrefix(raw);
+                  run.onPreview(block.blockHash, safe.replace(/\[\[([CMG])(\d+)\]\]/g, (_, kind: string, id: string) => {
+                    const index = Number(id);
+                    return (kind === 'M' ? block.tokenized.mathSpans[index] : kind === 'C'
+                      ? block.tokenized.citations[index]?.rawText : block.tokenized.glossaryMentions[index]?.term) ?? '';
+                  }));
+                },
+              });
+          } finally { release(); }
+        }
+        signal.throwIfAborted();
+        if (!encoded.trim() || !hasExactAnchors(source, encoded)) throw new Error('Incomplete translation or changed placeholder anchors.');
+        const translatedText = run.restore(block, encoded).text;
+        const revisions = await desktopAdapter.putTranslationDrafts(cacheKey, fingerprint,
+          [{ blockHash: block.blockHash, translatedText, encodedText: encoded }]);
+        if (!revisions[block.blockHash]) throw new Error('Missing SQLite draft revision.');
+        record = { stage: 'draft', baseHash: revisions[block.blockHash], translatedText,
+          encodedText: encoded, glossaryFingerprint: fingerprint, reviewedAt: null };
+        cache[block.blockHash] = record;
+      }
+      signal.throwIfAborted();
+      run.onCommit(block, record);
+      run.onPreview(block.blockHash, null);
+      if (--pending === 0 && profile.polishMode !== 'off') run.onPhase('polishing');
+      return { source: block.text, target: record.translatedText };
+    },
+    async review(section) {
+      if (profile.polishMode === 'off' || section.blocks.some(b => !cache[b.blockHash]) ||
+        run.force && !section.blocks.some(run.force)) return;
+      let window: SectionTranslationBlock[] = [];
+      let chars = 0;
+      for (const block of section.blocks) {
+        const rec = cache[block.blockHash];
+        if (rec.stage === 'polished' || rec.glossaryFingerprint !== fingerprint || run.force && !run.force(block)) continue;
+        const size = block.tokenized.tokenizedText.length + (rec.encodedText?.length ?? 0);
+        if (window.length && (chars + size > 9000 || window.length >= 12)) {
+          await polishWindow(section.title, window);
+          window = [];
+          chars = 0;
+        }
+        window.push(block);
+        chars += size;
+      }
+      if (window.length) await polishWindow(section.title, window);
+    },
+  });
 }

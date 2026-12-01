@@ -826,3 +826,60 @@ describe('useDesktopTranslation tab preservation, parsePaper reconciliation & fa
     });
   });
 });
+
+it('publishes desktop block previews and only advances page and polish counts after SQLite acknowledges the draft', async () => {
+  const doc = { numPages: 1, getOutline: async () => [], getMetadata: async () => ({ info: { Title: 'Transformer study' } }) };
+  vi.spyOn(pdfParagraphs, 'extractPdfPageBlocks').mockResolvedValue([{
+    id: 'paragraph', pageNumber: 1, text: 'A transformer winding.',
+    rect: { x: 0, y: 0, width: 1, height: 0.2 }, isHeading: false, isCaption: false, lineCount: 1,
+  }]);
+  vi.spyOn(desktopAdapter, 'isDesktop').mockReturnValue(true);
+  const classify = vi.spyOn(desktopAdapter, 'classifyPaperDomains')
+    .mockResolvedValue([{ domain: 'ee_power', confidence: 0.8 }]);
+  vi.spyOn(desktopAdapter, 'getTranslationRecords').mockResolvedValue({});
+  vi.spyOn(desktopAdapter, 'resolveGlossary').mockResolvedValue([]);
+  vi.spyOn(desktopAdapter, 'schedulerExecute').mockImplementation(async (request, _signal, delta) => {
+    if (request.taskKind !== 'batch_translate') return '[]';
+    delta?.('变压');
+    return '变压器绕组。';
+  });
+  let rejectWrite!: (reason: Error) => void;
+  vi.spyOn(desktopAdapter, 'putTranslationDrafts')
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectWrite = reject; }))
+    .mockImplementation(async (_key, _fingerprint, [draft]) => ({ [draft.blockHash]: 'revision' }));
+  const polish = vi.spyOn(desktopAdapter, 'polishTranslations').mockResolvedValue(true);
+  const profile = { ...DEFAULT_TRANSLATE_PROFILE, apiKey: 'test' };
+  const props: UseDesktopTranslationParams = {
+    tabId: 'desktop', pdfDoc: doc as unknown as PDFDocumentProxy, numPages: 1, currentPage: 1,
+    paperHash: 'hash', paperTitle: 'paper', profile, glossaryMap: {}, mode: 'split',
+  };
+  let controller!: ReturnType<typeof useDesktopTranslation>;
+  function Harness() {
+    controller = useDesktopTranslation(props);
+    return null;
+  }
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => { root.render(createElement(Harness)); });
+    const hash = controller.blocksByPage[1][0].blockHash!;
+    expect(classify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Transformer study' }));
+    expect(controller.pipelinePhase).toBe('streaming');
+    expect(controller.streamingBlocks[hash]).toBe('变压');
+    expect(controller.draftCount).toBe(0);
+    expect(controller.donePages).toBe(0);
+    await act(async () => { rejectWrite(new Error('database full')); });
+    expect(controller.error).toContain('database full');
+    expect(controller.streamingBlocks).toEqual({});
+    expect(controller.blocksByPage[1][0].translated).toBeUndefined();
+    expect(polish).not.toHaveBeenCalled();
+    await act(async () => { await controller.retranslateBlocksForTerm('Transformer'); });
+    expect(controller.pipelinePhase).toBe('done');
+    expect(controller.donePages).toBe(1);
+    expect(controller.activeDomains[0].domain).toBe('ee_power');
+    expect(controller.blocksByPage[1][0].translated).toContain('变压器绕组');
+    expect(controller.polishedCount).toBe(1);
+    expect(controller.draftCount).toBe(0);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});

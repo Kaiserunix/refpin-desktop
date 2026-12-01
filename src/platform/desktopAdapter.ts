@@ -7,6 +7,8 @@ import type {
   PinnedItem,
 } from '../types/paper';
 import type {
+  AcademicDomain, DomainCandidate, DomainTerm, DomainTermKey, GlossaryPack, GlossarySyncReport, GlossaryTerm,
+  TranslationCacheKey, TranslationDraft, TranslationRecord,
   ArchiveBackupPayload,
   ArchiveBackupTranslation,
   CloudSyncConfig,
@@ -32,6 +34,7 @@ import type {
   ScholarSearchResponse,
   SseChunkPayload,
   SyncReport,
+  Theme,
   WindowDragDropEvent,
 } from '../domain/desktop';
 import {
@@ -98,6 +101,12 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 }
 
+async function currentDesktopWindow() {
+  if (!isTauriRuntime()) return;
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  return getCurrentWindow();
+}
+
 const syncableCommands = new Set([
   'db_upsert_paper',
   'db_delete_paper',
@@ -106,6 +115,10 @@ const syncableCommands = new Set([
   'save_canvas',
   'delete_canvas_entities',
   'db_put_translations',
+  'db_put_translation_drafts',
+  'db_polish_translations',
+  'terminology_upsert_domain_term',
+  'terminology_delete_domain_term',
   'db_clear_translations',
   'db_put_explanation',
   'db_import_archive',
@@ -445,12 +458,73 @@ function mimeTypeForExportExt(ext: string): string {
 
 export const desktopAdapter = {
   isDesktop: isTauriRuntime,
-  async schedulerExecute(request: SchedulerRequest, signal?: AbortSignal, onDelta?: (delta: string) => void, draftKey?: string) {
+  async setWindowChromeTheme(theme: Theme): Promise<void> {
+    if (isTauriRuntime()) await tauriInvoke<void>('window_set_chrome_theme', { theme });
+  },
+  async minimizeWindow(): Promise<void> {
+    await (await currentDesktopWindow())?.minimize();
+  },
+  async toggleMaximizeWindow(): Promise<void> {
+    await (await currentDesktopWindow())?.toggleMaximize();
+  },
+  async isWindowMaximized(): Promise<boolean> {
+    return (await currentDesktopWindow())?.isMaximized() ?? false;
+  },
+  async startWindowDragging(): Promise<void> {
+    await (await currentDesktopWindow())?.startDragging();
+  },
+  async closeWindow(): Promise<void> {
+    await (await currentDesktopWindow())?.close();
+  },
+  async onWindowResized(cb: () => void): Promise<() => void> {
+    return (await currentDesktopWindow())?.onResized(cb) ?? (() => {});
+  },
+  classifyPaperDomains: (args: { arxivCategory?: string; title: string; abstractText?: string; headings?: string[] }) =>
+    tauriInvoke<DomainCandidate[]>('terminology_classify_paper', args),
+  async resolveGlossary(args: { paperHash: string; domains: AcademicDomain[]; srcLang: string; dstLang: string }) {
+    await Promise.all([flushScope('terms.' + args.paperHash), flushScope('domainTerms')]);
+    return tauriInvoke<GlossaryTerm[]>('terminology_resolve_glossary', args);
+  },
+  async listDomainTerms(key: DomainTermKey) {
+    await flushScope('domainTerms');
+    return tauriInvoke<DomainTerm[]>('terminology_list_domain_terms', { ...key });
+  },
+  upsertDomainTerm: (term: DomainTermKey & { term: string; translation: string; locked: boolean }) =>
+    orderedWrite('domainTerms', () => tauriInvoke<void>('terminology_upsert_domain_term', { ...term })),
+  deleteDomainTerm: (term: DomainTermKey & { term: string }) =>
+    orderedWrite('domainTerms', () => tauriInvoke<void>('terminology_delete_domain_term', { ...term })),
+  async syncAllPacks(args?: { mirrorUrl?: string }): Promise<GlossarySyncReport> {
+    if (!isTauriRuntime()) {
+      return { status: 'source_unavailable', updatedDomains: [], totalTerms: 0, checkedAt: Date.now(), packs: [] };
+    }
+    return tauriInvoke<GlossarySyncReport>('terminology_sync_all_packs', args ?? {});
+  },
+  listPacks: () => tauriInvoke<GlossaryPack[]>('terminology_list_packs'),
+  installPack: (args: { domain: AcademicDomain; mirrorUrl?: string }) => tauriInvoke<GlossaryPack>('terminology_install_pack', args),
+  async getTranslationRecords(key: TranslationCacheKey) {
+    await flushScope('translations');
+    return tauriInvoke<Record<string, TranslationRecord>>('db_get_translation_records', { ...key });
+  },
+  async putTranslationDrafts(key: TranslationCacheKey, glossaryFingerprint: string, entries: TranslationDraft[]) {
+    let revisions!: Record<string, string>;
+    await orderedWrite('translations', async () => {
+      revisions = await tauriInvoke<Record<string, string>>('db_put_translation_drafts', { ...key, glossaryFingerprint, entries });
+    });
+    return revisions;
+  },
+  async polishTranslations(key: TranslationCacheKey, glossaryFingerprint: string, entries: (TranslationDraft & { baseHash: string })[]) {
+    let applied = false;
+    await orderedWrite('translations', async () => {
+      applied = await tauriInvoke<boolean>('db_polish_translations', { ...key, glossaryFingerprint, entries });
+    });
+    return applied;
+  },
+  schedulerSetPriority: (requestId: string, priority: number) => tauriInvoke<void>('llm_scheduler_set_priority', { requestId, priority }),
+  async schedulerExecute(request: SchedulerRequest, signal?: AbortSignal, onDelta?: (delta: string) => void, draftKey?: string, requestId = createRequestId()) {
     const { Channel } = await import('@tauri-apps/api/core');
     let finished = false;
     const channel = onDelta ? new Channel<string>(delta => { if (!finished && !signal?.aborted) onDelta(delta); }) : undefined;
     signal?.throwIfAborted();
-    const requestId = createRequestId();
     const cancel = () => { void desktopAdapter.cancelRequest(requestId).catch(() => {}); };
     signal?.addEventListener('abort', cancel, { once: true });
     try {
@@ -1189,11 +1263,14 @@ export const desktopAdapter = {
     const profile = rawPrefs?.translateProfile;
     const preferences = rawPrefs ? {
       theme: rawPrefs.theme, autoSyncEnabled: rawPrefs.autoSyncEnabled,
+      windowChromeStyle: rawPrefs.windowChromeStyle,
       keepFigureColor: rawPrefs.keepFigureColor, readingRulerEnabled: rawPrefs.readingRulerEnabled,
       scholarLookupEnabled: rawPrefs.scholarLookupEnabled,
       translateProfile: profile && {
         targetLang: profile.targetLang, model: profile.model, concurrency: profile.concurrency,
         providerKind: profile.providerKind, useGlossaryPrompt: profile.useGlossaryPrompt,
+        glossaryAutoUpdate: profile.glossaryAutoUpdate,
+        polishMode: profile.polishMode, streamingTranslationEnabled: profile.streamingTranslationEnabled,
         stressFactor: profile.stressFactor, rubyTermMode: profile.rubyTermMode,
       },
     } : undefined;

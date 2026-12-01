@@ -6,7 +6,13 @@ mod downloads;
 mod http;
 mod intelligence;
 mod library;
+mod terminology;
 mod updater;
+mod window_chrome;
+
+#[cfg(all(test, target_env = "msvc"))]
+#[link(name = "resource", kind = "dylib")]
+extern "C" {}
 
 use commands::LaunchFiles;
 use db::Database;
@@ -136,6 +142,13 @@ pub fn run() {
             );
             let vault: Arc<dyn CredentialVault> = Arc::new(OsKeyringVault::new());
             migrate_legacy_kv_credentials(&storage, vault.as_ref())?;
+            let prefs = library::config::<Value>(&storage, PREFS_KV_KEY)?;
+            if let Some(window) = app.get_webview_window("main") {
+                window_chrome::apply_window_chrome(
+                    &window,
+                    prefs["theme"].as_str().unwrap_or("light"),
+                );
+            }
 
             let pdf_cache = Arc::new(DiskPdfCacheManager::new());
             let sync_engine: Arc<dyn SyncEngine> = Arc::new(
@@ -168,6 +181,13 @@ pub fn run() {
                 },
             ));
             app.manage(IndexGate::default());
+            if prefs["translateProfile"]["glossaryAutoUpdate"].as_bool() != Some(false) {
+                let db = Arc::clone(&storage);
+                let mirror = prefs["translateProfile"]["glossaryPackMirrorUrl"].as_str().map(str::to_owned);
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = refpin_backend::terminology::packs::sync_all_packs(&db, mirror.as_deref());
+                });
+            }
             app.manage(storage);
             app.manage(vault);
             app.manage(pdf_cache);
@@ -186,10 +206,20 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            window_chrome::window_set_chrome_theme,
             updater::updater_check,
             updater::updater_install,
             diagnostics::diagnostics_export_bundle,
             intelligence::llm_scheduler_execute,
+            intelligence::llm_scheduler_set_priority,
+            terminology::terminology_classify_paper,
+            terminology::terminology_resolve_glossary,
+            terminology::terminology_list_domain_terms,
+            terminology::terminology_upsert_domain_term,
+            terminology::terminology_delete_domain_term,
+            terminology::terminology_list_packs,
+            terminology::terminology_install_pack,
+            terminology::terminology_sync_all_packs,
             intelligence::llm_scheduler_status,
             intelligence::llm_scheduler_pause,
             intelligence::llm_scheduler_resume,
@@ -239,6 +269,9 @@ pub fn run() {
             commands::db_save_pins,
             commands::db_save_highlights,
             commands::db_get_translations,
+            commands::db_get_translation_records,
+            commands::db_put_translation_drafts,
+            commands::db_polish_translations,
             commands::db_put_translations,
             commands::db_clear_translations,
             commands::db_get_explanation,
@@ -431,6 +464,7 @@ mod tests {
                 translation: "变换器".to_string(),
                 locked: true,
                 updated_at: 2000,
+                origin: None,
             })
             .unwrap();
         assert_eq!(storage.list_paper_terms("h-shared").unwrap().len(), 1);

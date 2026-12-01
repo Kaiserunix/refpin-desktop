@@ -16,6 +16,7 @@ import { OverlayRichText } from './OverlayRichText';
 
 export interface OverlayBlockViewProps {
   block: TranslatedBlock;
+  streamingText?: string;
   pageWidth: number;
   pageHeight: number;
   maxBottom?: number;
@@ -324,6 +325,7 @@ function estimateStage1Typography(params: {
 
 export const OverlayBlockView = memo(function OverlayBlockView({
   block,
+  streamingText,
   pageWidth,
   pageHeight,
   maxBottom,
@@ -373,9 +375,11 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   const rawBottom = slotTop + slot.height * pageHeight + padTop + padBottom;
   const slotH = Math.max(10, Math.min(maxAllowedBottom, rawBottom) - slotTop);
 
-  const hasTranslated = Boolean(block.translated);
+  const isStreaming = Boolean(streamingText && streamingText.length > 0);
+  const displayText = isStreaming ? streamingText! : (block.translated ?? block.text);
+  const hasTranslated = Boolean(block.translated || isStreaming);
   const hasErrorOnly = Boolean(block.error && !hasTranslated);
-  const hasSegments = Boolean(block.segments?.length);
+  const hasSegments = Boolean(!isStreaming && block.segments?.length);
 
   // Fallback trailing citation chips when plain translated text lacks structured RichSegment[]
   const trailingCitations = useMemo(() => {
@@ -384,7 +388,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
   }, [hasSegments, hasTranslated, citations, block.rect]);
 
   const { visualUnits, mathUnits, rubyCount, citationCount, rubySignature } = useMemo(() => {
-    if (block.segments?.length) {
+    if (!isStreaming && block.segments?.length) {
       let total = 0;
       let mathTotal = 0;
       let count = 0;
@@ -441,7 +445,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         rubySignature: `${rubyTermMode}:${count}:${rtChars}`,
       };
     }
-    let total = measureVisualEmUnits(block.translated ?? block.text);
+    let total = measureVisualEmUnits(displayText) + (isStreaming ? 0.6 : 0);
     for (const cite of trailingCitations) {
       total += measureVisualEmUnits(cite.rawText) * 0.9 + 0.9;
     }
@@ -453,9 +457,9 @@ export const OverlayBlockView = memo(function OverlayBlockView({
       rubySignature: `${rubyTermMode}:0:0`,
     };
   }, [
+    isStreaming,
+    displayText,
     block.segments,
-    block.translated,
-    block.text,
     isEffectiveHeading,
     rubyTermMode,
     trailingCitations,
@@ -505,7 +509,8 @@ export const OverlayBlockView = memo(function OverlayBlockView({
     ],
   );
 
-  const fitKey = `${block.id}|${slotW.toFixed(1)}x${slotH.toFixed(1)}|${(block.translated ?? '').length}|${block.segments?.length ?? 0}|${rubySignature}|${trailingCitations.length}|${canonicalTarget.fontSize.toFixed(2)}@${canonicalTarget.lineHeight.toFixed(2)}`;
+  const streamFitBucket = isStreaming ? Math.floor((streamingText?.length ?? 0) / 18) : -1;
+  const fitKey = `${block.id}|${slotW.toFixed(1)}x${slotH.toFixed(1)}|${(block.translated ?? '').length}|s${streamFitBucket}|${block.segments?.length ?? 0}|${rubySignature}|${trailingCitations.length}|${canonicalTarget.fontSize.toFixed(2)}@${canonicalTarget.lineHeight.toFixed(2)}`;
   const [solvedFit, setSolvedFit] = useState<FitSolution | null>(null);
 
   // Stage 2: Synchronous DOM layout measurement refinement to guarantee zero clipping/overflow
@@ -865,8 +870,8 @@ export const OverlayBlockView = memo(function OverlayBlockView({
         )}
       >
         <OverlayRichText
-          text={block.translated ?? block.text}
-          segments={block.segments}
+          text={displayText}
+          segments={isStreaming ? undefined : block.segments}
           rubyTermMode={rubyTermMode}
           isHeading={isEffectiveHeading}
           blockContext={blockContext}
@@ -875,6 +880,7 @@ export const OverlayBlockView = memo(function OverlayBlockView({
           onMentionClick={onMentionClick}
           onTermClick={onTermClick}
         />
+        {isStreaming && <span className="refpin-stream-caret" aria-hidden="true" />}
         {trailingCitations.length > 0 && (
           <span className="ml-1 inline-flex flex-wrap items-baseline gap-0.5 align-baseline">
             {trailingCitations.map((cite) => (

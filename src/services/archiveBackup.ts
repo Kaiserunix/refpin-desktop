@@ -350,6 +350,10 @@ function validateTranslateProfile(raw: unknown): Partial<TranslateProfile> {
     if (!isFiniteNumber(raw.concurrency)) throw new LocalizedError(message('backup.invalid'));
     result.concurrency = Math.min(5, Math.max(1, Math.round(raw.concurrency)));
   }
+  if (raw.glossaryAutoUpdate !== undefined) {
+    if (typeof raw.glossaryAutoUpdate !== 'boolean') throw new LocalizedError(message('backup.invalid'));
+    result.glossaryAutoUpdate = raw.glossaryAutoUpdate;
+  }
   if (raw.useGlossaryPrompt !== undefined) {
     if (typeof raw.useGlossaryPrompt !== 'boolean') {
       throw new LocalizedError(message('backup.invalid'));
@@ -380,6 +384,10 @@ function validatePreferences(
       throw new LocalizedError(message('backup.invalid'));
     }
     prefs.theme = source.theme as Theme;
+  }
+
+  if (source.windowChromeStyle === 'windows' || source.windowChromeStyle === 'mac') {
+    prefs.windowChromeStyle = source.windowChromeStyle;
   }
 
   for (const boolKey of [

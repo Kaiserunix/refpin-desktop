@@ -113,8 +113,10 @@ export function LandingView({
   const [openingRemote, setOpeningRemote] = useState(false);
   const [libraryHits, setLibraryHits] = useState<FullTextSearchHit[]>([]);
   const [searchingLibrary, setSearchingLibrary] = useState(false);
+  const [localSearchError, setLocalSearchError] = useState<string | null>(null);
 
   const [searchScope, setSearchScope] = useState<'local' | 'online'>('local');
+  const [manualLocalLock, setManualLocalLock] = useState(false);
   const [onlineSort, setOnlineSort] = useState<ScholarSortMode>('relevance');
   const [onlineHits, setOnlineHits] = useState<ScholarPaperHit[]>([]);
   const [searchingOnline, setSearchingOnline] = useState(false);
@@ -496,14 +498,17 @@ export function LandingView({
     return () => window.removeEventListener('refpin:focus-landing-search', onFocusSpotlight);
   }, []);
 
-  // Reset manual scope override & active highlight whenever query changes
+  // Invalidate active highlight & stale OA flags whenever query changes, preserving explicit Local lock
   useEffect(() => {
-    userPickedScopeRef.current = false;
     setActiveResultIdx(-1);
     setConfirmedNoOaIds({});
     if (isDoiInput) {
+      userPickedScopeRef.current = false;
+      setManualLocalLock(false);
       setSearchScope('online');
     } else if (!remoteInput.trim()) {
+      userPickedScopeRef.current = false;
+      setManualLocalLock(false);
       setSearchScope('local');
     }
   }, [remoteInput, isDoiInput]);
@@ -513,17 +518,20 @@ export function LandingView({
     const trimmed = remoteInput.trim();
     if (!trimmed || isUrlOrArxivInput || isDoiInput) {
       setLibraryHits([]);
+      setLocalSearchError(null);
       setSearchingLibrary(false);
       return;
     }
     let cancelled = false;
     setSearchingLibrary(true);
+    setLocalSearchError(null);
     const timer = window.setTimeout(() => {
       void desktopAdapter
         .searchLibrary(trimmed, 10)
         .then((hits) => {
           if (!cancelled) {
             setLibraryHits(hits);
+            setLocalSearchError(null);
             setSearchingLibrary(false);
             if (!userPickedScopeRef.current) {
               if (hits.length > 0) {
@@ -537,6 +545,7 @@ export function LandingView({
         .catch(() => {
           if (!cancelled) {
             setLibraryHits([]);
+            setLocalSearchError(t('landing.localSearchFailed'));
             setSearchingLibrary(false);
           }
         });
@@ -545,7 +554,7 @@ export function LandingView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [remoteInput, isUrlOrArxivInput, isDoiInput, academicSearchConfig.enabled]);
+  }, [remoteInput, isUrlOrArxivInput, isDoiInput, academicSearchConfig.enabled, t]);
 
   const executeOnlineSearch = useCallback(
     (queryText: string, mode: 'auto' | 'keywords' | 'doi', sort: ScholarSortMode) => {
@@ -587,12 +596,14 @@ export function LandingView({
   // Concurrent multi-source online academic search (450ms debounce for keywords, 220ms for DOI)
   useEffect(() => {
     const trimmed = remoteInput.trim();
+    // Immediately invalidate any slower in-flight request before the new debounce window starts
+    onlineReqSeqRef.current += 1;
     if (
       !academicSearchConfig.enabled ||
+      manualLocalLock ||
       isUrlOrArxivInput ||
       (!isDoiInput && trimmed.length < 2)
     ) {
-      onlineReqSeqRef.current += 1;
       setOnlineHits([]);
       setSearchingOnline(false);
       setOnlineError(null);
@@ -602,6 +613,7 @@ export function LandingView({
 
     const delayMs = isDoiInput ? 220 : 450;
     const mode = isDoiInput ? 'doi' : 'keywords';
+    setOnlineHits([]);
     setSearchingOnline(true);
     const timer = window.setTimeout(() => {
       executeOnlineSearch(trimmed, mode, onlineSort);
@@ -612,6 +624,7 @@ export function LandingView({
     };
   }, [
     remoteInput,
+    manualLocalLock,
     isUrlOrArxivInput,
     isDoiInput,
     onlineSort,
@@ -678,12 +691,12 @@ export function LandingView({
           }
         }
       } catch {
-        setConfirmedNoOaIds((prev) => ({ ...prev, [hit.id]: true }));
+        setRemoteError(t('landing.oaCheckFailed'));
       } finally {
         setResolvingOaIds((prev) => ({ ...prev, [hit.id]: false }));
       }
     },
-    [academicSearchConfig.contactEmail, handleOpenOnlinePdf, resolvingOaIds],
+    [academicSearchConfig.contactEmail, handleOpenOnlinePdf, resolvingOaIds, t],
   );
 
   const handleOpenExternal = useCallback(async (url: string) => {
@@ -948,6 +961,7 @@ export function LandingView({
                       tabIndex={searchScope === 'local' ? 0 : -1}
                       onClick={() => {
                         userPickedScopeRef.current = true;
+                        setManualLocalLock(true);
                         setSearchScope('local');
                         setActiveResultIdx(-1);
                       }}
@@ -955,6 +969,7 @@ export function LandingView({
                         if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
                           ev.preventDefault();
                           userPickedScopeRef.current = true;
+                          setManualLocalLock(false);
                           setSearchScope('online');
                           setActiveResultIdx(-1);
                           document.getElementById(onlineTabId)?.focus();
@@ -983,6 +998,7 @@ export function LandingView({
                     tabIndex={searchScope === 'online' ? 0 : -1}
                     onClick={() => {
                       userPickedScopeRef.current = true;
+                      setManualLocalLock(false);
                       setSearchScope('online');
                       setActiveResultIdx(-1);
                     }}
@@ -1059,6 +1075,10 @@ export function LandingView({
                     <p className="inline-flex items-center gap-1.5 px-2 py-2.5 text-xs text-paper-muted">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-paper-gold" aria-hidden="true" />
                       {t('landing.librarySearching')}
+                    </p>
+                  ) : localSearchError ? (
+                    <p role="alert" className="px-2 py-2 text-xs text-paper-goldtext">
+                      {localSearchError}
                     </p>
                   ) : !searchingLibrary && libraryHits.length === 0 ? (
                     <p className="px-2 py-2 text-xs text-paper-muted">{t('landing.libraryNoHits')}</p>

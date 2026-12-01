@@ -663,12 +663,23 @@ export default function App() {
 
       if ((event.ctrlKey || event.metaKey) && !event.altKey) {
         const key = event.key.toLowerCase();
+        const overlay = useOverlayStore.getState();
+        const modalOpen =
+          overlay.paletteOpen ||
+          overlay.shortcutsOpen ||
+          overlay.backupOpen ||
+          overlay.translateSettingsOpen ||
+          Boolean(overlay.lightboxItem) ||
+          Boolean(overlay.explainRequest) ||
+          Boolean(typeof document !== 'undefined' && document.querySelector('dialog[open]'));
         if (!event.shiftKey && key === 'o') {
+          if (modalOpen) return;
           event.preventDefault();
           void handleOpenLocalPicker();
           return;
         }
         if (!event.shiftKey && key === 'w' && activeTabId) {
+          if (modalOpen || isEditableElement(event.target)) return;
           event.preventDefault();
           closeTab(activeTabId);
           return;
@@ -680,7 +691,6 @@ export default function App() {
         }
         if (!event.shiftKey && event.key === ',') {
           event.preventDefault();
-          const overlay = useOverlayStore.getState();
           if (overlay.paletteOpen) overlay.setPaletteOpen(false);
           if (overlay.shortcutsOpen) overlay.setShortcutsOpen(false);
           if (overlay.backupOpen) overlay.setBackupOpen(false);
@@ -691,6 +701,7 @@ export default function App() {
           return;
         }
         if (event.key === 'Tab') {
+          if (modalOpen) return;
           const { tabs: currentTabs, activeTabId: curId, activateTab } = useTabsStore.getState();
           if (currentTabs.length > 1) {
             event.preventDefault();

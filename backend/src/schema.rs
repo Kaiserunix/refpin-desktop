@@ -124,6 +124,8 @@ pub struct PaperTermRecordDto {
     pub translation: String,
     pub locked: bool,
     pub updated_at: i64,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

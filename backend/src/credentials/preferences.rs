@@ -74,6 +74,9 @@ pub fn portable(prefs: &Value) -> Value {
             "scholarLookupEnabled",
         ],
     );
+    if let Some(style @ ("windows" | "mac")) = prefs["windowChromeStyle"].as_str() {
+        out.insert("windowChromeStyle".into(), Value::from(style));
+    }
     for (key, allowed) in [
         (
             "translateProfile",
@@ -83,6 +86,9 @@ pub fn portable(prefs: &Value) -> Value {
                 "targetLang",
                 "concurrency",
                 "useGlossaryPrompt",
+                "glossaryAutoUpdate",
+                "polishMode",
+                "streamingTranslationEnabled",
                 "stressFactor",
                 "rubyTermMode",
             ][..],

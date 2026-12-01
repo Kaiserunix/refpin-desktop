@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import {
   AlertCircle,
   Check,
@@ -25,7 +34,7 @@ import type {
 import type { TranslatedBlock } from '../../engine/pdfParagraphs';
 import { useI18n } from '../../i18n';
 import { desktopAdapter } from '../../platform/desktopAdapter';
-import { probeOllamaModels } from '../../services/desktopTranslator';
+import { isProfileReadyForTranslation, probeOllamaModels } from '../../services/desktopTranslator';
 import { resolveTermDisplayStyle } from '../../services/termDefinitions';
 import type { DesktopTranslationController } from '../../services/useDesktopTranslation';
 import { useLayoutStore } from '../../state/layoutStore';
@@ -46,6 +55,7 @@ export interface BilingualSidePaneProps {
     clearCacheAndRetranslate?: () => Promise<void> | void;
   };
   onJumpToRect: (pageNumber: number, rect: NormalizedRect) => void;
+  onPassiveSyncToPdf?: (pageNumber: number, rect: NormalizedRect, blockOffset: number) => void;
   onOpenSettings: () => void;
   tabId?: string;
   paperHash?: string | null;
@@ -80,17 +90,6 @@ function blockHasRubySegments(block: TranslatedBlock, mode: RubyTermMode): boole
   });
 }
 
-function isLocalEndpoint(url: string): boolean {
-  return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(url.trim());
-}
-
-function isProfileReady(profile: TranslateProfile): boolean {
-  if (profile.providerKind === 'deterministic_eval') return true;
-  if (!profile.apiBaseUrl.trim() || !profile.model.trim()) return false;
-  if (profile.providerKind === 'ollama') return true;
-  return isLocalEndpoint(profile.apiBaseUrl) || Boolean(profile.apiKey.trim());
-}
-
 function formatProviderBadge(
   profile: TranslateProfile,
   t: ReturnType<typeof useI18n>['t'],
@@ -116,6 +115,7 @@ export function BilingualSidePane({
   className,
   translation,
   onJumpToRect,
+  onPassiveSyncToPdf,
   onOpenSettings,
   tabId,
   paperHash,
@@ -129,20 +129,50 @@ export function BilingualSidePane({
   const storeWidth = useLayoutStore((s) => s.bilingualWidth);
   const resolvedWidth = width ?? storeWidth;
   const profile = usePreferencesStore((s) => s.translateProfile);
+  const credentialStatus = usePreferencesStore((s) => s.credentialStatus);
   const rubyTermMode = usePreferencesStore((s) => s.translateProfile.rubyTermMode ?? 'smart');
   const setTranslateProfile = usePreferencesStore((s) => s.setTranslateProfile);
   const showToast = useOverlayStore((s) => s.showToast);
 
-  const { blocksByPage, donePages, running, error, retryBlock, resume, stop } = translation;
-  const pageBlocks: TranslatedBlock[] = useMemo(
-    () => blocksByPage[currentPage] ?? [],
-    [blocksByPage, currentPage],
-  );
+  const { blocksByPage, streamingBlocks, donePages, running, error, retryBlock, resume, stop } =
+    translation;
+  const renderedPages = useMemo(() => {
+    const pages = Object.keys(blocksByPage)
+      .map(Number)
+      .filter((p) => Number.isFinite(p) && p >= 1 && (blocksByPage[p]?.length ?? 0) > 0)
+      .sort((a, b) => a - b);
+    if (pages.length === 0) return [currentPage];
+    if (!pages.includes(currentPage) && (blocksByPage[currentPage]?.length ?? 0) === 0) {
+      return pages;
+    }
+    return pages;
+  }, [blocksByPage, currentPage]);
+  const allRenderedBlocks = useMemo(() => {
+    const list: TranslatedBlock[] = [];
+    for (const p of renderedPages) {
+      const blocks = blocksByPage[p];
+      if (blocks?.length) list.push(...blocks);
+    }
+    return list;
+  }, [blocksByPage, renderedPages]);
+  const blockById = useMemo(() => {
+    const map = new Map<string, TranslatedBlock>();
+    for (const block of allRenderedBlocks) {
+      map.set(block.id, block);
+    }
+    return map;
+  }, [allRenderedBlocks]);
 
   const asideRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const pageHeaderRefs = useRef<Map<number, HTMLElement>>(new Map());
   const lastUserScrollRef = useRef<number>(0);
+  const programmaticScrollUntilRef = useRef<number>(0);
+  const reverseScrollRafRef = useRef<number | null>(null);
+  const pendingLayoutAnchorRef = useRef<{ blockId: string; offsetRatio: number } | null>(null);
+  const blockByIdRef = useRef<Map<string, TranslatedBlock>>(blockById);
+  blockByIdRef.current = blockById;
 
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(activeBlockId ?? null);
   const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
@@ -156,39 +186,129 @@ export function BilingualSidePane({
   const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
   const [ollamaChecked, setOllamaChecked] = useState(false);
 
-  const configured = isProfileReady(profile);
+  const configured = isProfileReadyForTranslation(profile, credentialStatus.llmApiKey);
   const progressPct = numPages > 0 ? Math.min(100, Math.round((donePages / numPages) * 100)) : 0;
+
+  const captureReadingAnchor = useCallback((): { blockId: string; offsetRatio: number } | null => {
+    const list = listRef.current;
+    if (!list) return null;
+    const listRect = list.getBoundingClientRect();
+    const readingY = listRect.top + 64;
+    let bestId: string | null = null;
+    let bestDist = Infinity;
+    let bestOffset = 0;
+
+    for (const [id, el] of cardRefs.current.entries()) {
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (rect.top <= readingY && rect.bottom >= readingY) {
+        return {
+          blockId: id,
+          offsetRatio: Math.max(0, Math.min(1, (readingY - rect.top) / rect.height)),
+        };
+      }
+      const dist = readingY < rect.top ? rect.top - readingY : readingY - rect.bottom;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = id;
+        bestOffset = readingY < rect.top ? 0 : 1;
+      }
+    }
+    return bestId ? { blockId: bestId, offsetRatio: bestOffset } : null;
+  }, []);
+
+  const alignCardToReadingLine = useCallback((blockId: string, offsetRatio = 0): boolean => {
+    const list = listRef.current;
+    const card = cardRefs.current.get(blockId);
+    if (!list || !card) return false;
+    const cardHeight = card.offsetHeight || card.getBoundingClientRect().height;
+    if (cardHeight <= 0) return false;
+    const listRect = list.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    const cardTopInList = cardRect.top - listRect.top + list.scrollTop;
+    const clampedOffset = Math.max(0, Math.min(1, offsetRatio));
+    const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
+    const nextTop = Math.max(
+      0,
+      Math.min(maxScroll, Math.round(cardTopInList + clampedOffset * cardHeight - 64)),
+    );
+    programmaticScrollUntilRef.current = performance.now() + 220;
+    if (Math.abs(list.scrollTop - nextTop) >= 1) {
+      list.scrollTop = nextTop;
+    }
+    return true;
+  }, []);
+
+  // Restore exact reading anchor after source-mode, original-toggle, or width reflows
+  useLayoutEffect(() => {
+    const anchor = pendingLayoutAnchorRef.current;
+    if (!anchor) return;
+    pendingLayoutAnchorRef.current = null;
+    alignCardToReadingLine(anchor.blockId, anchor.offsetRatio);
+  }, [sourceMode, cardSourceOverrides, resolvedWidth, alignCardToReadingLine]);
 
   // Sync externally focused paragraph and scroll into view cleanly.
   useEffect(() => {
     if (!activeBlockId) return;
     setFocusedBlockId(activeBlockId);
-    const el = cardRefs.current.get(activeBlockId);
-    if (el) {
-      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (!alignCardToReadingLine(activeBlockId, 0)) {
+      const el = cardRefs.current.get(activeBlockId);
+      if (el) {
+        programmaticScrollUntilRef.current = performance.now() + 220;
+        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
     }
-  }, [activeBlockId]);
+  }, [activeBlockId, alignCardToReadingLine]);
 
-  // Smoothly reset scroll position when navigating to another page.
+  // Follow explicit page jumps when the right pane is NOT actively being scrolled by the user
   useEffect(() => {
-    if (!activeBlockId) {
+    if (activeBlockId) return;
+    if (Date.now() - lastUserScrollRef.current < 800) return;
+    const list = listRef.current;
+    if (!list) return;
+    if (renderedPages.length <= 1) {
       setFocusedBlockId(null);
-      listRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
+      programmaticScrollUntilRef.current = performance.now() + 220;
+      list.scrollTo?.({ top: 0, behavior: 'smooth' });
+      return;
     }
-  }, [currentPage, activeBlockId]);
+    const pageEl = pageHeaderRefs.current.get(currentPage);
+    if (pageEl && (pageEl.offsetHeight > 0 || pageEl.getBoundingClientRect().height > 0)) {
+      const listRect = list.getBoundingClientRect();
+      const pRect = pageEl.getBoundingClientRect();
+      const targetTop = Math.max(0, Math.round(pRect.top - listRect.top + list.scrollTop - 12));
+      programmaticScrollUntilRef.current = performance.now() + 220;
+      if (Math.abs(list.scrollTop - targetTop) >= 2) {
+        list.scrollTop = targetTop;
+      }
+    }
+  }, [currentPage, activeBlockId, renderedPages.length]);
 
-  // Intra-page scroll sync driven by PdfViewport via PaperWorkspace without React re-renders.
+  // Forward scroll sync: PDF -> Bilingual (exact block-anchored alignment with jsdom ratio fallback)
   useEffect(() => {
     const onPdfPageScroll = (event: Event) => {
       const detail = (
-        event as CustomEvent<{ tabId?: string; page: number; ratio: number }>
+        event as CustomEvent<{
+          tabId?: string;
+          page: number;
+          ratio: number;
+          blockId?: string;
+          blockOffset?: number;
+        }>
       ).detail;
       if (!detail) return;
       if (detail.tabId && tabId && detail.tabId !== tabId) return;
-      if (detail.page !== currentPage) return;
-      if (typeof detail.ratio !== 'number' || !Number.isFinite(detail.ratio)) return;
       if (Date.now() - lastUserScrollRef.current < 800) return;
 
+      if (detail.blockId) {
+        setFocusedBlockId((prev) => (prev === detail.blockId ? prev : detail.blockId!));
+        if (alignCardToReadingLine(detail.blockId, detail.blockOffset ?? 0)) {
+          return;
+        }
+      }
+
+      if (detail.page !== currentPage) return;
+      if (typeof detail.ratio !== 'number' || !Number.isFinite(detail.ratio)) return;
       const list = listRef.current;
       if (!list) return;
       const maxScroll = list.scrollHeight - list.clientHeight;
@@ -196,6 +316,7 @@ export function BilingualSidePane({
 
       const clampedRatio = Math.max(0, Math.min(1, detail.ratio));
       const nextTop = Math.round(clampedRatio * maxScroll);
+      programmaticScrollUntilRef.current = performance.now() + 220;
       if (Math.abs(list.scrollTop - nextTop) >= 1) {
         list.scrollTop = nextTop;
       }
@@ -205,7 +326,33 @@ export function BilingualSidePane({
     return () => {
       window.removeEventListener('refpin:pdf-page-scroll', onPdfPageScroll);
     };
-  }, [currentPage, tabId]);
+  }, [currentPage, tabId, alignCardToReadingLine]);
+
+  // Reverse scroll sync: Bilingual -> PDF (passive follow, zero jump history pollution)
+  const handleListScroll = useCallback(() => {
+    if (performance.now() < programmaticScrollUntilRef.current) return;
+    lastUserScrollRef.current = Date.now();
+    if (reverseScrollRafRef.current !== null) return;
+    reverseScrollRafRef.current = window.requestAnimationFrame(() => {
+      reverseScrollRafRef.current = null;
+      if (performance.now() < programmaticScrollUntilRef.current) return;
+      const anchor = captureReadingAnchor();
+      if (!anchor) return;
+      const block = blockByIdRef.current.get(anchor.blockId);
+      if (!block) return;
+      setFocusedBlockId((prev) => (prev === block.id ? prev : block.id));
+      onPassiveSyncToPdf?.(block.pageNumber, block.rect, anchor.offsetRatio);
+    });
+  }, [captureReadingAnchor, onPassiveSyncToPdf]);
+
+  useEffect(
+    () => () => {
+      if (reverseScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(reverseScrollRafRef.current);
+      }
+    },
+    [],
+  );
 
   const probeLocalOllama = useCallback(async (timeoutMs = 1200) => {
     setOllamaProbing(true);
@@ -278,6 +425,7 @@ export function BilingualSidePane({
       if (asideRef.current) {
         delete asideRef.current.dataset.resizing;
       }
+      pendingLayoutAnchorRef.current = captureReadingAnchor();
       useLayoutStore.getState().commitBilingualWidth(latestW);
     };
 
@@ -383,6 +531,7 @@ export function BilingualSidePane({
   };
 
   const toggleCardSource = (blockId: string) => {
+    pendingLayoutAnchorRef.current = captureReadingAnchor();
     setCardSourceOverrides((prev) => ({
       ...prev,
       [blockId]: !prev[blockId],
@@ -527,6 +676,7 @@ export function BilingualSidePane({
                 type="button"
                 aria-pressed={active}
                 onClick={() => {
+                  pendingLayoutAnchorRef.current = captureReadingAnchor();
                   setSourceMode(modeKey);
                   setCardSourceOverrides({});
                 }}
@@ -573,17 +723,21 @@ export function BilingualSidePane({
         ref={listRef}
         data-bilingual-scroll-list="true"
         onWheel={() => {
+          programmaticScrollUntilRef.current = 0;
           lastUserScrollRef.current = Date.now();
         }}
         onPointerDown={() => {
+          programmaticScrollUntilRef.current = 0;
           lastUserScrollRef.current = Date.now();
         }}
         onTouchStart={() => {
+          programmaticScrollUntilRef.current = 0;
           lastUserScrollRef.current = Date.now();
         }}
+        onScroll={handleListScroll}
         className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5"
       >
-        {!configured && pageBlocks.length === 0 ? (
+        {!configured && allRenderedBlocks.length === 0 ? (
           <div className="rounded-xl border border-[var(--hairline-strong)] border-l-2 border-l-paper-gold bg-paper-card p-4 text-xs text-paper-ink shadow-[var(--card-shadow)]">
             <div className="flex items-center gap-2 font-medium text-paper-ink">
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-paper-gold" />
@@ -660,7 +814,7 @@ export function BilingualSidePane({
               )}
             </div>
           </div>
-        ) : pageBlocks.length === 0 ? (
+        ) : allRenderedBlocks.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-paper-muted">
             {running ? (
               <>
@@ -672,19 +826,39 @@ export function BilingualSidePane({
             )}
           </div>
         ) : (
-          pageBlocks.map((block, index) => {
+          renderedPages.map((pageNum, pageIdx) => {
+            const blocksForPage = blocksByPage[pageNum] ?? [];
+            if (blocksForPage.length === 0) return null;
+            return (
+              <Fragment key={pageNum}>
+                {(renderedPages.length > 1 || pageIdx > 0) && (
+                  <div
+                    ref={(node) => {
+                      if (node) pageHeaderRefs.current.set(pageNum, node);
+                      else pageHeaderRefs.current.delete(pageNum);
+                    }}
+                    data-bilingual-page={pageNum}
+                    className={clsx(
+                      'flex items-center gap-2.5 px-1 text-[10.5px] text-paper-muted',
+                      pageIdx > 0 && 'pt-2',
+                    )}
+                  >
+                    <span className="h-px flex-1 bg-[var(--hairline)]" />
+                    <span className="font-mono">p.{pageNum}</span>
+                    <span className="h-px flex-1 bg-[var(--hairline)]" />
+                  </div>
+                )}
+                {blocksForPage.map((block, index) => {
             const isFocused = focusedBlockId === block.id;
             const isHovered = hoveredBlockId === block.id;
             const isRetrying = Boolean(retryingIds[block.id]);
             const isFlipped = Boolean(cardSourceOverrides[block.id]);
             const hasRuby = blockHasRubySegments(block, rubyTermMode);
             const differsFromSource = differsFromSourceText(block.text, block.translated);
+            const liveStream = block.blockHash ? streamingBlocks?.[block.blockHash] : undefined;
+            const isBlockStreaming = Boolean(liveStream && liveStream.length > 0);
 
             // Resolve per-card display behavior from global sourceMode + per-card toggle:
-            // - 'bilingual': default shows translated + full original (only when translation differs from source);
-            //                toggled flips to original-only
-            // - 'only': default shows translated only; toggled expands bilingual (translated + original)
-            // - 'original': default shows original only; toggled flips to bilingual (translated + original)
             const showOriginalOnly =
               (sourceMode === 'original' && !isFlipped) ||
               (differsFromSource && sourceMode === 'bilingual' && isFlipped);
@@ -702,6 +876,7 @@ export function BilingualSidePane({
                   else cardRefs.current.delete(block.id);
                 }}
                 data-bilingual-block-id={block.id}
+                data-bilingual-active={isFocused ? 'true' : undefined}
                 onMouseEnter={() => setHoveredBlockId(block.id)}
                 onMouseLeave={() =>
                   setHoveredBlockId((prev) => (prev === block.id ? null : prev))
@@ -722,6 +897,7 @@ export function BilingualSidePane({
                   tabIndex={0}
                   onClick={(e) => {
                     if ((e.target as HTMLElement).closest('button, a')) return;
+                    if (window.getSelection()?.toString().trim()) return;
                     handleFocusAndJump(block);
                   }}
                   onKeyDown={(e) => {
@@ -750,6 +926,11 @@ export function BilingualSidePane({
                     <p className="font-sans text-[12.5px] leading-[1.68] text-[var(--paper-ink-2)]">
                       {block.text}
                     </p>
+                  ) : isBlockStreaming ? (
+                    <span>
+                      <span>{liveStream}</span>
+                      <span aria-hidden="true" className="refpin-stream-caret" />
+                    </span>
                   ) : block.translated ? (
                     <OverlayRichText
                       text={block.translated}
@@ -877,6 +1058,9 @@ export function BilingualSidePane({
                   </div>
                 </div>
               </article>
+            );
+          })}
+              </Fragment>
             );
           })
         )}

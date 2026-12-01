@@ -407,6 +407,8 @@ export function PaperWorkspace({
   const saveTimerRef = useRef<number>();
   const scrollSyncTimerRef = useRef<number>();
   const bilingualScrollRafRef = useRef<number | null>(null);
+  const lastBilingualColRef = useRef<'left' | 'right' | 'full'>('full');
+  const translationBlocksRef = useRef<Record<number, TranslatedBlock[]>>({});
   const zoomAnchorRafRef = useRef<number | null>(null);
   const latestScrollTopRef = useRef(tab.scrollTop);
   const hadPdfDocRef = useRef(Boolean(tab.pdfDoc));
@@ -700,7 +702,7 @@ export function PaperWorkspace({
     [tab.id, schedulePersistProgress],
   );
 
-  // Zero-state rAF-throttled intra-page scroll sync event for BilingualSidePane (AGENTS.md Rule #1)
+  // Zero-state rAF-throttled block-anchored scroll sync event for BilingualSidePane (AGENTS.md Rule #1)
   const scheduleBilingualScrollSync = useCallback(() => {
     if (bilingualScrollRafRef.current !== null) return;
     bilingualScrollRafRef.current = window.requestAnimationFrame(() => {
@@ -730,9 +732,51 @@ export function PaperWorkspace({
       ) {
         ratio = 1;
       }
+
+      // Resolve exact block & intra-block fractional offset at the 96px PDF reading line
+      const readingRelY = Math.max(0, Math.min(1, (cRect.top + 96 - pRect.top) / pageHeight));
+      const pageBlocks = translationBlocksRef.current[page] ?? [];
+      let blockId: string | undefined;
+      let blockOffset = 0;
+
+      if (pageBlocks.length > 0) {
+        const blockCol = (b: TranslatedBlock): 'left' | 'right' | 'full' => {
+          if (b.rect.width >= 0.56) return 'full';
+          return b.rect.x + b.rect.width / 2 < 0.5 ? 'left' : 'right';
+        };
+        const spanning = pageBlocks.filter(
+          (b) => readingRelY >= b.rect.y - 0.012 && readingRelY <= b.rect.y + b.rect.height + 0.012,
+        );
+        let chosen: TranslatedBlock | undefined;
+        if (spanning.length === 1) {
+          chosen = spanning[0];
+        } else if (spanning.length > 1) {
+          chosen =
+            spanning.find((b) => blockCol(b) === lastBilingualColRef.current) ?? spanning[0];
+        } else {
+          // Inside figure/margin gap: choose closest block in reading order
+          let bestDist = Infinity;
+          for (const b of pageBlocks) {
+            const top = b.rect.y;
+            const bot = b.rect.y + b.rect.height;
+            const dist = readingRelY < top ? top - readingRelY : Math.max(0, readingRelY - bot);
+            if (dist < bestDist) {
+              bestDist = dist;
+              chosen = b;
+            }
+          }
+        }
+        if (chosen) {
+          blockId = chosen.id;
+          lastBilingualColRef.current = blockCol(chosen);
+          const h = Math.max(chosen.rect.height, 0.01);
+          blockOffset = Math.max(0, Math.min(1, (readingRelY - chosen.rect.y) / h));
+        }
+      }
+
       window.dispatchEvent(
         new CustomEvent('refpin:pdf-page-scroll', {
-          detail: { tabId: tab.id, page, ratio },
+          detail: { tabId: tab.id, page, ratio, blockId, blockOffset },
         }),
       );
     });
@@ -1019,6 +1063,7 @@ export function PaperWorkspace({
     onMissingConfig: handleMissingConfig,
   };
   const translation = useDesktopTranslation(translationParams);
+  translationBlocksRef.current = translation.blocksByPage;
 
   const cachedLines = tab.pdfDoc ? getCachedPageLines(tab.pdfDoc) : undefined;
   const searchMatches = useMemo(
@@ -1833,15 +1878,21 @@ export function PaperWorkspace({
       setHoverTrigger(null);
       const currentMode = usePreferencesStore.getState().translateViewMode;
       if (currentMode === 'reader') {
-        const origin = { pageNumber: tab.currentPage, scrollTop: 0 };
-        pendingPdfLocateRef.current = { pageNumber: page, rect };
+        const visibleAnchor = readerRef.current?.getVisibleAnchor?.();
+        const resolvedRect = rect ?? (visibleAnchor?.pageNumber === page ? visibleAnchor.rect : undefined);
+        const origin = {
+          pageNumber: visibleAnchor?.pageNumber ?? tab.currentPage,
+          scrollTop: 0,
+          highlightRect: visibleAnchor?.rect,
+        };
+        pendingPdfLocateRef.current = { pageNumber: page, rect: resolvedRect };
         latestScrollTopRef.current = 0;
         window.clearTimeout(scrollSyncTimerRef.current);
         useTabsStore.getState().setTabViewport(tab.id, { currentPage: page, scrollTop: 0 });
         useTabsStore.getState().recordJump(tab.id, origin, {
           pageNumber: page,
           scrollTop: 0,
-          highlightRect: rect,
+          highlightRect: resolvedRect,
         });
         usePreferencesStore.getState().setTranslateViewMode('overlay');
         schedulePersistProgress();
@@ -1850,6 +1901,13 @@ export function PaperWorkspace({
       handleJump(page, rect);
     },
     [tab.id, tab.currentPage, schedulePersistProgress, handleJump],
+  );
+
+  const handlePassiveBilingualSyncToPdf = useCallback(
+    (pageNumber: number, rect: NormalizedRect, blockOffset = 0) => {
+      viewerRef.current?.syncToRectPassive?.(pageNumber, rect, blockOffset);
+    },
+    [],
   );
 
   const handleExplainAsset = useCallback(
@@ -2626,6 +2684,7 @@ export function PaperWorkspace({
     activeMatch: searchMatches[matchIndex],
     showTranslationOverlay: translateMode === 'overlay',
     translatedBlocksByPage: translation.blocksByPage,
+    streamingBlocks: translation.streamingBlocks,
     zonesByPage: tab.zonesByPage,
     assetsByPage,
     pinnedAssetKeys,
@@ -2669,6 +2728,7 @@ export function PaperWorkspace({
     translation,
     paperHash: tab.paperHash ?? undefined,
     onJumpToRect: (p: number, r: NormalizedRect) => handleJump(p, r),
+    onPassiveSyncToPdf: handlePassiveBilingualSyncToPdf,
     onOpenSettings: () => setTranslateSettingsOpen(true),
     onMentionHover: handleMentionHover,
     onMentionLeave: handleMentionLeave,
@@ -2776,6 +2836,7 @@ export function PaperWorkspace({
             pinCount={tab.pinnedItems.length}
             translating={translation.running}
             translatedPages={translation.donePages}
+            pipelinePhase={translation.pipelinePhase}
             translateError={translation.error}
             canJumpBack={canJumpBack}
             jumpBackPage={jumpBackPage}
@@ -2794,6 +2855,8 @@ export function PaperWorkspace({
             onToggleSearch={toggleSearchWithExclusion}
             onOpenCommandPalette={() => setPaletteOpen(true)}
             onOpenTranslateSettings={() => setTranslateSettingsOpen(true)}
+            onPauseTranslate={translation.stop}
+            onResumeTranslate={translation.resume}
             onOpenBackup={() => setBackupOpen(true)}
             onOpenShortcuts={() => setShortcutsOpen(true)}
             onExportMarkdown={() => void handleExportMarkdown()}
@@ -3087,6 +3150,8 @@ export function PaperWorkspace({
               backlinksMap={tab.backlinksMap}
               paperHash={tab.paperHash}
               paperTitle={paperTitle}
+              activeDomains={translation.activeDomains}
+              onRetranslateTerm={(term) => void translation.retranslateBlocksForTerm(term)}
               onJump={(p, r) => handleJump(p, r)}
               onPinGlossary={handlePinGlossary}
               onPinTerm={handlePinGlossary}
