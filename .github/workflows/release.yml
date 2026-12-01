@@ -32,8 +32,11 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $metadata.packages[0].version -cne $version) { throw "Version mismatch in $manifest" }
           }
           if ((Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version -cne $version) { throw "Desktop version mismatch" }
-          if (!$env:REFPIN_UPDATER_PUBLIC_KEY -or !$env:TAURI_SIGNING_PRIVATE_KEY) { throw "Both updater signing keys are required" }
-          "preview=$(if ($version.EndsWith('.0')) {'false'} else {'true'})" >> $env:GITHUB_OUTPUT
+          $preview = if ($version.EndsWith('.0')) { 'false' } else { 'true' }
+          $signed = $env:REFPIN_UPDATER_PUBLIC_KEY -and $env:TAURI_SIGNING_PRIVATE_KEY
+          if ($preview -eq 'false' -and !$signed) { throw "Both updater signing keys are required for stable releases" }
+          "preview=$preview" >> $env:GITHUB_OUTPUT
+          "signed=$($signed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -90,7 +93,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Generate signed update manifest
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.release.outputs.signed == 'true'
         shell: pwsh
         run: |
           $bundle = 'src-tauri/target/release/bundle'
@@ -138,8 +141,9 @@ jobs:
           draft: false
           prerelease: ${{ steps.release.outputs.preview == 'true' }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            src-tauri/target/release/bundle/latest.json
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/SHA256SUMS.txt
+            ${{ steps.release.outputs.signed == 'true' && 'src-tauri/target/release/bundle/latest.json' || '' }}

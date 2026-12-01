@@ -1,4 +1,4 @@
-# RefPin Desktop · 浮页（Windows v0.2.1）
+# RefPin Desktop · 浮页（Windows v0.2.2）
 
 版本约定：`0.x.0` 为稳定版，`0.x.y`（`y > 0`）为功能尝鲜版。
 
@@ -40,8 +40,8 @@
 
 ![Reflow Page 1 Front-Matter & Sharp Windows Frameless Chrome](docs/screenshots/06-reflow-frontmatter-windows-dark.png)
 
-### 7. 双语伴读双向锚定跟随 & 可选 Mac 红绿灯标题栏（v0.2.1）
-双语伴读升级为**块级双向实时锚定同步**（滚动左侧 PDF 自动高亮对齐右侧对应译文卡，点击右侧卡片无缝定位原文且不污染跳转历史），并修复英文跨行复合连字符拼接（如 `English-to-German`）；顶栏支持一键切换可选的 macOS 风格红绿灯控制区。
+### 7. 双语伴读双向锚定跟随 & 可选 Mac 红绿灯标题栏（v0.2.2）
+双语伴读升级为**块级双向实时锚定同步**，右侧默认收敛为清爽的「仅译文」流式呈现（消除左右两遍英文原文的视觉冗余，保持 1:1 段落对照节奏；单卡仍可随时按需点开「原文」核对），并修复英文跨行复合连字符拼接（如 `English-to-German`）；顶栏支持一键切换可选的 macOS 风格红绿灯控制区。
 
 ![Bilingual Bidirectional Sync & Optional Mac Traffic-Light Chrome](docs/screenshots/07-bilingual-sync-mac-dark.png)
 
@@ -61,7 +61,7 @@
 
 | 模块 | 核心特性 |
 | :--- | :--- |
-| **原生桌面宿主** | Tauri v2（Rust + Windows WebView2），安装包 < 10 MiB，单实例多标签页、`.pdf` 关联、零拷贝文件读取、无 CORS 代理 |
+| **原生桌面宿主** | Tauri v2（Rust + Windows WebView2），安装包 < 10 MiB，单实例多标签页、温和 `.pdf` 右键「打开方式」（不抢占默认关联）、零拷贝文件读取、无 CORS 代理 |
 | **五源全网检索** | OpenAlex + Semantic Scholar + arXiv + Crossref + Unpaywall 并行聚合、DOI 精确解析、去重排序、15m/24h 缓存、EZproxy & Google Scholar 外跳 |
 | **无限画布与钉图** | PDF 图/表/公式本体悬停直拖、纯读拖动自动滑开分屏、自由连线与分组、随行卡 + 固定角落停靠、任意区域截屏框选（`S`）、跨篇对比桌 |
 | **沉浸翻译与术语** | 原文 / 翻译 / 精读 / 双语四态、按住 `Alt` 透视原文、SQLite 段落哈希缓存、Ruby 术语注音、术语面板与 AI 伴读解释 |

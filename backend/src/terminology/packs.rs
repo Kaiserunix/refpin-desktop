@@ -15,7 +15,7 @@ use std::{io::Read, time::Duration};
 use url::Url;
 
 pub const DEFAULT_MANIFEST: &str =
-    "https://github.com/xxxpixel-x/RefPin/releases/latest/download/glossary-manifest.json";
+    "https://github.com/Kaiserunix/refpin-desktop/releases/latest/download/glossary-manifest.json";
 const MANIFEST_LIMIT: usize = 128 * 1024;
 const DOWNLOAD_LIMIT: usize = 8 * 1024 * 1024;
 const EXPANDED_LIMIT: usize = 24 * 1024 * 1024;

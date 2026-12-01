@@ -66,7 +66,7 @@ export interface BilingualSidePaneProps {
   onTermClick?: (payload: TermLookupPayload, anchor: HTMLElement) => void;
 }
 
-type GlobalSourceMode = 'bilingual' | 'only' | 'original';
+type GlobalSourceMode = 'only' | 'bilingual';
 
 const MIN_WIDTH = 300;
 const MAX_WIDTH = 760;
@@ -176,7 +176,7 @@ export function BilingualSidePane({
 
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(activeBlockId ?? null);
   const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
-  const [sourceMode, setSourceMode] = useState<GlobalSourceMode>('bilingual');
+  const [sourceMode, setSourceMode] = useState<GlobalSourceMode>('only');
   const [cardSourceOverrides, setCardSourceOverrides] = useState<Record<string, boolean>>({});
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -664,9 +664,8 @@ export function BilingualSidePane({
         >
           {(
             [
-              ['bilingual', t('translate.bilingual')],
               ['only', t('translate.only')],
-              ['original', t('translate.original')],
+              ['bilingual', t('translate.bilingual')],
             ] as const
           ).map(([modeKey, label]) => {
             const active = sourceMode === modeKey;
@@ -674,6 +673,7 @@ export function BilingualSidePane({
               <button
                 key={modeKey}
                 type="button"
+                data-bilingual-mode-btn={modeKey}
                 aria-pressed={active}
                 onClick={() => {
                   pendingLayoutAnchorRef.current = captureReadingAnchor();
@@ -858,15 +858,10 @@ export function BilingualSidePane({
             const liveStream = block.blockHash ? streamingBlocks?.[block.blockHash] : undefined;
             const isBlockStreaming = Boolean(liveStream && liveStream.length > 0);
 
-            // Resolve per-card display behavior from global sourceMode + per-card toggle:
-            const showOriginalOnly =
-              (sourceMode === 'original' && !isFlipped) ||
-              (differsFromSource && sourceMode === 'bilingual' && isFlipped);
+            // Default 'only' keeps a clean 1:1 translation stream beside the original PDF;
+            // per-card toggle reveals or collapses the extracted source passage in place.
             const showOriginalBelow =
-              differsFromSource &&
-              ((sourceMode === 'bilingual' && !isFlipped) ||
-                (sourceMode === 'only' && isFlipped) ||
-                (sourceMode === 'original' && isFlipped));
+              differsFromSource && (sourceMode === 'only' ? isFlipped : !isFlipped);
 
             return (
               <article
@@ -922,11 +917,7 @@ export function BilingualSidePane({
                           : 'font-serif text-[13.5px] leading-[1.78]',
                   )}
                 >
-                  {showOriginalOnly ? (
-                    <p className="font-sans text-[12.5px] leading-[1.68] text-[var(--paper-ink-2)]">
-                      {block.text}
-                    </p>
-                  ) : isBlockStreaming ? (
+                  {isBlockStreaming ? (
                     <span>
                       <span>{liveStream}</span>
                       <span aria-hidden="true" className="refpin-stream-caret" />
@@ -1010,19 +1001,17 @@ export function BilingualSidePane({
                       <button
                         type="button"
                         data-bilingual-flip-btn={block.id}
-                        aria-pressed={isFlipped}
+                        aria-pressed={showOriginalBelow}
                         onClick={() => toggleCardSource(block.id)}
                         className={clsx(
                           'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
-                          isFlipped
+                          showOriginalBelow
                             ? 'bg-[var(--amber-soft)] text-paper-goldtext'
                             : 'text-paper-muted hover:bg-[var(--hover-wash)] hover:text-paper-ink',
                         )}
                       >
                         <Eye className="h-3 w-3" />
-                        <span>
-                          {showOriginalOnly ? t('translate.bilingual') : t('translate.original')}
-                        </span>
+                        <span>{t('translate.original')}</span>
                       </button>
                     )}
 
